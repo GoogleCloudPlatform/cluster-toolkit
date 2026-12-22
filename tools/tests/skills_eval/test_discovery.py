@@ -179,11 +179,15 @@ class TestDiscovery(unittest.TestCase):
         m_ign = re.search(r"skills_eval_ignored_files\s*=\s*\[(.*?)\]", tf_text, re.DOTALL)
         self.assertEqual(set(re.findall(r'"([^"]+)"', m_ign.group(1) if m_ign else "")),
                          {"skills/README.md", "skills/cluster-blueprint-assistant/references/catalog.yaml", "tools/skills_eval/README.md", "tools/cloud-build/provision/README.md"})
-        self.assertEqual(tf_text.count('_SKILL_SCOPE      = "core"'), 2)
+        self.assertEqual(len(re.findall(r'_SKILL_SCOPE\s*=\s*"core"', tf_text)), 2)
         cb_yaml = Path(REPO_ROOT, "tools", "cloud-build", "pr-skills-live-eval.yaml").read_text(encoding="utf-8")
+        cb_data = yaml.safe_load(cb_yaml)
+        self.assertNotIn("_BASE_BRANCH", cb_data.get("substitutions") or {})
         self.assertIn('[ "${EVAL_CASES}" = "all" ] && [ "${SKILL_SCOPE}" != "community" ]', cb_yaml)
         self.assertIn('_SKILL_SCOPE: "core"', cb_yaml)
-        self.assertIn('git fetch --unshallow --no-tags origin', cb_yaml)
+        self.assertIn('git fetch --unshallow --no-tags origin "$${HEAD_SHA}"', cb_yaml)
+        self.assertIn('git remote set-url origin', cb_yaml)
+        self.assertIn('git update-ref -d "refs/remotes/origin/$${TARGET_BASE}"', cb_yaml)
         self.assertIn('elif [ "${SKILL_SCOPE}" != "core" ]; then', cb_yaml)
         m_full = re.search(r'resource\s+"google_cloudbuild_trigger"\s+"pr_test_skills_full_eval"\s*\{(.*)\}', tf_text, re.DOTALL)
         full_blk = m_full.group(1) if m_full else ""
@@ -191,11 +195,20 @@ class TestDiscovery(unittest.TestCase):
         self.assertTrue("skills-eval-runner@" in tf_text and "roles/serviceusage.serviceUsageConsumer" in tf_text and "roles/storage.objectUser" in tf_text and "roles/storage.legacyBucketReader" in tf_text)
         wf_data = yaml.safe_load(Path(REPO_ROOT, ".github", "workflows", "skills-lint.yml").read_text(encoding="utf-8"))
         wf_on = wf_data.get("on") or wf_data.get(True)
-        non_cb = {p for p in tf_included if not p.startswith("tools/cloud-build/")} | {"community/skills/**"}
+        non_cb = {p for p in tf_included if not p.startswith("tools/cloud-build/")} | {"community/skills", "community/skills/**"}
         self.assertTrue(non_cb.issubset(set(wf_on["pull_request"]["paths"])) and non_cb.issubset(set(wf_on["push"]["paths"])))
         pc_data = yaml.safe_load(Path(REPO_ROOT, ".pre-commit-config.yaml").read_text(encoding="utf-8"))
-        skills_hook = next(h for r in pc_data["repos"] if r["repo"] == "local" for h in r["hooks"] if h["id"] == "skills-lint")
-        self.assertRegex("community/skills/demo/SKILL.md", skills_hook["files"])
+        pc_hooks = {h["id"]: h for r in pc_data["repos"] for h in r["hooks"]}
+        self.assertRegex("community/skills/demo/SKILL.md", pc_hooks["skills-lint"]["files"])
+        self.assertRegex("community/skills", pc_hooks["skills-lint"]["files"])
+        self.assertIn("community/skills", pc_hooks["go-unit-tests"]["entry"])
+        for hid, sample in (
+            ("go-unit-tests", "community/skills/demo/helper_test.go"),
+            ("go-vet", "community/skills/demo/helper.go"),
+            ("terraform_tflint", "community/skills/demo/main.tf"),
+            ("terraform_validate", "community/skills/demo/main.tf"),
+        ):
+            self.assertRegex(sample, pc_hooks[hid]["exclude"], hid)
         for sym in ("_GLOBAL_EVAL_TRIGGERS", "_GLOBAL_EVAL_TRIGGER_PREFIXES", "_SKILL_SPECIFIC_TRIGGER_PREFIXES", "discover_skills", "resolve_changed_skills", "skills_need_gcluster"):
             self.assertIs(getattr(reporting_mod, sym), getattr(discovery_mod, sym), sym)
 
@@ -220,11 +233,20 @@ class TestDiscovery(unittest.TestCase):
                 ["comm-a", "comm-del"],
             )
 
-            # Community-only edit and community README skip.
+            # Community-only edit, community README skip, and symlinked README.md rejection.
             _g("checkout", "-B", "comm-readme", "main")
             self._write(os.path.join(gr, "community", "skills", "README.md"), "# Updated Comm\n")
             _g("commit", "-am", "comm readme")
             self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), (), False))
+
+            _g("checkout", "-B", "comm-readme-sym", "main")
+            os.remove(os.path.join(gr, "community", "skills", "README.md"))
+            os.symlink("../../AGENTS.md", os.path.join(gr, "community", "skills", "README.md"))
+            _g("add", "-A")
+            _g("commit", "-m", "symlink comm readme")
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), ("community/skills/README.md",), False))
+            p_rsym = _rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only")
+            self.assertTrue(p_rsym.returncode == 1 and "Symlink" in p_rsym.stdout, p_rsym.stdout)
 
             _g("checkout", "-B", "comm-only", "main")
             self._write(os.path.join(gr, "community", "skills", "comm-a", "SKILL.md"), "---\nname: comm-a\ndescription: Comm A v2.\nmetadata:\n  author: '@alice'\n  status: stable\nallowed-tools: Bash(kubectl get pods:*)\n---\n")
@@ -365,7 +387,7 @@ class TestDiscovery(unittest.TestCase):
             _g("checkout", "-B", "comm-hidden", "main")
             self._write(os.path.join(gr, "community", "skills", ".hidden", "SKILL.md"), "---\nname: .hidden\ndescription: d\n---\n")
             p_hid = _rcli("--repo-root", gr, "--all", "--lint-only")
-            self.assertEqual(p_hid.returncode, 1, p_hid.stdout)
+            self.assertTrue(p_hid.returncode == 1 and ".hidden" in p_hid.stdout, p_hid.stdout)
             shutil.rmtree(os.path.join(gr, "community", "skills", ".hidden"))
 
             # --repo-root relative --skill resolves against --repo-root before CWD.

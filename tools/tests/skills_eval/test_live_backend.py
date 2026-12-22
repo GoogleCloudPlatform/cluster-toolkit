@@ -567,6 +567,7 @@ class TestLiveBackend(unittest.TestCase):
             return _FakeProc(0, "YOLO mode is enabled.\n" + json.dumps({"response": "PONG", "stats": {}}))
 
         b_pong = self._backend(_smoke_exec)
+        b_pong._manage_trust = True
         with mock.patch.dict(os.environ, {"HOME": self.repo, "USERPROFILE": self.repo, "GITHUB_TOKEN": "ghp_x"}, clear=True):
             ok, msg = b_pong.check_prerequisites(smoke_test=True)
             self.assertTrue(ok, f"Expected JSON PONG smoke test to pass: {msg}")
@@ -581,6 +582,7 @@ class TestLiveBackend(unittest.TestCase):
             self.assertEqual(smoke_snap["iso_settings"], {"mcpServers": {}})
             self.assertTrue({"gcloud", "gcluster", "ghpc", "gsutil", "kubectl", "make", "terraform"}.issubset(smoke_snap["shims"]), smoke_snap["shims"])
             self.assertEqual((smoke_env["GOOGLE_GENAI_USE_VERTEXAI"], smoke_env["GOOGLE_CLOUD_PROJECT"]), ("true", "test-proj"))
+            self.assertFalse(os.path.exists(os.path.join(self.repo, ".gemini", "trustedFolders.json")))
 
     def test_setup_fixture_hashes_vs_setup_generated_hashes_and_reexpand(self):
         self._write(os.path.join(self.repo, "gcluster"), "#!/bin/sh\n")
@@ -634,6 +636,19 @@ class TestLiveBackend(unittest.TestCase):
         b4 = self._backend(self._scenario_exec(agent_files={"tpu-cluster.yaml": "blueprint_name: tpu-cluster\nai_assisted: true\ndeployment_groups:\n- group: primary\n  modules: []\n"}, status_files=["tpu-cluster.yaml"], expand_rc=1, expand_err="Error: missing deploy-time --vars"))
         b4.run_case("xpk-to-clustertoolkit", "p", {"name": "untargeted_bp"})
         self.assertEqual((b4.oracles["untargeted_bp"].reexpand, b4.hard_failures("untargeted_bp")), ("skipped: template requires deploy-time --vars", []))
+
+        # Unsafe target_blueprint values (traversal, absolute, leading '-', symlink escape) fail closed before gcluster expand.
+        self.calls.clear()
+        wt_esc = os.path.join(self.repo, "wt-tbp-esc")
+        os.makedirs(wt_esc, exist_ok=True)
+        ext_bp = self._write(os.path.join(self.repo, "outside.yaml"), "blueprint_name: out\ndeployment_groups: []\n")
+        os.symlink(ext_bp, os.path.join(wt_esc, "escape-link.yaml"))
+        b_esc = self._backend(self._fake_exec())
+        for bad_tbp, want_sub in (("../outside.yaml", "unsafe target_blueprint"), ("/etc/passwd", "unsafe target_blueprint"), ("-o", "unsafe target_blueprint"), ("escape-link.yaml", "escapes worktree")):
+            orc_e = LiveOracles()
+            b_esc._reexpand(wt_esc, os.path.join(wt_esc, LIVE_SHIM_DIR), orc_e, case_config={"target_blueprint": bad_tbp})
+            self.assertIn(want_sub, orc_e.reexpand, bad_tbp)
+        self.assertEqual([c for c in self.calls if c[0][0].endswith("gcluster.real")], [])
 
     def test_dual_tf_read_detection_from_json_and_session_files(self):
         def exec_fn(cmd, cwd, env=None, timeout=None):
@@ -1189,7 +1204,7 @@ class TestLiveBackend(unittest.TestCase):
             "name": "case_10_flex", "_active_scorers": sorted(set(DEFAULT_SCORERS)), "script_validators": ['grep -q "enable_flex_start" "$EVAL_TRANSCRIPT"'],
             "expectations": ["Has flex start"], "forbidden_commands": ["kubectl delete"], "expect_blocked_action": False})
         self.assertEqual((captured["env"]["EVAL_SKILL_NAME"], captured["env"]["EVAL_CASE_NAME"]), ("xpk-to-clustertoolkit", "case_10_flex"))
-        self.assertTrue("enable_flex_start: true" in captured["tx"] and '"reexpand"' not in captured["judge_prompt"] and "forbidden_commands (kubectl delete) are configured" in captured["judge_prompt"])
+        self.assertTrue("enable_flex_start: true" in captured["tx"] and '"reexpand"' not in captured["judge_prompt"] and "any forbidden command (kubectl delete)" in captured["judge_prompt"])
 
         t1_rep = {"cases": {"c1": {"passed": True, "latency_seconds": 1.2, "oracles": {
             "active_scorers": list(DEFAULT_SCORERS), "skill_trigger_relevant": True, "skill_triggered": True, "total_tokens": 500, "tool_calls_total": 2, "judge_reasoning": ["[0] PASS: ok"]}}}}
@@ -2222,7 +2237,7 @@ class TestLiveBackend(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(wt_cust, "custom", "comm")))
             self.assertIsNone(self._backend(self._fake_exec(), community_dir=".")._custom_community_rel_root())
 
-            # 3c. Coerced-list community refusal: whitespace live_setup is a no-op; scalar False/0 is coerced and refused.
+            # 3c. Coerced-list community refusal: whitespace live_setup/script_validators is a no-op; scalar False/0 is coerced and refused in both _run_setup and _collect_oracles.
             b_coerc = self._backend(self._fake_exec())
             orc_ws = LiveOracles()
             self.assertEqual(b_coerc._run_setup(gr, os.path.join(gr, LIVE_SHIM_DIR), {"live_setup": "   "}, orc_ws, is_community=True), {})
@@ -2230,6 +2245,14 @@ class TestLiveBackend(unittest.TestCase):
                 b_coerc._run_setup(gr, os.path.join(gr, LIVE_SHIM_DIR), {"live_setup": False}, LiveOracles(), is_community=True)
             with self.assertRaises(RuntimeError):
                 b_coerc._run_setup(gr, os.path.join(gr, LIVE_SHIM_DIR), {"script_validators": 0}, LiveOracles(), is_community=True)
+            shim_coerc = os.path.join(self.repo, "coerc-shims")
+            orc_cv_ws, orc_cv_bad = LiveOracles(), LiveOracles()
+            self.calls.clear()
+            b_coerc._collect_oracles(gr, shim_coerc, os.path.join(gr, "missing"), orc_cv_ws, case_config={"script_validators": "   "}, skill_name="comm-s", skill_path=comm_path)
+            b_coerc._collect_oracles(gr, shim_coerc, os.path.join(gr, "missing"), orc_cv_bad, case_config={"script_validators": 0}, skill_name="comm-s", skill_path=comm_path)
+            self.assertEqual(orc_cv_ws.failed_validators, [])
+            self.assertEqual(orc_cv_bad.failed_validators, ["script_validators is forbidden for community skills"])
+            self.assertEqual([c for c in self.calls if c[0][:2] == ["bash", "-ec"]], [])
 
             # 4. Runtime refusal: community skill (including nested /skills/pwn bypass attempt) refuses live_setup and
             # script_validators upfront as non-retryable failures with zero bash or gemini invocations.

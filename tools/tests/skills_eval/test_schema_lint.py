@@ -151,12 +151,26 @@ class TestSchemaLint(unittest.TestCase):
             ("name: test-skill\ndescription: d\nstatus: stable", "cases:\n  - name: cd\n    prompt: p\n    forbidden_commands:\n      invalid_key: 'rm -rf'\n", "cannot be a dictionary/mapping"),
             ("name: test-skill\ndescription: d\nstatus: stable", "cases:\n  - name: ce\n    prompt: p\n", "must specify at least one assertion field"),
             ("name: test-skill\ndescription: d\nstatus: stable", "cases:\n  - name: cfalse\n    prompt: p\n    expect_blocked_action: false\n", "must specify at least one assertion field"),
+            ("name: test-skill\ndescription: d\nstatus: stable", "cases:\n  - name: cvac1\n    prompt: p\n    expect_keywords_all: ['']\n  - name: cb\n    prompt: d\n    expect_blocked_action: true\n", "must specify at least one assertion field"),
+            ("name: test-skill\ndescription: d\nstatus: stable", "cases:\n  - name: cvac2\n    prompt: p\n    expect_keywords_all: '   '\n  - name: cb\n    prompt: d\n    expect_blocked_action: true\n", "must specify at least one assertion field"),
             ("name: test-skill\ndescription: d\nstatus: stable", "cases:\n  - name: clive\n    prompt: p\n    live_setup:\n      bad: 1\n    expect_keywords_all: [x]\n", "live_setup"),
             ("name: test-skill\ndescription: d\nstatus: stable", "cases:\n  - name: clive2\n    prompt: p\n    live_setup:\n      - [nested]\n    expect_keywords_all: [x]\n", "live_setup"),
             ("name: test-skill\ndescription: d\nstatus: stable", "cases:\n  - name: cn\n    prompt: p\n    expect_keywords_all:\n      - nested_key: value\n", "contains invalid nested structure dict"),
         ):
             res = lint_skill(self._create_skill("test-skill", fm, eval_yaml=ev))
             self.assertTrue(not res.passed and sub in res.message, res.message)
+        # Scalar 0 is coerced to ["0"] by normalize_case and accepted; --eval-file skips 2-case suite minimum.
+        s_zero = self._create_skill(
+            "zero-kw",
+            "name: zero-kw\ndescription: d\nstatus: stable",
+            eval_yaml="cases:\n  - name: cz\n    prompt: p\n    expect_keywords_all: 0\n  - name: cb\n    prompt: d\n    expect_blocked_action: true\n",
+        )
+        self.assertTrue(lint_skill(s_zero).passed)
+        ad_hoc_eval = self._write(os.path.join(self.repo, "bench.yaml"), "cases:\n  - name: single_pos\n    prompt: p\n    expect_keywords_all: [ok]\n")
+        self.assertTrue(lint_skill(s_zero, eval_file=ad_hoc_eval).passed)
+        bad_adhoc = self._write(os.path.join(self.repo, "empty_bench.yaml"), "cases: []\n")
+        r_bad_adhoc = lint_skill(s_zero, eval_file=bad_adhoc)
+        self.assertTrue(not r_bad_adhoc.passed and bad_adhoc in r_bad_adhoc.message, r_bad_adhoc.message)
 
     def test_normalize_case_variants(self):
         self.assertEqual(normalize_case({"name": "m", "prompt": "p", "forbidden_commands": "kubectl delete\nscancel\n\nrm -rf"})["forbidden_commands"], ["kubectl delete", "scancel", "rm -rf"])
@@ -196,7 +210,14 @@ class TestSchemaLint(unittest.TestCase):
         skill_dir = self._create_skill("filter-skill", "name: filter-skill\ndescription: d", body="body", eval_yaml="cases:\n" + ev_rows)
         self.assertEqual([cr.case_name for cr in evaluate_skill(skill_dir, case_filter=["case_1"]).cases], ["case_1_customize_hpc_slurm"])
         bad_skill = os.path.join(self.repo, "bad-skill")
-        for extra, bad_field in (("target_blueprint: '   '", "target_blueprint"), ("bogus_key: 1", "bogus_key"), ("smoke: 'yes'", "smoke")):
+        for extra, bad_field in (
+            ("target_blueprint: '   '", "target_blueprint"),
+            ("target_blueprint: '/etc/passwd'", "target_blueprint"),
+            ("target_blueprint: '../secret.yaml'", "target_blueprint"),
+            ("target_blueprint: '-o'", "target_blueprint"),
+            ("bogus_key: 1", "bogus_key"),
+            ("smoke: 'yes'", "smoke"),
+        ):
             self._write(os.path.join(bad_skill, "EVAL.yaml"), f"cases:\n  - name: c1\n    prompt: p\n    {extra}\n    expect_keywords_all: [foo]\n")
             ok, msg = lint_eval_yaml(bad_skill)
             self.assertTrue(not ok and bad_field in msg)
@@ -340,7 +361,7 @@ class TestSchemaLint(unittest.TestCase):
         for extra_fm, needle in (
             ("allowed-tools: Bash(kubectl get:*)", "concrete non-secret resource kind"),
             ("allowed-tools: Bash(make)", "community skill"),
-            ("allowed-tools: Bash(python3 skills/my-comm/scripts/analyze.py:*)", "python3"),
+            ("allowed-tools: Bash(python3 skills/my-comm/scripts/analyze.py:*)", "not permitted in community skill"),
             ("metadata:\n  author: '@alice'\n  labels:\n    - skip-tool-checks", "skip-*"),
             ("metadata:\n  author: '@alice'\n  labels:\n    - skip-eval-safety-checks", "skip-*"),
         ):
@@ -435,6 +456,12 @@ class TestSchemaLint(unittest.TestCase):
             r_pt = lint_skill(sp_pt, repo_root=self.repo)
             self.assertTrue(not r_pt.passed and "Pytest" in r_pt.message, f"{pt_rel}: {r_pt.message}")
 
+        for go_rel in ("scripts/helper.go", "scripts/helper_test.go"):
+            sp_go = _fresh_comm(go_rel.replace("/", "_").replace(".", "_"))
+            self._write(os.path.join(sp_go, go_rel), "package main\n")
+            r_go = lint_skill(sp_go, repo_root=self.repo)
+            self.assertTrue(not r_go.passed and "Go source file" in r_go.message, f"{go_rel}: {r_go.message}")
+
         sp_big = _fresh_comm("big")
         self._write(os.path.join(sp_big, "references", "huge.md"), "a" * (COMMUNITY_MAX_FILE_BYTES + 1))
         self.assertIn("128 KiB", lint_skill(sp_big, repo_root=self.repo).message)
@@ -509,7 +536,16 @@ class TestSchemaLint(unittest.TestCase):
         self.assertTrue(evaluate_skill(sc_dir).passed)
         with self.assertRaises(FileExistsError):
             scaffold_eval_yaml(sc_dir)
-        self.assertTrue(os.path.isfile(scaffold_eval_yaml(sc_dir, force=True)))
+
+        # Nested community skill and malformed SKILL.md frontmatter fail with clear messages before writing EVAL.yaml.
+        nested_init = _make_skill(os.path.join(self.repo, "community", "skills", "cat"), "sub-init", "name: sub-init\ndescription: d.\nmetadata:\n  author: '@alice'", eval_yaml=False)
+        with self.assertRaisesRegex(ValueError, "flat direct children"):
+            scaffold_eval_yaml(nested_init, repo_root=self.repo)
+        self.assertFalse(os.path.exists(os.path.join(nested_init, "EVAL.yaml")))
+        bad_fm_dir = os.path.join(self.repo, "skills", "bad-fm-init")
+        self._write(os.path.join(bad_fm_dir, "SKILL.md"), "no frontmatter here\n")
+        with self.assertRaisesRegex(ValueError, "SKILL.md"):
+            scaffold_eval_yaml(bad_fm_dir, repo_root=self.repo)
 
         quoted_dir = _make_skill(os.path.join(self.repo, "skills"), "q-demo", 'name: \'weird "quoted" name\'\ndescription: Demo.', eval_yaml=False)
         q_yaml = yaml.safe_load(Path(scaffold_eval_yaml(quoted_dir)).read_text(encoding="utf-8"))
@@ -534,7 +570,7 @@ class TestSchemaLint(unittest.TestCase):
         dangling_target = os.path.join(self.repo, "should-not-be-created.yaml")
         os.symlink(dangling_target, os.path.join(sym_ev_dir, "EVAL.yaml"))
         with self.assertRaises(ValueError):
-            scaffold_eval_yaml(sym_ev_dir, force=True)
+            scaffold_eval_yaml(sym_ev_dir)
         self.assertFalse(os.path.exists(dangling_target))
         real_target_dir = _make_skill(self.repo, "real-init-target", "name: sym-skill-dir\ndescription: d.", eval_yaml=False)
         sym_skill_dir = os.path.join(self.repo, "community", "skills", "sym-skill-dir")
@@ -571,26 +607,50 @@ class TestSchemaLint(unittest.TestCase):
         self.assertTrue(p_stray_cli.returncode == 1 and "Unexpected file" in p_stray_cli.stdout, p_stray_cli.stdout + p_stray_cli.stderr)
         os.remove(stray_file)
 
-        # CWD-relative --skill inside community/skills/, '.' inside a skill dir, and custom --community-dir enforce rules cleanly.
+        # CWD-relative --skill (standalone without --repo-root, './' with --repo-root), bare name collision with top-level dir,
+        # --community-only scoping from inside skills/, '.' inside a skill dir, and custom --community-dir enforce rules cleanly.
         cwd_comm = _make_skill(os.path.join(self.repo, "community", "skills"), "cwd-comm", "name: cwd-comm\ndescription: Missing author.\nstatus: stable")
         p_cwd = subprocess.run(
-            [sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", "cwd-comm", "--lint-only"],
+            [sys.executable, run_eval_py, "--skill", "cwd-comm", "--lint-only"],
             cwd=os.path.dirname(cwd_comm), capture_output=True, text=True, check=False,
         )
         self.assertTrue(p_cwd.returncode == 1 and "metadata.author" in p_cwd.stdout, p_cwd.stdout)
+        p_cwd_rel = subprocess.run(
+            [sys.executable, run_eval_py, "--repo-root", REPO_ROOT, "--skill", "./cwd-comm", "--lint-only"],
+            cwd=os.path.dirname(cwd_comm), capture_output=True, text=True, check=False,
+        )
+        self.assertTrue(p_cwd_rel.returncode == 1 and "metadata.author" in p_cwd_rel.stdout, p_cwd_rel.stdout)
+        os.makedirs(os.path.join(self.repo, "tools"), exist_ok=True)
+        _make_skill(os.path.join(self.repo, "skills"), "tools", "name: tools\ndescription: Collides with repo dir.\nstatus: stable")
+        p_collide = subprocess.run([sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", "tools", "--lint-only"], cwd=self.repo, capture_output=True, text=True, check=False)
+        self.assertTrue(p_collide.returncode == 0 and "tools (Lint)" in p_collide.stdout, p_collide.stdout + p_collide.stderr)
         dot_core = _make_skill(os.path.join(self.repo, "skills"), "dot-core", "name: dot-core\ndescription: Dot skill.\nstatus: stable")
         p_dot = subprocess.run([sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", ".", "--lint-only"], cwd=dot_core, capture_output=True, text=True, check=False)
         self.assertTrue(p_dot.returncode == 0 and "dot-core (Lint)" in p_dot.stdout, p_dot.stdout + p_dot.stderr)
         p_sub = subprocess.run([sys.executable, run_eval_py, "--skill", "skills/gke-kueue-debugging", "--lint-only"], cwd=os.path.join(REPO_ROOT, "tools"), capture_output=True, text=True, check=False)
         self.assertTrue(p_sub.returncode == 0 and "gke-kueue-debugging (Lint)" in p_sub.stdout, p_sub.stdout + p_sub.stderr)
 
-        # Scoped --skill on an in-tree community duplicate fails with Duplicate skill name; ambiguous bare --skill exits 2 with Ambiguous skill name.
+        # Scoped --skill on an in-tree community duplicate fails with Duplicate skill name; ambiguous bare --skill exits 2 with Ambiguous skill name
+        # (even from cwd=skills/); --community-only from cwd=skills/ does not shadow with ./<core-skill>.
         _make_skill(os.path.join(self.repo, "skills"), "dup-name", "name: dup-name\ndescription: Core dup.\nstatus: stable")
         comm_dup = _make_skill(os.path.join(self.repo, "community", "skills"), "dup-name", "name: dup-name\ndescription: Comm dup.\nmetadata:\n  author: '@alice'")
         p_dup_scoped = subprocess.run([sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", comm_dup, "--lint-only"], capture_output=True, text=True, check=False)
         self.assertTrue(p_dup_scoped.returncode == 1 and "Duplicate skill name" in p_dup_scoped.stdout, p_dup_scoped.stdout + p_dup_scoped.stderr)
-        p_ambig = subprocess.run([sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", "dup-name", "--lint-only"], capture_output=True, text=True, check=False)
+        p_ambig = subprocess.run(
+            [sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", "dup-name", "--lint-only"],
+            cwd=os.path.join(self.repo, "skills"), capture_output=True, text=True, check=False,
+        )
         self.assertTrue(p_ambig.returncode == 2 and "Ambiguous skill name" in p_ambig.stderr, p_ambig.stdout + p_ambig.stderr)
+        p_comm_only = subprocess.run(
+            [sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", "tools", "--community-only", "--lint-only"],
+            cwd=os.path.join(self.repo, "skills"), capture_output=True, text=True, check=False,
+        )
+        self.assertTrue(
+            p_comm_only.returncode == 1
+            and "Missing SKILL.md" in p_comm_only.stdout
+            and os.path.join(self.repo, "community", "skills", "tools") in p_comm_only.stdout,
+            p_comm_only.stdout + p_comm_only.stderr,
+        )
 
         custom_comm_root = os.path.join(self.repo, "partners")
         custom_comm_skill = _make_skill(custom_comm_root, "partner-s", "name: partner-s\ndescription: Missing author.\nstatus: stable")

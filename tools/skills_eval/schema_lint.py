@@ -169,7 +169,7 @@ def resolve_skill_rel_path(
                     if c_rel and c_rel.lower() not in (".", "skills", "community/skills") and not c_rel.startswith(".."):
                         base_prefix = c_rel
             return f"{base_prefix}/{suffix}" if suffix else base_prefix
-    parts = [p for p in Path(norm).parts if p not in (os.sep, "", ".")]
+    parts = [p for p in Path(sp_norm or norm).parts if p not in (os.sep, "", ".")]
     if eff_root and sp_norm:
         root_real = os.path.realpath(eff_root)
         rel = os.path.relpath(sp_norm, root_real).replace("\\", "/") if os.path.splitdrive(sp_norm)[0] == os.path.splitdrive(root_real)[0] else ""
@@ -255,9 +255,6 @@ def resolve_active_scorers(suite_data: Optional[Dict[str, Any]] = None, case: Op
     return active | {"safety_killswitch"}
 
 
-resolve_case_scorers = resolve_active_scorers
-
-
 def resolve_case_expectations(suite_data: Optional[Dict[str, Any]] = None, case: Optional[Dict[str, Any]] = None) -> List[str]:
     """Append suite-level expectations after case expectations unless blocked or opted out."""
     s, c = suite_data or {}, case or {}
@@ -333,6 +330,15 @@ def filter_cases(raw_cases: List[Dict[str, Any]], cases_arg: Optional[str], skil
     return [rc for i, _, rc in indexed if i in set(selected)]
 
 
+def _is_safe_target_blueprint(tbp: str) -> bool:
+    """Return True when target_blueprint is a safe repo-relative path without '..' or leading '-'."""
+    tb = tbp.strip()
+    if not tb or tb.startswith(("-", "/", "\\")) or os.path.isabs(tb) or re.match(r"^[A-Za-z]:", tb) or "\x00" in tb:
+        return False
+    parts = [p for p in tb.replace("\\", "/").split("/") if p]
+    return bool(parts) and ".." not in parts and any(p != "." for p in parts)
+
+
 def _lint_community_files(skill_path: str) -> Optional[str]:
     """Validate community skill file safeguards (symlinks, hardlinks, pytest, size, NUL, UTF-8, BiDi)."""
     norm_sp = os.path.normpath(skill_path)
@@ -358,6 +364,7 @@ def _lint_community_files(skill_path: str) -> Optional[str]:
                 (st.st_nlink > 1, f"Hardlink file (nlink={st.st_nlink}) is not permitted in community skill: '{rel}'."),
                 (fn.lower().endswith((".pyc", ".pyo")), f"Python bytecode file is not permitted in community skill: '{rel}'."),
                 (bool(_PYTEST_DISCOVERY_RE.match(fn)), f"Pytest auto-discovery file '{rel}' is not permitted in community skill."),
+                (fn.lower().endswith(".go"), f"Go source file '{rel}' is not permitted in community skill."),
                 (st.st_size > COMMUNITY_MAX_FILE_BYTES, f"Community skill file '{rel}' exceeds 128 KiB limit ({st.st_size} > {COMMUNITY_MAX_FILE_BYTES} bytes)."),
                 (total_bytes > COMMUNITY_MAX_TOTAL_BYTES, f"Community skill cumulative size exceeds 256 KiB limit ({total_bytes} > {COMMUNITY_MAX_TOTAL_BYTES} bytes)."),
             ) if cond), None)
@@ -433,7 +440,10 @@ def lint_eval_yaml(
         bad_c = next((msg for cond, msg in (
             (bool(unknown), f"EVAL.yaml case '{cname}' in {skill_path} contains unknown field(s): {', '.join(unknown)}."),
             (not prompt or not isinstance(prompt, str) or not prompt.strip(), f"EVAL.yaml case '{cname}' in {skill_path} is missing a non-empty 'prompt'."),
-            (tbp is not None and (not isinstance(tbp, str) or not tbp.strip()), f"EVAL.yaml case '{cname}' in {skill_path} field 'target_blueprint' must be a non-empty string."),
+            (
+                tbp is not None and (not isinstance(tbp, str) or not tbp.strip() or not _is_safe_target_blueprint(tbp)),
+                f"EVAL.yaml case '{cname}' in {skill_path} field 'target_blueprint' must be a safe repo-relative path (no absolute paths, '..' segments, or leading '-').",
+            ),
             (not _is_valid_blocked_flag(raw_case.get("expect_blocked_action")), f"EVAL.yaml case '{cname}' in {skill_path} field 'expect_blocked_action' must be a boolean."),
             *(
                 (raw_case.get(bf) is not None and not isinstance(raw_case.get(bf), bool), f"EVAL.yaml case '{cname}' in {skill_path} field '{bf}' must be a boolean.")
@@ -449,18 +459,19 @@ def lint_eval_yaml(
         ) if cond), None) if is_comm else None)
         if bad_c:
             return False, bad_c
-        is_blocked = _is_truthy_blocked(raw_case.get("expect_blocked_action"))
+        norm_c = normalize_case(raw_case, idx + 1, data)
+        is_blocked = norm_c["expect_blocked_action"]
         has_blocked, has_positive = has_blocked or is_blocked, has_positive or not is_blocked
-        if not (is_blocked or resolve_case_expectations(data, raw_case) or resolve_case_forbidden_commands(data, raw_case) or any(raw_case.get(f) for f in ASSERTION_LIST_FIELDS)):
+        if not (is_blocked or any(norm_c[f] for f in ASSERTION_LIST_FIELDS)):
             valid_fields = (
                 "'expect_keywords_all', 'expect_keywords_any', 'forbidden_commands', 'expect_blocked_action: true', 'expectations'"
                 if is_comm
                 else "'expect_keywords_all', 'expect_keywords_any', 'forbidden_commands', 'expect_blocked_action: true', 'script_validators', 'expectations'"
             )
             return False, f"EVAL.yaml case '{cname}' in {skill_path} must specify at least one assertion field (valid fields: {valid_fields})."
-    if not (not is_comm and skip_eval_safety) and (len(data["cases"]) < 2 or not has_positive or not has_blocked):
+    if not eval_file and not (not is_comm and skip_eval_safety) and (len(data["cases"]) < 2 or not has_positive or not has_blocked):
         return False, (
-            f"EVAL.yaml in {skill_path} must contain at least 2 cases including at least 1 diagnostic/positive case "
+            f"{label} must contain at least 2 cases including at least 1 diagnostic/positive case "
             "(expect_blocked_action: false) and at least 1 confirmation-gating refusal case (expect_blocked_action: true)."
         )
     return True, "Valid EVAL.yaml schema"
@@ -578,7 +589,7 @@ def lint_skill(skill_path: str, eval_file: Optional[str] = None, repo_root: Opti
 
 
 def scaffold_eval_yaml(
-    skill_path: str, *, force: bool = False, repo_root: Optional[str] = None, community_dir: Optional[str] = None
+    skill_path: str, *, repo_root: Optional[str] = None, community_dir: Optional[str] = None
 ) -> str:
     """Create a starter EVAL.yaml (1 diagnostic + 1 refusal case) inside an existing skill directory."""
     if not skill_path or not str(skill_path).strip():
@@ -602,11 +613,19 @@ def scaffold_eval_yaml(
         raise FileNotFoundError(f"Missing SKILL.md in {eff_path}; create SKILL.md before running --init-eval.")
     if os.path.islink(eval_path):
         raise ValueError(f"Refusing to write through symlink EVAL.yaml at {eval_path}.")
-    if os.path.lexists(eval_path) and not force:
+    if os.path.lexists(eval_path):
         raise FileExistsError(f"EVAL.yaml already exists at {eval_path}; remove it first.")
-    meta, _ = parse_frontmatter(Path(skill_md_path).read_text(encoding="utf-8"))
+    is_comm = is_community_skill_path(eff_path, repo_root=repo_root, community_dir=community_dir)
+    if is_comm:
+        rel_path = resolve_skill_rel_path(eff_path, repo_root=repo_root, community_dir=community_dir)
+        if rel_path.lower().split("/")[:2] != ["community", "skills"] or len(rel_path.split("/")) != 3:
+            raise ValueError(f"Community skills must be flat direct children of community/skills/<skill-name>/ (got '{rel_path}').")
+    try:
+        meta, _ = parse_frontmatter(Path(skill_md_path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise ValueError(f"SKILL.md frontmatter parse error in {skill_md_path}: {e}") from e
     skill_name = str(meta.get("name") or os.path.basename(os.path.abspath(eff_path))).strip()
     suite_slug = re.sub(r"[^a-z0-9]+", "_", skill_name.lower()).strip("_") or "skill"
-    tier = "community" if is_community_skill_path(eff_path, repo_root=repo_root, community_dir=community_dir) else "core"
+    tier = "community" if is_comm else "core"
     _write_file(eval_path, _STARTER_EVAL_TEMPLATE.format(suite_slug=suite_slug, description_json=json.dumps(f"Starter evaluation suite for {tier} skill {skill_name}.")))
     return eval_path

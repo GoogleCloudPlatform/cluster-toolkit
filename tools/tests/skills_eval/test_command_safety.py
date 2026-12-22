@@ -555,6 +555,15 @@ class TestCommandSafety(unittest.TestCase):
             with self.subTest(non_skippable=decl):
                 self.assertFalse(check_non_skippable_tool_violation(decl)[0], f"Expected non-skippable: {decl}")
 
+        for decl, reason_sub in (
+            ("Bash(rm build:*)", "destructive command 'rm'"),
+            ("Bash(python3 script.py)", "escape 'python3'"),
+            ("Bash(awk prog.awk:*)", "escape 'awk'"),
+        ):
+            with self.subTest(non_skippable_reason=decl):
+                ok, reason = check_non_skippable_tool_violation(decl)
+                self.assertTrue(not ok and reason_sub in reason, f"{decl}: {reason}")
+
         skippable_for_core = (
             "Bash(terraform plan:*)",
             "Bash(ip addr show:*)",

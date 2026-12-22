@@ -33,10 +33,14 @@ steps:
         https://github.com/GoogleCloudPlatform/cluster-toolkit.git
       if [ -f .git/shallow ]; then
         HEAD_SHA="$${COMMIT_SHA:-$$(git rev-parse HEAD)}"
-        git fetch --unshallow --no-tags origin \
-          "$${HEAD_SHA}" \
-          "+refs/heads/$${TARGET_BASE}:refs/remotes/origin/$${TARGET_BASE}" \
+        git fetch --unshallow --no-tags origin "$${HEAD_SHA}" \
           || git fetch --unshallow origin
+      fi
+      git remote set-url origin \
+        https://github.com/GoogleCloudPlatform/cluster-toolkit.git
+      git update-ref -d "refs/remotes/origin/$${TARGET_BASE}" 2>/dev/null || true
+      if [ "$${TARGET_BASE}" != "main" ]; then
+        git update-ref -d "refs/remotes/origin/main" 2>/dev/null || true
       fi
     else
       rm -f .git
@@ -189,7 +193,6 @@ steps:
       --json-output /workspace/live-eval-results.json \
       --markdown-output /workspace/live-eval-summary.md
 substitutions:
-  _BASE_BRANCH: "develop"
   _EVAL_CASES: "smoke"
   _EVAL_SKILL: ""
   _SKILL_SCOPE: "core"

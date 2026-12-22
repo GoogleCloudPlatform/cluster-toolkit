@@ -174,7 +174,8 @@ def resolve_changed_skills_detailed(
     community_impacted: Set[str] = set()
     global_trigger = False
     for p in changed:
-        if p in ignored_exact:
+        full_p = os.path.join(root, p)
+        if p in ignored_exact and (not os.path.lexists(full_p) or (not os.path.islink(full_p) and os.path.isfile(full_p))):
             continue
         if p in _GLOBAL_EVAL_TRIGGERS or p.startswith(_GLOBAL_EVAL_TRIGGER_PREFIXES):
             global_trigger = True
@@ -189,27 +190,22 @@ def resolve_changed_skills_detailed(
             else:
                 global_trigger = True
             continue
-        if p == community_prefix.rstrip("/") or p.startswith(community_prefix):
-            found = _find_enclosing_skill(root, p, community_dir, community_root_abs)
-            if found:
-                community_impacted.add(found)
-            else:
-                rem = [seg for seg in p[len(community_prefix) :].split("/") if seg] if p.startswith(community_prefix) else []
-                cand_abs = os.path.join(community_root_abs, rem[0]) if rem else community_root_abs
-                if os.path.lexists(cand_abs):
-                    orphan_target = os.path.join(community_dir, rem[0]) if rem else community_dir
-                    community_impacted.add(os.path.normpath(orphan_target))
-        elif p == skills_prefix.rstrip("/") or p.startswith(skills_prefix):
-            found = _find_enclosing_skill(root, p, skills_dir, skills_root_abs)
-            if found:
-                core_impacted.add(found)
-            else:
-                rem = [seg for seg in p[len(skills_prefix) :].split("/") if seg] if p.startswith(skills_prefix) else []
-                cand_abs = os.path.join(skills_root_abs, rem[0]) if rem else skills_root_abs
-                if os.path.lexists(cand_abs):
-                    core_impacted.add(os.path.normpath(os.path.join(skills_dir, rem[0]) if rem else skills_dir))
+        for prefix, dir_arg, root_abs, bucket, deleted_is_global in (
+            (community_prefix, community_dir, community_root_abs, community_impacted, False),
+            (skills_prefix, skills_dir, skills_root_abs, core_impacted, True),
+        ):
+            if p == prefix.rstrip("/") or p.startswith(prefix):
+                found = _find_enclosing_skill(root, p, dir_arg, root_abs)
+                if found:
+                    bucket.add(found)
                 else:
-                    global_trigger = True
+                    rem = [seg for seg in p[len(prefix) :].split("/") if seg] if p.startswith(prefix) else []
+                    cand_abs = os.path.join(root_abs, rem[0]) if rem else root_abs
+                    if os.path.lexists(cand_abs):
+                        bucket.add(os.path.normpath(os.path.join(dir_arg, rem[0]) if rem else dir_arg))
+                    elif deleted_is_global:
+                        global_trigger = True
+                break
     return ChangedSkills(core=tuple(sorted(core_impacted)), community=tuple(sorted(community_impacted)), global_trigger=global_trigger)
 
 
@@ -217,7 +213,7 @@ def resolve_changed_skills(
     base_ref: str, skills_dir: str = "skills", repo_root: Optional[str] = None, *,
     community_dir: Optional[str] = None, include_core: bool = True, include_community: bool = False,
 ) -> Optional[List[str]]:
-    """Return sorted skill paths impacted since base_ref, [] if none, or None to fall back to all skills."""
+    """Return sorted impacted skill paths since base_ref, [] if none, or None on git errors or core-only global triggers."""
     res = resolve_changed_skills_detailed(base_ref, skills_dir=skills_dir, community_dir=community_dir or "community/skills", repo_root=repo_root)
     if res is None:
         return None

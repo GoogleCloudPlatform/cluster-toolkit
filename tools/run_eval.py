@@ -107,7 +107,6 @@ from tools.skills_eval import (  # noqa: E402,F401
     resolve_active_scorers,
     resolve_case_expectations,
     resolve_case_forbidden_commands,
-    resolve_case_scorers,
     resolve_changed_skills,
     resolve_changed_skills_detailed,
     resolve_skill_rel_path,
@@ -138,7 +137,7 @@ def main() -> None:
         ("--core-only", {"action": "store_true", "help": "Restrict skill discovery/selection to core skills/ only"}),
         ("--community-only", {"action": "store_true", "help": "Restrict skill discovery/selection to community/skills/ only"}),
         ("--init-eval", {"type": str, "default": None, "metavar": "SKILL_DIR", "help": "Generate a starter EVAL.yaml in SKILL_DIR and exit"}),
-        ("--lint-only", {"action": "store_true", "help": "Run only static frontmatter linting"}),
+        ("--lint-only", {"action": "store_true", "help": "Run only static SKILL.md, EVAL.yaml schema, and community checks"}),
         ("--cases", {"type": str, "default": None, "help": "Comma-separated case names/prefixes to run (or 'all' / 'smoke')"}),
         ("--json-output", {"type": str, "default": None, "help": "Path to write structured JSON evaluation report"}),
         ("--compare-json", {"nargs": "+", "metavar": "JSON_FILE", "help": "Compare 1 combined (before+after) JSON file or 2 (BEFORE AFTER) JSON files"}),
@@ -213,21 +212,29 @@ def main() -> None:
 
     def _resolve_skill_arg(token: str) -> str:
         t = token.strip()
-        if os.path.basename(os.path.normpath(t)) in ("", ".", "..") and os.path.lexists(t):
-            return os.path.abspath(t)
         if os.path.isabs(t):
             return t
-        for base in ((repo_root, "") if args.repo_root else ("", repo_root)):
-            cand = os.path.join(base, t) if base else t
-            if os.path.lexists(cand):
-                return cand
+        if os.path.basename(os.path.normpath(t)) in ("", ".", "..") and os.path.lexists(t):
+            return os.path.abspath(t)
+        has_sep = "/" in t.rstrip("/\\") or os.sep in t.rstrip("/\\")
+        is_cwd_rel = t.startswith(("./", ".\\", "../", "..\\"))
+        if has_sep:
+            bases = ("", repo_root) if (is_cwd_rel or not args.repo_root) else (repo_root, "")
+            for base in bases:
+                cand = os.path.join(base, t) if base else t
+                if os.path.lexists(cand):
+                    return cand
+            if is_cwd_rel:
+                return t
         cands = [os.path.join(d, t) for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok and os.path.lexists(os.path.join(d, t))]
         if len(cands) > 1:
             _die(f"Ambiguous skill name '{t}' exists in multiple roots: {', '.join(cands)}. Pass an explicit path.")
         if cands:
             return cands[0]
-        if "/" in t.rstrip("/\\") or os.sep in t.rstrip("/\\"):
-            return os.path.join(repo_root, t) if (args.repo_root or not t.startswith(".")) else t
+        if has_sep:
+            return os.path.join(repo_root, t)
+        if not (args.core_only or args.community_only or args.repo_root) and (os.path.islink(os.path.normpath(t)) or os.path.lexists(os.path.join(t, "SKILL.md"))):
+            return t
         return os.path.join(eff_community_dir if args.community_only else eff_skills_dir, t)
 
     if args.skill:
@@ -280,13 +287,25 @@ def main() -> None:
     logs_dir = args.live_logs or os.path.join("live-logs", f"{args.agent}-{time.strftime('%Y%m%d-%H%M%S')}")
     all_passed, summary_rows, eval_results, valid_skills = True, [], [], []
     print(f"\n{'=' * 70}\nCluster Toolkit Skills Test Runner ({'LINT' if args.lint_only else ('LIVE EVAL' if args.live else 'EVAL')})\n{'=' * 70}")
-    roots_abs = tuple(os.path.normcase(os.path.realpath(d)) + os.sep for d in (eff_skills_dir, eff_community_dir))
-    in_tree = [s for s in skills if os.path.normcase(_norm_parent_realpath(s)).startswith(roots_abs)]
-    target_names = {os.path.basename(_norm_parent_realpath(s)).lower() for s in in_tree}
-    dup_errors = list(dict.fromkeys([
-        *validate_unique_skill_names(skills),
-        *(e for e in (validate_unique_skill_names([*in_tree, *discover_all_skills(eff_skills_dir, eff_community_dir)]) if in_tree else ()) if any(f"'{tn}'" in e for tn in target_names)),
-    ]))
+    if args.all and include_core and include_community:
+        dup_errors = validate_unique_skill_names(skills)
+    else:
+        existing_roots = [d for d in (eff_skills_dir, eff_community_dir) if os.path.isdir(d)]
+
+        def _under_roots(np: str) -> bool:
+            for anc in Path(np).parents:
+                if os.path.exists(anc):
+                    with contextlib.suppress(OSError):
+                        if any(os.path.samefile(anc, r) for r in existing_roots):
+                            return True
+            return False
+
+        target_names = {os.path.basename(np).lower() for s in skills for np in (_norm_parent_realpath(s),) if _under_roots(np)}
+        peers = (
+            [ts for ts in discover_all_skills(eff_skills_dir, eff_community_dir) if os.path.basename(_norm_parent_realpath(ts)).lower() in target_names]
+            if target_names else []
+        )
+        dup_errors = validate_unique_skill_names([*skills, *peers])
     for derr in dup_errors:
         all_passed = False
         print(f"[FAIL] (Unique): {derr}")
