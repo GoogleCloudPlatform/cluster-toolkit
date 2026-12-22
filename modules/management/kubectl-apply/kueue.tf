@@ -58,18 +58,47 @@ locals {
     file(var.kueue.config_path)
   ) : ""
 
-  kueue_config_uses_removed_v1beta1 = (
+  kueue_user_config_raw_for_validation = (
     local.install_kueue &&
     try(var.kueue.config_path, null) != null &&
     var.kueue.config_path != "" &&
-    module.kueue_dra_exclude_device_classes_check.is_greater_than_or_equal &&
     fileexists(var.kueue.config_path)
+    ? (
+      local.kueue_user_config_is_template
+      ? try(templatefile(var.kueue.config_path, local.kueue_config_template_vars), file(var.kueue.config_path))
+      : file(var.kueue.config_path)
+    )
+    : ""
+  )
+
+  kueue_config_uses_removed_v1beta1 = (
+    local.kueue_user_config_raw_for_validation != "" &&
+    module.kueue_dra_exclude_device_classes_check.is_greater_than_or_equal
     ? anytrue([
-      for doc in split("\n---", (
-        local.kueue_user_config_is_template
-        ? try(templatefile(var.kueue.config_path, local.kueue_config_template_vars), file(var.kueue.config_path))
-        : file(var.kueue.config_path)
-      )) : try(yamldecode(trimspace(doc)).apiVersion, "") == "kueue.x-k8s.io/v1beta1"
+      for doc in split("\n---", local.kueue_user_config_raw_for_validation) :
+      try(yamldecode(trimspace(doc)).apiVersion, "") == "kueue.x-k8s.io/v1beta1"
+      if trimspace(doc) != ""
+    ])
+    : false
+  )
+
+  kueue_config_v1beta2_uses_removed_fields = (
+    local.kueue_user_config_raw_for_validation != ""
+    ? anytrue([
+      for doc in split("\n---", local.kueue_user_config_raw_for_validation) : (
+        try(yamldecode(trimspace(doc)).apiVersion, "") == "kueue.x-k8s.io/v1beta2" && (
+          (
+            try(yamldecode(trimspace(doc)).kind, "") == "ClusterQueue" && (
+              try(yamldecode(trimspace(doc)).spec.admissionChecks != null, false) ||
+              try(yamldecode(trimspace(doc)).spec.cohort != null, false)
+            )
+          ) ||
+          (
+            try(yamldecode(trimspace(doc)).kind, "") == "Cohort" &&
+            try(yamldecode(trimspace(doc)).spec.parent != null, false)
+          )
+        )
+      )
       if trimspace(doc) != ""
     ])
     : false
@@ -495,7 +524,11 @@ resource "terraform_data" "kueue_validations" {
     }
     precondition {
       condition     = !local.kueue_config_uses_removed_v1beta1
-      error_message = "kueue.config_path contains manifests using apiVersion 'kueue.x-k8s.io/v1beta1', which was removed in Kueue 0.21.0. Migrate these manifests to 'kueue.x-k8s.io/v1beta2' (and replace ClusterQueue spec.admissionChecks with spec.admissionChecksStrategy.admissionChecks and spec.cohort with spec.cohortName, which Helm otherwise drops silently). On existing < 0.21.0 clusters, pin kueue.version = \"0.19.6\" and deploy the migrated v1beta2 manifests first so the stored kueue-config Helm release is upgraded before upgrading to Kueue >= 0.21.0."
+      error_message = "kueue.config_path contains manifests using apiVersion 'kueue.x-k8s.io/v1beta1', which was removed in Kueue 0.21.0. Migrate these manifests to 'kueue.x-k8s.io/v1beta2' (and replace ClusterQueue spec.admissionChecks with spec.admissionChecksStrategy.admissionChecks, ClusterQueue spec.cohort with spec.cohortName, and Cohort spec.parent with spec.parentName, which Helm otherwise drops silently). On existing < 0.21.0 clusters, pin kueue.version = \"0.19.6\" and deploy the migrated v1beta2 manifests first so the stored kueue-config Helm release is upgraded before upgrading to Kueue >= 0.21.0."
+    }
+    precondition {
+      condition     = !local.kueue_config_v1beta2_uses_removed_fields
+      error_message = "kueue.config_path contains kueue.x-k8s.io/v1beta2 manifests using removed v1beta1 fields (ClusterQueue spec.admissionChecks or spec.cohort, or Cohort spec.parent), which Helm drops silently. Replace spec.admissionChecks with spec.admissionChecksStrategy.admissionChecks, spec.cohort with spec.cohortName, and Cohort spec.parent with spec.parentName."
     }
     precondition {
       condition     = !local.install_kueue || local.kueue_helm_values_path == "" || local.kueue_helm_values_file_exists

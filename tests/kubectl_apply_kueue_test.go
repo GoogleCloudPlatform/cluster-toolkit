@@ -46,6 +46,7 @@ type kueueEvalInput struct {
 	enableDynamicSlicing     bool
 	omitAcceleratorType      bool
 	configPath               *string
+	configTemplateVars       map[string]cty.Value
 	helmValuesPath           *string
 	helmValuesTemplateVar    map[string]cty.Value
 	rawHelmValuesTemplateVar *cty.Value
@@ -340,6 +341,16 @@ func buildKueueTemplateVarsValue(in kueueEvalInput) cty.Value {
 	return cty.ObjectVal(in.helmValuesTemplateVar)
 }
 
+func buildKueueConfigTemplateVarsValue(in kueueEvalInput) cty.Value {
+	if in.configTemplateVars != nil {
+		return cty.ObjectVal(in.configTemplateVars)
+	}
+	if (in.enablePathways || in.enableDynamicSlicing) && !in.omitAcceleratorType {
+		return cty.ObjectVal(map[string]cty.Value{"accelerator_type": cty.StringVal("tpu-v5p-slice")})
+	}
+	return cty.NullVal(cty.DynamicPseudoType)
+}
+
 func buildKueueVarValue(in kueueEvalInput) cty.Value {
 	ver := in.version
 	if ver == "" {
@@ -349,10 +360,7 @@ func buildKueueVarValue(in kueueEvalInput) cty.Value {
 	if in.waitForPodsReady != nil {
 		wfpr = cty.ObjectVal(in.waitForPodsReady)
 	}
-	cfgTmplVars := cty.NullVal(cty.DynamicPseudoType)
-	if (in.enablePathways || in.enableDynamicSlicing) && !in.omitAcceleratorType {
-		cfgTmplVars = cty.ObjectVal(map[string]cty.Value{"accelerator_type": cty.StringVal("tpu-v5p-slice")})
-	}
+	cfgTmplVars := buildKueueConfigTemplateVarsValue(in)
 	topoMode := cty.NullVal(cty.String)
 	machineType := cty.NullVal(cty.String)
 	if in.enableDynamicSlicing {
@@ -1778,7 +1786,7 @@ spec:
 		{
 			name:        "v1beta1_heterogeneous_rejected_on_0.21.0",
 			in:          kueueEvalInput{install: true, version: "0.21.0", configPath: v1beta1Path},
-			wantSubstrs: []string{"kueue.x-k8s.io/v1beta1", "admissionChecksStrategy.admissionChecks", "spec.cohortName", `kueue.version = "0.19.6"`},
+			wantSubstrs: []string{"kueue.x-k8s.io/v1beta1", "admissionChecksStrategy.admissionChecks", "spec.cohortName", "spec.parentName", `kueue.version = "0.19.6"`},
 		},
 		{
 			name: "v1beta1_heterogeneous_allowed_on_0.19.6",
@@ -1844,6 +1852,195 @@ spec:
 		manifests := evalKueueFinalManifests(t, parsed, kueueEvalInput{install: true, configPath: &setupPath})
 		assertRenderedKueueManifests(t, manifests, false, nil)
 	})
+}
+
+func TestKueueConfigPathV1Beta2RemovedFieldsAndDWSTemplates(t *testing.T) {
+	parsed := readKubectlApplyKueueHCL(t)
+
+	v1beta2AdmissionChecksPath := writeTempValuesFile(t, "kueue-v1beta2-removed-ac.yaml", `
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: cq
+spec:
+  namespaceSelector: {}
+  admissionChecks:
+  - dws-prov
+`)
+	v1beta2CohortPath := writeTempValuesFile(t, "kueue-v1beta2-removed-cohort.yaml", `
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: cq
+spec:
+  namespaceSelector: {}
+  cohort: my-cohort
+`)
+	v1beta2CohortParentPath := writeTempValuesFile(t, "kueue-v1beta2-removed-parent.yaml", `
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: Cohort
+metadata:
+  name: child-cohort
+spec:
+  parent: root-cohort
+`)
+	v1beta2MigratedFieldsPath := writeTempValuesFile(t, "kueue-v1beta2-migrated.yaml", `
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: Cohort
+metadata:
+  name: child-cohort
+spec:
+  parentName: root-cohort
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: cq
+spec:
+  namespaceSelector: {}
+  cohortName: child-cohort
+  admissionChecksStrategy:
+    admissionChecks:
+    - name: dws-prov
+`)
+	v1beta1LegacyFieldsPath := writeTempValuesFile(t, "kueue-v1beta1-legacy-fields.yaml", `
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: cq
+spec:
+  namespaceSelector: {}
+  cohort: my-cohort
+  admissionChecks:
+  - dws-prov
+`)
+
+	cases := []struct {
+		name      string
+		in        kueueEvalInput
+		wantError bool
+	}{
+		{
+			name:      "v1beta2_clusterqueue_admissionChecks_rejected_on_0.21.0",
+			in:        kueueEvalInput{install: true, version: "0.21.0", configPath: v1beta2AdmissionChecksPath},
+			wantError: true,
+		},
+		{
+			name:      "v1beta2_clusterqueue_admissionChecks_rejected_on_0.19.6",
+			in:        kueueEvalInput{install: true, version: "0.19.6", configPath: v1beta2AdmissionChecksPath},
+			wantError: true,
+		},
+		{
+			name:      "v1beta2_clusterqueue_cohort_rejected_on_0.21.0",
+			in:        kueueEvalInput{install: true, version: "0.21.0", configPath: v1beta2CohortPath},
+			wantError: true,
+		},
+		{
+			name:      "v1beta2_cohort_parent_rejected_on_0.21.0",
+			in:        kueueEvalInput{install: true, version: "0.21.0", configPath: v1beta2CohortParentPath},
+			wantError: true,
+		},
+		{
+			name: "v1beta2_migrated_fields_allowed_on_0.21.0",
+			in:   kueueEvalInput{install: true, version: "0.21.0", configPath: v1beta2MigratedFieldsPath},
+		},
+		{
+			name: "v1beta1_legacy_fields_still_allowed_on_0.19.6",
+			in:   kueueEvalInput{install: true, version: "0.19.6", configPath: v1beta1LegacyFieldsPath},
+		},
+		{
+			name: "v1beta2_removed_fields_ignored_when_install_false",
+			in:   kueueEvalInput{install: false, version: "0.21.0", configPath: v1beta2AdmissionChecksPath},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, errs := evalKueueHCL(t, parsed, tc.in)
+			if !tc.wantError {
+				if len(errs) > 0 {
+					t.Fatalf("expected no errors, got: %v", errs)
+				}
+				return
+			}
+			assertSingleRemovedV1Beta1FieldsError(t, errs)
+		})
+	}
+
+	dwsTemplates := []struct {
+		name string
+		path string
+		vars map[string]cty.Value
+	}{
+		{
+			name: "dws_flex_start_gpu_queues_template",
+			path: "../examples/gke-consumption-options/dws-flex-start-queued-provisioning/dws-queues.yaml.tftpl",
+			vars: map[string]cty.Value{"num_gpus": cty.NumberIntVal(8)},
+		},
+		{
+			name: "dws_flex_start_tpu_queues_template",
+			path: "../examples/gke-consumption-options/dws-flex-start-queued-provisioning/tpu-dws-queues.yaml.tftpl",
+			vars: map[string]cty.Value{
+				"accelerator_type": cty.StringVal("tpu-v6e-slice"),
+				"tpu_topology":     cty.StringVal("4x4"),
+				"tpu_quota":        cty.NumberIntVal(16),
+			},
+		},
+	}
+	for _, tc := range dwsTemplates {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.path
+			in := kueueEvalInput{install: true, version: "0.21.0", configPath: &p, configTemplateVars: tc.vars}
+			if _, errs := evalKueueHCL(t, parsed, in); len(errs) > 0 {
+				t.Fatalf("expected %s to pass kueue_validations, got: %v", tc.path, errs)
+			}
+			manifests := evalKueueFinalManifests(t, parsed, in)
+			assertDWSTemplateClusterQueueAdmissionCheck(t, manifests, "dws-prov")
+		})
+	}
+}
+
+func assertSingleRemovedV1Beta1FieldsError(t *testing.T, errs []string) {
+	t.Helper()
+	if len(errs) != 1 {
+		t.Fatalf("expected 1 removed-fields error, got: %v", errs)
+	}
+	for _, sub := range []string{"spec.admissionChecksStrategy.admissionChecks", "spec.cohortName", "spec.parentName"} {
+		if !strings.Contains(errs[0], sub) {
+			t.Fatalf("expected error containing %q, got: %s", sub, errs[0])
+		}
+	}
+}
+
+func assertDWSTemplateClusterQueueAdmissionCheck(t *testing.T, manifests []string, wantCheckName string) {
+	t.Helper()
+	docs, kueueDocCount := unmarshalKueueManifests(t, manifests)
+	if kueueDocCount == 0 {
+		t.Fatalf("expected kueue.x-k8s.io/v1beta2 manifests")
+	}
+	foundCQ := false
+	for _, doc := range docs {
+		if kind, _ := doc["kind"].(string); kind != "ClusterQueue" {
+			continue
+		}
+		foundCQ = true
+		spec, _ := doc["spec"].(map[string]any)
+		if _, hasLegacy := spec["admissionChecks"]; hasLegacy {
+			t.Fatalf("ClusterQueue.spec must not use removed v1beta1 admissionChecks field: %#v", spec)
+		}
+		strategy, _ := spec["admissionChecksStrategy"].(map[string]any)
+		checks, _ := strategy["admissionChecks"].([]any)
+		if len(checks) != 1 {
+			t.Fatalf("expected 1 admissionCheck in admissionChecksStrategy, got %#v", checks)
+		}
+		entry, _ := checks[0].(map[string]any)
+		if entry["name"] != wantCheckName {
+			t.Fatalf("expected admissionCheck name %q, got %#v", wantCheckName, entry)
+		}
+	}
+	if !foundCQ {
+		t.Fatalf("expected ClusterQueue manifest in rendered output")
+	}
 }
 
 func TestKueueDefaultConfigManifestsV021(t *testing.T) {
