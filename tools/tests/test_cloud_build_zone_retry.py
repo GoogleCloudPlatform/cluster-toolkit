@@ -314,10 +314,6 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             os.environ,
             SA_EMAIL="sa@test-project.iam.gserviceaccount.com",
             GCLUSTER_GCS_PATH="gs://bucket/gcluster",
-            TRIAGE_GCS_BUCKET="triage-bucket",
-            TRIAGE_PROJECT_NUMBER="123456",
-            TRIAGE_INVOKER_SA="invoker@test-project.iam.gserviceaccount.com",
-            TRIAGE_CLOUD_RUN_URL="https://example.invalid",
         )
         subprocess.run(
             ["bash", "-c", rendered_cb],
