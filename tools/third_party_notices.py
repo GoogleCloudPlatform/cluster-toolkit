@@ -58,8 +58,20 @@ THIRD-PARTY SOFTWARE NOTICES FOR GCLUSTER
 gcluster (Cluster Toolkit) is licensed under the Apache License 2.0; see the
 LICENSE file. gcluster includes the third-party software listed below. The
 license and notice files of each one follow the list. The source code of each
-Go module is available at the address shown for it.
+Go module, at the exact version included, can be downloaded from the Go module
+mirror (proxy.golang.org) at the address shown for it.
 """
+
+
+def proxy_zip_url(path, version):
+    """Returns the address of a module's source zip on the Go module mirror.
+
+    The mirror escapes upper-case letters as "!" plus the lower-case letter,
+    e.g. github.com/Microsoft/go-winio -> github.com/!microsoft/go-winio.
+    """
+    def escape(s):
+        return re.sub(r"[A-Z]", lambda m: "!" + m.group(0).lower(), s)
+    return f"https://proxy.golang.org/{escape(path)}/@v/{escape(version)}.zip"
 
 
 def license_files(module_dir):
@@ -101,7 +113,8 @@ def _run_go(go, args, cwd, allow_nonzero=False):
     allow_nonzero accepts a failed run that still printed output, for
     `go mod download -json`, which reports each module's error in its output.
     """
-    proc = subprocess.run([go, *args], cwd=cwd, capture_output=True, text=True)
+    proc = subprocess.run([go, *args], cwd=cwd, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")  # go prints UTF-8
     if proc.returncode != 0 and not (allow_nonzero and proc.stdout):
         raise ValueError(f"{go} {' '.join(args[:3])} failed: {proc.stderr.strip()}")
     return proc.stdout
@@ -164,9 +177,9 @@ def render(versions, goroot_files, entries):
                      "Source: https://go.dev/dl/"], goroot_files)
     for dep, path, version, files in entries:
         title = [f"Module: {dep.path} {dep.version}"]
-        if (path, version) != (dep.path, dep.version):
+        if dep.replace_path:  # even a replacement by the same path and version
             title.append(f"Replaced by: {path} {version}")
-        title.append(f"Source: https://pkg.go.dev/{path}@{version}")
+        title.append(f"Source: {proxy_zip_url(path, version)}")
         _section(lines, title, files)
     return "\n".join(lines) + "\n"
 

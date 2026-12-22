@@ -57,6 +57,7 @@ else:
 """
 
 
+@unittest.skipIf(os.name == "nt", "the fake go command is a script with a shebang line")
 class NoticesTest(unittest.TestCase):
 
     def setUp(self):
@@ -70,7 +71,7 @@ class NoticesTest(unittest.TestCase):
         _write(os.path.join(self.goroot, "LICENSE"), "Copyright 2009 The Go Authors.\n")
         _write(os.path.join(self.goroot, "PATENTS"), "Go patent grant\n")
         self.modules = {}
-        self.add_module("example.com/a", "v1.0.0", {"LICENSE": "MIT License A\r\n"})
+        self.add_module("example.com/a", "v1.0.0", {"LICENSE": "MIT License A\r\nCopyright A\r\n"})
         self.add_module("example.com/b", "v0.2.0",
                         {"LICENSE.txt": "Apache License B\n", "NOTICE": "Notice B\n",
                          "license.go": "package b\n", "README.md": "# b\n"})
@@ -108,13 +109,14 @@ class NoticesTest(unittest.TestCase):
         self.assertIn("Copyright 2009 The Go Authors.", text)
         self.assertIn("Go patent grant", text)
         self.assertIn("Module: example.com/a v1.0.0\n"
-                      "Source: https://pkg.go.dev/example.com/a@v1.0.0\n"
+                      "Source: https://proxy.golang.org/example.com/a/@v/v1.0.0.zip\n"
                       "File: LICENSE\n", text)
-        self.assertIn("MIT License A\n", text)
+        self.assertIn("MIT License A\nCopyright A\n", text)
         self.assertNotIn("\r", text)
         for name in ("LICENSE.txt", "NOTICE"):
             self.assertIn(f"Module: example.com/b v0.2.0\nSource: "
-                          f"https://pkg.go.dev/example.com/b@v0.2.0\nFile: {name}\n", text)
+                          f"https://proxy.golang.org/example.com/b/@v/v0.2.0.zip\nFile: {name}\n",
+                          text)
         self.assertNotIn("package b", text)  # license.go is source code
         self.assertNotIn("# b", text)
 
@@ -141,8 +143,18 @@ class NoticesTest(unittest.TestCase):
         text = self.notices(self.binary(deps=(("example.com/old", "v0.1.0",
                                                "example.com/fork", "v0.1.1"),)))
         self.assertIn("Module: example.com/old v0.1.0\nReplaced by: example.com/fork v0.1.1\n"
-                      "Source: https://pkg.go.dev/example.com/fork@v0.1.1\n", text)
+                      "Source: https://proxy.golang.org/example.com/fork/@v/v0.1.1.zip\n", text)
         self.assertIn("Fork license", text)
+
+    def test_replacement_by_the_same_module_passes_the_wheel_builder_check(self):
+        binary = self.binary(deps=(("example.com/a", "v1.0.0", "example.com/a", "v1.0.0"),))
+        text = self.notices(binary)
+        self.assertIn("Module: example.com/a v1.0.0\nReplaced by: example.com/a v1.0.0\n", text)
+        bw.check_notices(text, [binary])
+
+    def test_source_address_escapes_upper_case(self):
+        self.assertEqual(tpn.proxy_zip_url("github.com/Microsoft/go-winio", "v0.6.2"),
+                         "https://proxy.golang.org/github.com/!microsoft/go-winio/@v/v0.6.2.zip")
 
     def test_local_replacement_is_an_error(self):
         # Go records version (devel) for a directory replacement; "" for older builds.
@@ -166,7 +178,9 @@ class NoticesTest(unittest.TestCase):
         self.assertEqual(tpn.license_files(root), sorted(names))
 
     def test_license_named_directory_is_not_a_license_file(self):
-        root = self.add_module("example.com/dir", "v1.0.0", {"LICENSES/MIT.txt": "MIT\n"})
+        # LICENSE matches the name pattern, so this exercises the isfile check.
+        root = self.add_module("example.com/dir", "v1.0.0",
+                               {"LICENSE/MIT.txt": "MIT\n", "LICENSES/MIT.txt": "MIT\n"})
         self.assertEqual(tpn.license_files(root), [])
 
     def test_module_go_cannot_find_is_an_error(self):
