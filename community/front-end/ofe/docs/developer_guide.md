@@ -109,7 +109,8 @@ Here are some notes from a developer's perspective:
   variables. The bucket name is passed to the service machine in the
   `terraform-state-bucket` instance metadata key and ends up as
   `server.terraform_state_bucket` in `configuration.yaml`.
-- Terraform sets up a Pub/Sub topic for communication between the service
+- The FrontEnd dynamically creates and deletes per-cluster Pub/Sub command and
+  response topics and subscriptions for communication between the service
   machine and clusters.
 - Terraform provisions a compute engine virtual machine to be the service
   machine. A startup script is then executed on the service machine to set up
@@ -445,7 +446,10 @@ boots:
 - Create `/home/jupyter/DATA_LOSS_WARNING.txt` with a warning message.
 - For each mount point, in the order specified on the FrontEnd:
   - mount the export at its mount path and make it writable by all users
-    (`chmod 777`), since JupyterLab runs as the `jupyter` user;
+    with the sticky bit (`chmod 1777`), since JupyterLab runs as the `jupyter`
+    user (note: with the sticky bit set, files created directly at the mount
+    root by a different UID—such as an OS Login Slurm user—cannot be deleted,
+    renamed, or atomically overwritten from JupyterLab, and vice versa);
   - symlink it into `/home/jupyter`, named after the mount path with `/`
     replaced by `_` (for example `/data/shared` appears as `data_shared`), so
     it appears both in the JupyterLab file browser and at its expected

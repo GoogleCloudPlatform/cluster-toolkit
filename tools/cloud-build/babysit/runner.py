@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 from typing import Optional, Collection
 
 import requests
@@ -24,28 +25,42 @@ babysit_tests is a tool to approve & retry CloudBuild tests.
 It monitors status of builds referenced by PR commit SHA,
 it will approve and retry tests according to configured concurrency and retry policies.
 The tool will terminate itself once there is no more actions to take or no reasons to wait for status changes.
-The subset of tests to monitor can be configured by using test selectors --tags, --names, --auto, and --all.
+The subset of tests to monitor can be configured by using test selectors --tags, --names, --auto, and --all (add --hotfix to target HOTFIX-test-* triggers).
 
 Usage:
 $ tools/cloud-build/babysit/run --pr #### --auto --project <project id>
 """
 
-def selector_by_name(name: str) -> Selector:
-    return lambda b: trig_name(b) == name
+GITHUB_REPO = "GoogleCloudPlatform/cluster-toolkit"
+HOTFIX_TRIGGER_PREFIX = "HOTFIX-test-"
+PR_TRIGGER_PREFIX = "PR-test-"
 
-def selector_by_tag(tag: str) -> Selector:
-    return lambda b: tag in b.tags
+def is_hotfix_trigger(build) -> bool:
+    return trig_name(build).startswith(HOTFIX_TRIGGER_PREFIX)
+
+def selector_matches_mode(build, hotfix: bool) -> bool:
+    return is_hotfix_trigger(build) if hotfix else not is_hotfix_trigger(build)
+
+def selector_by_name(name: str, hotfix: bool = False) -> Selector:
+    return lambda b: (selector_matches_mode(b, hotfix) if hotfix else True) and trig_name(b) == name
+
+def selector_by_tag(tag: str, hotfix: bool = False) -> Selector:
+    return lambda b: selector_matches_mode(b, hotfix) and tag in b.tags
+
+def _github_headers() -> dict[str, str]:
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 def get_pr(pr_num: int) -> dict:
-    resp = requests.get(f"https://api.github.com/repos/GoogleCloudPlatform/hpc-toolkit/pulls/{pr_num}")
+    resp = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{pr_num}", headers=_github_headers())
     resp.raise_for_status()
     return resp.json()
 
 def get_pr_files(pr_num: int) -> list[str]:
     files = []
-    url = f"https://api.github.com/repos/GoogleCloudPlatform/hpc-toolkit/pulls/{pr_num}/files?per_page=100"
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{pr_num}/files?per_page=100"
     while url:
-        resp = requests.get(url)
+        resp = requests.get(url, headers=_github_headers())
         resp.raise_for_status()
         files.extend(resp.json())
         url = resp.links.get("next", {}).get("url")
@@ -69,6 +84,7 @@ class RunnerArgs:
     tags: Optional[list[str]] = None
     auto: Optional[bool] = None
     all: Optional[bool] = None
+    hotfix: bool = False
     
     # Optional project, if not set will use default one
     project: Optional[str] = None
@@ -77,20 +93,66 @@ class RunnerArgs:
     retries: int = 1
 
 
+def validate_hotfix_args(args: RunnerArgs) -> bool:
+    names = args.names or []
+    if not (names or args.tags or args.auto or args.all):
+        if args.hotfix:
+            raise ValueError(
+                "--hotfix modifies --auto, --tags, or --all and cannot be used alone; "
+                "pass one of those selectors or use --names HOTFIX-test-<name>."
+            )
+        raise ValueError("At least one test selector is required (--names, --tags, --auto, or --all).")
+
+    if args.hotfix:
+        for name in names:
+            if name.startswith(PR_TRIGGER_PREFIX):
+                raise ValueError(
+                    f"Cannot select standard trigger {name!r} with --hotfix; "
+                    f"use a '{HOTFIX_TRIGGER_PREFIX}*' name or omit --hotfix."
+                )
+            if not name.startswith(HOTFIX_TRIGGER_PREFIX):
+                raise ValueError(
+                    f"Trigger name {name!r} with --hotfix must include the '{HOTFIX_TRIGGER_PREFIX}' prefix "
+                    f"(e.g. '{HOTFIX_TRIGGER_PREFIX}{name}')."
+                )
+
+    return bool(args.hotfix or any(name.startswith(HOTFIX_TRIGGER_PREFIX) for name in names))
+
+
+def validate_hotfix_pr(pr: dict, pr_num: int) -> None:
+    head = pr.get("head") or {}
+    base = pr.get("base") or {}
+    head_repo = (head.get("repo") or {}).get("full_name")
+    base_repo = (base.get("repo") or {}).get("full_name")
+    head_ref = head.get("ref") or ""
+    if not head_repo or not base_repo or head_repo != base_repo:
+        raise ValueError(
+            f"Refusing to run {HOTFIX_TRIGGER_PREFIX}* triggers on cross-repository fork PR #{pr_num} "
+            f"({head_repo!r} -> {base_repo!r})."
+        )
+    if not head_ref.startswith("hotfix-"):
+        raise ValueError(
+            f"Refusing to run {HOTFIX_TRIGGER_PREFIX}* triggers on non-hotfix PR #{pr_num} "
+            f"(head branch {head_ref!r}; expected 'hotfix-*')."
+        )
+
+
 def run(args: RunnerArgs, ui: UIProto) -> None:
-    assert args.names or args.tags or args.auto or args.all, "At least one test selector is required"
+    uses_hotfix = validate_hotfix_args(args)
     pr = get_pr(args.pr)
+    if uses_hotfix:
+        validate_hotfix_pr(pr, args.pr)
     print(f"Using PR#{args.pr}: {pr['title']}") # TODO: use UI to log
     sha = pr["head"]["sha"]
     
     selectors = []
-    selectors += [selector_by_tag(t) for t in args.tags or []]
-    selectors += [selector_by_name(n) for n in args.names or []]
+    selectors += [selector_by_tag(t, args.hotfix) for t in args.tags or []]
+    selectors += [selector_by_name(n, args.hotfix) for n in args.names or []]
     if args.all:
-        selectors.append(lambda _: True)
+        selectors.append(lambda b: selector_matches_mode(b, args.hotfix))
     if args.auto:
         auto_tags = get_changed_files_tags(get_pr_files(args.pr))
-        selectors += [selector_by_tag(t) for t in auto_tags]
+        selectors += [selector_by_tag(t, args.hotfix) for t in auto_tags]
     if not selectors:
         print("No test selectors found, nothing to do.") # TODO: use UI to log
         return
@@ -107,17 +169,17 @@ def run_from_notebook(
         all: Optional[bool] = None,
         names: Optional[list[str]] = None,
         tags: Optional[list[str]] = None,
+        hotfix: bool = False,
         concurrency: int = 1,
         retries: int = 1,
         project: str = "hpc-toolkit-dev"):
     
-    args = RunnerArgs(pr, auto=auto, all=all, names=names, tags=tags, project=project, concurrency=concurrency, retries=retries)
+    args = RunnerArgs(pr, auto=auto, all=all, names=names, tags=tags, hotfix=hotfix, project=project, concurrency=concurrency, retries=retries)
     from .notebook_ui import NotebookUI
     run(args, NotebookUI())
 
 def run_from_cli():
     import argparse
-    from .cli_ui import CliUI
 
     parser = argparse.ArgumentParser(description=DESCRIPTION)
     parser.add_argument("--pr", type=int, required=True, help="PR number")
@@ -125,7 +187,12 @@ def run_from_cli():
     parser.add_argument("--names", nargs="*", type=str, help="Match tests by exact name")
     parser.add_argument("--tags", nargs="*", type=str, help="Filter tests by tags")
     parser.add_argument("--auto", action="store_true", help="If true, will inspect changed files and run tests for them")
-    parser.add_argument("--all", action="store_true", help="Run all tests")
+    parser.add_argument("--all", action="store_true", help="Run all tests (excludes HOTFIX-test-* unless --hotfix is set)")
+    parser.add_argument(
+        "--hotfix",
+        action="store_true",
+        help="Select HOTFIX-test-* triggers (with emergency priority) instead of standard PR-test-* triggers for --tags, --auto, and --all",
+    )
 
     parser.add_argument("--project", type=str, default="hpc-toolkit-dev", help="GCP ProjectID")
     parser.add_argument("-c", "--concurrency", type=int, default=1,
@@ -136,7 +203,18 @@ def run_from_cli():
     parser.add_argument("--nocolor", action="store_true", help="Do not use color in output")
 
     cli_args = vars(parser.parse_args())
-    short_url = cli_args.get("project") == "hpc-toolkit-dev"
-    ui = CliUI(no_color=cli_args.pop("nocolor"), short_url=short_url)
+    nocolor = cli_args.pop("nocolor")
+    runner_args = RunnerArgs(**cli_args)
+    try:
+        validate_hotfix_args(runner_args)
+    except ValueError as err:
+        parser.error(str(err))
 
-    run(RunnerArgs(**cli_args), ui)
+    from .cli_ui import CliUI
+    short_url = runner_args.project == "hpc-toolkit-dev"
+    ui = CliUI(no_color=nocolor, short_url=short_url)
+
+    try:
+        run(runner_args, ui)
+    except ValueError as err:
+        parser.error(str(err))

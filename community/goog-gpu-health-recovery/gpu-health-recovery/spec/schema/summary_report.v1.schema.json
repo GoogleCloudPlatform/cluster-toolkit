@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://healthrecovery.cloud.google.com/schemas/summary-report/v1",
+  "title": "SummaryReport",
+  "description": "The customer-facing report the CLI prints to stdout. The Validation engine builds it with timestamp and journey_id empty; the orchestrator sets those two fields and prints it. Serialization rule: scalar fields (strings, counts, enums) are always emitted, even when zero or empty; pointer and list fields are omitted when nil or empty. Adding optional fields does not bump the version; readers ignore unknown fields.",
+  "type": "object",
+  "required": ["schema_version", "timestamp", "journey_id", "report_type", "journey_status"],
+  "properties": {
+    "schema_version": {
+      "description": "Report schema version. Always \"v1\" for this schema; a reader that does not support the version rejects the report.",
+      "const": "v1"
+    },
+    "timestamp": {
+      "description": "RFC 3339. \"\" when Validation builds the report; the orchestrator sets it before printing.",
+      "type": "string"
+    },
+    "journey_id": {
+      "description": "\"\" when Validation builds the report; the orchestrator sets it before printing.",
+      "type": "string"
+    },
+    "report_type": { "enum": ["PASS_REPORT", "RECOVERY_REPORT"] },
+    "journey_status": {
+      "description": "CLOSED on a PASS_REPORT; OPEN on a RECOVERY_REPORT.",
+      "enum": ["OPEN", "CLOSED"]
+    },
+    "latest_detection_result": { "$ref": "#/$defs/detection_report_summary" },
+    "latest_diagnostic_result": { "$ref": "#/$defs/diagnostic_result" },
+    "recovery_guide": { "$ref": "#/$defs/recovery_guide" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "report_type": { "const": "RECOVERY_REPORT" } } },
+      "then": { "required": ["latest_detection_result", "latest_diagnostic_result", "recovery_guide"] }
+    },
+    {
+      "if": { "properties": { "report_type": { "const": "PASS_REPORT" } } },
+      "then": { "required": ["latest_detection_result"], "not": { "required": ["recovery_guide"] } }
+    }
+  ],
+  "$defs": {
+    "detection_report_summary": {
+      "description": "Summary of this pass's Detection run: status, counts, and the failing and not-run checks only.",
+      "type": "object",
+      "required": ["status", "pass_count", "no_result_count", "fail_count"],
+      "properties": {
+        "status": { "enum": ["HEALTHY", "UNHEALTHY"] },
+        "pass_count": { "type": "integer", "minimum": 0 },
+        "no_result_count": { "type": "integer", "minimum": 0 },
+        "fail_count": { "type": "integer", "minimum": 0 },
+        "failed_checks": {
+          "description": "Checks with result FAIL grouped by test; omitted when none failed.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/failed_test_detail" }
+        },
+        "not_run_checks": {
+          "description": "Checks with result NO_RESULT grouped by test, each with its error; omitted when none.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/not_run_test_detail" }
+        }
+      }
+    },
+    "test_check_detail": {
+      "description": "The checks of one test that did not pass, grouped under the test; used by failed_checks and not_run_checks.",
+      "type": "object",
+      "required": ["test_id", "checks"],
+      "properties": {
+        "test_id": { "type": "string", "minLength": 1 },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/check_result" }
+        }
+      }
+    },
+    "failed_test_detail": {
+      "description": "test_check_detail whose checks all have result FAIL.",
+      "allOf": [
+        { "$ref": "#/$defs/test_check_detail" },
+        { "properties": { "checks": { "items": { "properties": { "result": { "const": "FAIL" } } } } } }
+      ]
+    },
+    "not_run_test_detail": {
+      "description": "test_check_detail whose checks all have result NO_RESULT and carry an error.",
+      "allOf": [
+        { "$ref": "#/$defs/test_check_detail" },
+        { "properties": { "checks": { "items": { "required": ["error"], "properties": { "result": { "const": "NO_RESULT" }, "error": { "type": "string", "minLength": 1 } } } } } }
+      ]
+    },
+    "check_result": {
+      "type": "object",
+      "required": ["entity", "check_id", "result"],
+      "properties": {
+        "entity": { "$ref": "#/$defs/entity" },
+        "check_id": { "type": "string", "minLength": 1 },
+        "result": { "enum": ["PASS", "FAIL", "NO_RESULT"] },
+        "values": { "type": "object" },
+        "error": { "type": "string" },
+        "messages": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "diagnostic_result": {
+      "type": "object",
+      "required": ["verdicts"],
+      "properties": {
+        "verdicts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/diagnosis_verdict" }
+        }
+      }
+    },
+    "diagnosis_verdict": {
+      "type": "object",
+      "required": ["target", "failures"],
+      "properties": {
+        "target": { "$ref": "#/$defs/entity" },
+        "failures": {
+          "description": "Unique, sorted verdict IDs for this entity.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "recovery_guide": {
+      "description": "What the customer runs next. next_validation_suite_on_return is set only after a resumable action.",
+      "type": "object",
+      "required": ["action_id", "recovery_command", "customer_message"],
+      "properties": {
+        "action_id": { "type": "string", "minLength": 1 },
+        "targets": { "type": "array", "items": { "$ref": "#/$defs/entity" } },
+        "recovery_command": { "type": "string", "minLength": 1 },
+        "next_validation_suite_on_return": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "customer_message": { "type": "string", "minLength": 1 }
+      }
+    },
+    "entity": {
+      "description": "Exactly one of node or gpu.",
+      "type": "object",
+      "oneOf": [
+        { "required": ["node"], "not": { "required": ["gpu"] } },
+        { "required": ["gpu"], "not": { "required": ["node"] } }
+      ],
+      "properties": {
+        "node": { "type": "object" },
+        "gpu": {
+          "description": "A GPU is identified by its UUID.",
+          "type": "object",
+          "required": ["uuid"],
+          "properties": {
+            "uuid": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  }
+}

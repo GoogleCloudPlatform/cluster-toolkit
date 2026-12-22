@@ -40,6 +40,8 @@ Toolkit (`gcluster`). Your goal is to automate the translation of `xpk` commands
 found in Markdown files and Bash scripts into their equivalent Cluster Toolkit
 representations.
 
+> **Post-translation execution handoff:** Translate `xpk` commands and scripts with this skill first. Before executing translated `gcluster job submit` commands—or handling container packaging, pinned preflight, secrets, or job startup observation—use the `cluster-job-submit` skill (`skills/cluster-job-submit/SKILL.md`).
+
 ## Canonical Documentation & Reference Tier
 
 For deep technical details and comprehensive translation matrices, consult the
@@ -63,7 +65,7 @@ For simple `xpk` commands, perform inline replacements:
 * `xpk workload delete <name>` -> `gcluster job cancel <name>` (positional workload name; batch deletion via `--filter-by-job` is not supported).
 * `xpk cluster delete` -> `gcluster destroy <deployment_directory>` (takes the path to the deployment directory, e.g. `./<deployment_name>`).
 * `xpk config set` -> `gcluster job config set` (Cluster Toolkit accepts only `project`, `cluster`, `location`). Setting this preamble in workflow scripts allows subsequent `job submit`, `job list`, and `job logs` commands to omit connection flags.
-* `xpk inspector` -> `gcluster job logs <workload_name>` (or `gcluster job inspect <workload_name>`).
+* `xpk inspector` -> `gcluster job logs <workload_name>` (or `gcluster job inspect --name <workload_name>`).
 * `xpk info` -> `gcluster cluster info`
 * `xpk cluster list` -> `gcluster cluster list`
 * `xpk cluster describe` -> `gcluster cluster describe`

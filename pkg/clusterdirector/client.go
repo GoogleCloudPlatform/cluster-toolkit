@@ -41,7 +41,7 @@ const (
 
 	// DefaultAPIVersion is the API version exposing the imported clusters
 	// (import existing resources) path.
-	DefaultAPIVersion = "v1alpha"
+	DefaultAPIVersion = "v1beta"
 
 	cloudPlatformScope    = "https://www.googleapis.com/auth/cloud-platform"
 	defaultTimeout        = 60 * time.Second
@@ -55,6 +55,7 @@ type Client struct {
 	httpClient     *http.Client
 	endpoint       string
 	apiVersion     string
+	timeout        time.Duration
 	maxRetries     int
 	retryBaseDelay time.Duration
 	quotaProject   string
@@ -97,6 +98,16 @@ func WithRetry(maxRetries int, baseDelay time.Duration) Option {
 	}
 }
 
+// WithTimeout overrides the per-request HTTP timeout when the client creates
+// its own HTTP client.
+func WithTimeout(timeout time.Duration) Option {
+	return func(c *Client) {
+		if timeout > 0 {
+			c.timeout = timeout
+		}
+	}
+}
+
 // WithQuotaProject sets the project that API calls are billed and
 // quota-checked against (the `x-goog-user-project` header). Calls made with
 // user credentials need it.
@@ -116,6 +127,7 @@ func NewClient(ctx context.Context, opts ...Option) (*Client, error) {
 	c := &Client{
 		endpoint:       DefaultEndpoint,
 		apiVersion:     DefaultAPIVersion,
+		timeout:        defaultTimeout,
 		maxRetries:     defaultMaxRetries,
 		retryBaseDelay: defaultRetryBaseDelay,
 	}
@@ -128,7 +140,7 @@ func NewClient(ctx context.Context, opts ...Option) (*Client, error) {
 			return nil, fmt.Errorf("could not find Application Default Credentials, run `gcloud auth application-default login`: %w", err)
 		}
 		c.httpClient = oauth2.NewClient(ctx, ts)
-		c.httpClient.Timeout = defaultTimeout
+		c.httpClient.Timeout = c.timeout
 	}
 	return c, nil
 }
@@ -526,8 +538,8 @@ func AccessHint(err error, projectID string) string {
 	case apiErr.StatusCode == http.StatusUnauthorized || (apiErr.Status != nil && apiErr.Status.Status == "UNAUTHENTICATED"):
 		return "Your Application Default Credentials are missing or expired. Refresh them with:\n  gcloud auth application-default login"
 	case apiErr.StatusCode == http.StatusForbidden || (apiErr.Status != nil && apiErr.Status.Status == "PERMISSION_DENIED"):
-		return fmt.Sprintf("Permission denied in project %q. Check that your account can create and manage Cluster Director\n"+
-			"clusters in this project, and that the project has access to importing existing clusters into Cluster Director.", projectID)
+		return fmt.Sprintf("Permission denied in project %q. Check that your account has a Cluster Director role\n"+
+			"(such as `roles/hypercomputecluster.editor`) on this project.", projectID)
 	}
 	return ""
 }

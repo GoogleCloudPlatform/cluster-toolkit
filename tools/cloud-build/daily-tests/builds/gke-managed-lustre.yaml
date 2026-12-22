@@ -30,6 +30,8 @@ substitutions:
 timeout: 86400s
 queueTtl: 86400s  # 24hr
 logsBucket: "gs://$PROJECT_NUMBER.cloudbuild-logs.googleusercontent.com"
+options:
+  substitutionOption: ALLOW_LOOSE
 steps:
 # 1. Build and push workspace container containing the current code layer
 - id: build-workspace-image
@@ -46,14 +48,17 @@ steps:
   name: gcr.io/cloud-builders/gcloud
   entrypoint: /bin/bash
   secretEnv: ['SA_EMAIL', 'GCLUSTER_GCS_PATH', 'TRIAGE_GCS_BUCKET', 'TRIAGE_PROJECT_NUMBER', 'TRIAGE_INVOKER_SA', 'TRIAGE_CLOUD_RUN_URL']
+  env:
+  - '_HEAD_BRANCH=$_HEAD_BRANCH'
+  - '_HEAD_REPO_URL=$_HEAD_REPO_URL'
   args:
   - -c
   - |
     set -eo pipefail
     BUILD_ID_SHORT=$$(echo "$BUILD_ID" | cut -c1-6)
 
-    # Determine the priority class based on the test prefix.
-    if [ "${_TEST_PREFIX}" == "hotfix-" ]; then
+    # Apply emergency priority only for HOTFIX triggers on same-repo hotfix-* PRs.
+    if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then
       PRIORITY_LINE="priorityClassName: emergency-hotfix-priority"
     else
       PRIORITY_LINE=""
@@ -127,7 +132,7 @@ steps:
             command: ["/bin/bash", "-c"]
             args:
             - |
-              set -x -e
+              set -x -e -o pipefail
               echo "\"test_file_path\": tools/cloud-build/daily-tests/builds/gke-managed-lustre.yaml"
               cd /workspace
 
@@ -165,7 +170,8 @@ steps:
               echo '      machine_type: n2d-standard-2'      >> \$$EXAMPLE_BP
               echo '      zone: \$(vars.zone)'               >> \$$EXAMPLE_BP
 
-              IP=\$(curl ifconfig.me)
+              IP=\$(dig -4 TXT +short +tries=3 +time=5 o-o.myaddr.l.google.com @ns1.google.com | awk -F'"' 'NF>=3{print \$$2; exit}')
+              python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "\$$IP"
               sed -i "s|.*authorized_cidr:.*|  authorized_cidr: \$$IP/32|" \$$EXAMPLE_BP
               bash tools/add_ttl_label.sh "\$$EXAMPLE_BP"
 

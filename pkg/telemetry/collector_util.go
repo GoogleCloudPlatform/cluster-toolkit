@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -20,7 +20,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/clusterdirector"
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/modulereader"
 	"hpc-toolkit/pkg/modulewriter"
 	"maps"
@@ -158,14 +160,27 @@ func isAIAssisted(bp config.Blueprint, cmd *cobra.Command, args []string) bool {
 	return bp.AIAssisted || IsAgentEnv() || hasRawAIAssistedInFiles(cmd, args)
 }
 
-// isExportToClusterDirector reports whether exporting to Cluster Director was
-// enabled: the --export-to-cluster-director flag when it was set, otherwise the
-// blueprint's export_to_cluster_director setting (false when unset).
+// isExportToClusterDirector reports whether Cluster Director export is enabled
+// for telemetry (i.e. not opted out, rather than whether the API call
+// succeeded): the --export-to-cluster-director flag when set, otherwise the
+// blueprint's export_to_cluster_director setting (true when unset on non-GKE
+// lifecycle blueprints; false for non-lifecycle commands, empty/unparsed
+// blueprints, or GKE blueprints when unset).
 func isExportToClusterDirector(bp config.Blueprint, cmd *cobra.Command) bool {
 	if cmd != nil {
 		if flag := cmd.Flag("export-to-cluster-director"); flag != nil && flag.Changed {
 			v, err := strconv.ParseBool(flag.Value.String())
 			return err == nil && v
+		}
+		switch cmd.Name() {
+		case "create", "expand", "deploy", "destroy", "":
+		default:
+			return false
+		}
+	}
+	if bp.ExportToClusterDirector == nil {
+		if (bp.BlueprintName == "" && len(bp.Groups) == 0) || clusterdirector.BlueprintHasGKE(bp) {
+			return false
 		}
 	}
 	return bp.ExportToClusterDirectorEnabled()
@@ -709,9 +724,9 @@ func getMultiplier(key string, m config.Module, bp config.Blueprint) int {
 	return 1
 }
 
-// Logic taken from pkg/config/hardware.go.
+// Logic taken from pkg/hardware/hardware.go.
 func getTPUNodeCount(m config.Module, bp config.Blueprint, topMachineType string) (int, bool) {
-	if !config.IsTPU(topMachineType) {
+	if !hardware.IsTPU(topMachineType) {
 		return 0, false
 	}
 
@@ -727,7 +742,7 @@ func getTPUNodeCount(m config.Module, bp config.Blueprint, topMachineType string
 		}
 	}
 
-	if nodes, err := config.CalculateAcceleratorNodes(topMachineType, tpuTopologyStr, 0); err == nil {
+	if nodes, err := hardware.CalculateAcceleratorNodes(topMachineType, tpuTopologyStr, 0); err == nil {
 		return nodes, true
 	}
 
@@ -1239,13 +1254,13 @@ func getModuleDynamicNodeCounts(m config.Module, bp config.Blueprint, targetKeys
 // Returns "CPU", "GPU", "TPU", or "Other".
 func detectMachineCategory(mType string) string {
 	mType = strings.ToLower(strings.TrimSpace(mType))
-	mType = config.ResolveMachineType(mType)
+	mType = hardware.ResolveMachineType(mType)
 
-	if config.IsTPU(mType) {
+	if hardware.IsTPU(mType) {
 		return "TPU"
 	}
 
-	mappings := config.GetMachineMappings()
+	mappings := hardware.GetMachineMappings()
 
 	for family, label := range mappings.MachineFamilyToLabelMap {
 		if strings.HasPrefix(mType, family) && strings.Contains(label, "nvidia") {
@@ -1257,10 +1272,10 @@ func detectMachineCategory(mType string) string {
 		return "GPU"
 	}
 
-	for _, p := range mappings.CpuMachineFamilies {
-		if strings.HasPrefix(mType, p) {
-			return "CPU"
-		}
+	if slices.ContainsFunc(mappings.CpuMachineFamilies, func(p string) bool {
+		return strings.HasPrefix(mType, p)
+	}) {
+		return "CPU"
 	}
 
 	if isCPUFallback(mType) {

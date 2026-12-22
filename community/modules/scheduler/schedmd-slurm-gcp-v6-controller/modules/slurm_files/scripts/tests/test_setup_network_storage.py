@@ -635,3 +635,133 @@ def test_refresh_exports_dry_run_previews_and_warns_uncovered_clients(tmp_path, 
     assert "/usr/sbin:/sbin:" in mock_run.call_args.kwargs["env"]["PATH"]
     assert "10.9.0.5" in caplog.text
     assert "10.0.0.4" not in caplog.text
+
+
+def test_wait_for_file_revalidates_parent_dir_and_defaults_to_300s(tmp_path):
+    import inspect
+
+    sig = inspect.signature(setup_network_storage.wait_for_file)
+    assert sig.parameters["timeout"].default == 300
+
+    key_file = tmp_path / "slurm.key"
+    listdir_calls = []
+
+    def fake_listdir(p):
+        listdir_calls.append(p)
+        if len(listdir_calls) == 2:
+            key_file.write_bytes(b"secret-slurm-key")
+        return []
+
+    with patch("setup_network_storage.os.listdir", side_effect=fake_listdir), \
+         patch("setup_network_storage.time.sleep"):
+        setup_network_storage.wait_for_file(key_file)
+
+    assert len(listdir_calls) == 2
+
+    # Parent listdir failure (e.g. 0o711 dir) must not block reading an accessible target file.
+    with patch("setup_network_storage.os.listdir", side_effect=PermissionError("no read on dir")), \
+         patch("setup_network_storage.time.sleep"):
+        setup_network_storage.wait_for_file(key_file)
+
+
+def test_host_mem_total_bytes():
+    with patch("setup_network_storage.os.sysconf", side_effect=[4096, 1024 * 1024]):
+        assert setup_network_storage._host_mem_total_bytes() == 4 * 1024 * 1024 * 1024
+    with patch("setup_network_storage.os.sysconf", side_effect=OSError("unsupported")):
+        assert setup_network_storage._host_mem_total_bytes() is None
+
+
+def test_calculate_nfsd_threads_scales_and_caps_by_ram(caplog):
+    from common import TstCfg, TstNodeset
+
+    def _mk_lkp(n_static: int, n_dyn: int, login_cnt: int = 1, backup: bool = False):
+        cfg = TstCfg(
+            slurm_cluster_name="c",
+            nodeset={
+                "cpu": TstNodeset(
+                    nodeset_name="cpu",
+                    node_count_static=n_static,
+                    node_count_dynamic_max=n_dyn,
+                )
+            },
+        )
+        cfg.login_groups = {f"lg{i}": NSDict() for i in range(login_cnt)}  # type: ignore[attr-defined]
+        cfg.slurm_backup_controller_name = "c-backup" if backup else None  # type: ignore[attr-defined]
+        return setup_network_storage.util.Lookup(cfg)
+
+    gib = 1024 * 1024 * 1024
+    # Ordinary clusters (<=128 clients) remain at stock 8 threads regardless of RAM.
+    assert setup_network_storage.calculate_nfsd_threads(_mk_lkp(0, 10), mem_total_bytes=16 * gib) == 8
+    assert setup_network_storage.calculate_nfsd_threads(_mk_lkp(0, 127, login_cnt=1), mem_total_bytes=64 * gib) == 8
+    # Backup controller adds 1 client (128 compute + 0 login + 1 backup = 129 -> 9 threads).
+    assert setup_network_storage.calculate_nfsd_threads(_mk_lkp(0, 128, login_cnt=0, backup=False), mem_total_bytes=16 * gib) == 8
+    assert setup_network_storage.calculate_nfsd_threads(_mk_lkp(0, 128, login_cnt=0, backup=True), mem_total_bytes=16 * gib) == 9
+    # Larger clusters scale at ceil(n_clients / 16).
+    assert setup_network_storage.calculate_nfsd_threads(_mk_lkp(0, 250, login_cnt=0), mem_total_bytes=16 * gib) == 16
+    assert setup_network_storage.calculate_nfsd_threads(_mk_lkp(0, 5900), mem_total_bytes=16 * gib) == 369
+    assert setup_network_storage.calculate_nfsd_threads(_mk_lkp(0, 9216), mem_total_bytes=8 * gib) == 577
+    assert setup_network_storage.calculate_nfsd_threads(_mk_lkp(0, 40000), mem_total_bytes=32 * gib) == 2048
+    # Small controller with huge configured max is capped at host RAM / 12 MiB.
+    assert setup_network_storage.calculate_nfsd_threads(_mk_lkp(0, 40000), mem_total_bytes=4 * gib) == 341
+    assert "Capping controller nfsd threads from 2048 to 341" in caplog.text
+
+
+def test_configure_nfsd_threads_writes_only_when_exporting_and_above_floor(tmp_path):
+    from common import TstCfg, TstNodeset
+
+    gib = 1024 * 1024 * 1024
+
+    def _mk_lkp(n_dyn: int, disable_default_mounts: bool = False, external_key: bool = False):
+        cfg = TstCfg(
+            slurm_cluster_name="c",
+            enable_slurm_auth=True,
+            nodeset={"cpu": TstNodeset(nodeset_name="cpu", node_count_static=0, node_count_dynamic_max=n_dyn)},
+        )
+        cfg.disable_default_mounts = disable_default_mounts  # type: ignore[attr-defined]
+        if external_key:
+            cfg.slurm_key_mount = NSDict(  # type: ignore[attr-defined]
+                server_ip="10.99.0.10",
+                remote_mount="/keys",
+                local_mount="/mnt/slurm-key",
+                fs_type="nfs",
+                mount_options="defaults",
+            )
+        return setup_network_storage.util.Lookup(cfg)
+
+    # 1. Exporting controller with >128 clients writes drop-in.
+    lkp_scale = _mk_lkp(512)
+    conf_scale = tmp_path / "scale" / "slurm-nfsd.conf"
+    with patch("setup_network_storage.lookup", return_value=lkp_scale), \
+         patch("setup_network_storage.resolve_network_storage", return_value=[_mnt(server=None, path="/home")]), \
+         patch("setup_network_storage.is_controller_mount", side_effect=lambda m: getattr(m, "server_ip", None) is None), \
+         patch("setup_network_storage.util.should_mount_slurm_bucket", return_value=False):
+        threads = setup_network_storage.configure_nfsd_threads(
+            lkp=lkp_scale, conf_path=conf_scale, mem_total_bytes=16 * gib
+        )
+    assert threads == 32
+    assert conf_scale.read_text() == "[nfsd]\nthreads = 32\n"
+    assert (conf_scale.stat().st_mode & 0o777) == 0o644
+
+    # 2. Zero-export controller (HA / disable_default_mounts + external key mount) skips drop-in.
+    lkp_ha = _mk_lkp(512, disable_default_mounts=True, external_key=True)
+    conf_ha = tmp_path / "ha" / "slurm-nfsd.conf"
+    with patch("setup_network_storage.lookup", return_value=lkp_ha), \
+         patch("setup_network_storage.resolve_network_storage", return_value=[_mnt(server="10.99.0.10", path="/home")]), \
+         patch("setup_network_storage.is_controller_mount", side_effect=lambda m: getattr(m, "server_ip", None) is None), \
+         patch("setup_network_storage.util.should_mount_slurm_bucket", return_value=False):
+        assert setup_network_storage.configure_nfsd_threads(
+            lkp=lkp_ha, conf_path=conf_ha, mem_total_bytes=16 * gib
+        ) is None
+    assert not conf_ha.exists()
+
+    # 3. Exporting controller with <=128 clients skips drop-in so stock/custom /etc/nfs.conf stays untouched.
+    lkp_small = _mk_lkp(64)
+    conf_small = tmp_path / "small" / "slurm-nfsd.conf"
+    with patch("setup_network_storage.lookup", return_value=lkp_small), \
+         patch("setup_network_storage.resolve_network_storage", return_value=[_mnt(server=None, path="/home")]), \
+         patch("setup_network_storage.is_controller_mount", side_effect=lambda m: getattr(m, "server_ip", None) is None), \
+         patch("setup_network_storage.util.should_mount_slurm_bucket", return_value=False):
+        assert setup_network_storage.configure_nfsd_threads(
+            lkp=lkp_small, conf_path=conf_small, mem_total_bytes=16 * gib
+        ) is None
+    assert not conf_small.exists()

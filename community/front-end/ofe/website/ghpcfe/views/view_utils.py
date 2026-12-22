@@ -122,12 +122,14 @@ class StreamingFileView(generic.base.View):
         try:
             file_info = self.get_file_info()
             if file_info.exists():
-                return FileResponse(
+                response = FileResponse(
                     file_info.open(),
                     filename=file_info.get_filename(),
                     as_attachment=False,
-                    content_type="text/plain",
+                    content_type="text/plain; charset=utf-8",
                 )
+                response["X-Content-Type-Options"] = "nosniff"
+                return response
             return HttpResponseNotFound("Log file does not exist")
 
         # Not a lot we can do, regardless of error type, so just report back

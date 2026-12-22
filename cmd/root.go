@@ -155,7 +155,7 @@ Commit info: {{index .Annotations "commitInfo"}}
 
 func initTelemetry(cmd *cobra.Command, args []string) {
 	if err := config.InitUserConfig(); err == nil {
-		telemetryCollector = telemetry.NewCollector(cmd, telemetryArgs(args), InstallationMode)
+		telemetryCollector = telemetry.NewCollector(cmd, telemetryArgs(args), telemetryInstallationMode())
 		userConfigExists = true
 
 		// Register the fatal hook to flush telemetry on hard failures
@@ -168,6 +168,17 @@ func initTelemetry(cmd *cobra.Command, args []string) {
 			}
 		}
 	}
+}
+
+// telemetryInstallationMode returns telemetry.PIP when the running gcluster
+// was installed with pip, uv or pipx (see installedShareDir), and the
+// installation mode set at build time otherwise. The wheels reuse the release
+// binaries, which are built as BINARY, so pip installs are detected here.
+func telemetryInstallationMode() string {
+	if installedShareDir() != "" {
+		return telemetry.PIP
+	}
+	return InstallationMode
 }
 
 // telemetryArgs returns args with an example path like examples/hpc-slurm.yaml

@@ -1,0 +1,28 @@
+{
+  "schema_version": "v1",
+  "response": {
+    "plugin_version": "dsx-hv-plugin v0.1.0 (commit 1a2b3c4)",
+    "measurements": [
+      {
+        "check_id": "gpu_power_limit",
+        "entity": {"gpu": {"uuid": "GPU-00000000-0000-4000-8000-000000000001"}},
+        "values": {"power_limit_w": 1400, "enforced_power_limit_w": 1400},
+        "messages": []
+      },
+      {
+        "check_id": "gpu_xid_79",
+        "entity": {"node": {}},
+        "values": {"xid_counts": {"79": 0}},
+        "messages": []
+      },
+      {
+        "check_id": "gpu_sensor_throttle",
+        "entity": {"gpu": {"uuid": "GPU-00000000-0000-4000-8000-000000000002"}},
+        "error": "measurement unavailable: nvml read failed",
+        "values": {},
+        "messages": ["measurement unavailable: nvml read failed"]
+      }
+    ],
+    "raw_output": "{\"tool_info\":{\"catalog_version\":\"v0.3.3\",\"binary_version\":\"v0.3.3\"},\"node_verdict\":{}}"
+  }
+}

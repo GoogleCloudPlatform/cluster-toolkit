@@ -1,0 +1,14 @@
+{
+  "exitCode": 1,
+  "schema_version": "v1",
+  "error": {
+    "reasonPrefix": "health-validation produced no verdict after 3 attempts",
+    "raw_output": {
+      "tool_info": {
+        "catalog_version": "",
+        "binary_version": "health-validation v0.3.2-fake (commit 70d8418)"
+      },
+      "node_verdict": null
+    }
+  }
+}

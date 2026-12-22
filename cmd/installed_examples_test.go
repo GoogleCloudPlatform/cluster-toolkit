@@ -18,9 +18,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"hpc-toolkit/pkg/catalog"
+	"hpc-toolkit/pkg/telemetry"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -248,6 +250,152 @@ func (s *MySuite) TestShareDirFor(c *C) {
 	c.Check(shareDirFor(filepath.Join(root, "x", "Scripts", "gcluster.exe"), "windows"), Equals, "")
 }
 
+// makeToolEnv creates a uv or pipx environment at env, with Scripts\gcluster.exe
+// of the given size filled with the byte b and, if withShare, the installed
+// examples.
+func makeToolEnv(c *C, env string, size int, b byte, withShare bool) {
+	c.Assert(os.MkdirAll(filepath.Join(env, "Scripts"), 0o755), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(env, "Scripts", "gcluster.exe"), bytes.Repeat([]byte{b}, size), 0o755), IsNil)
+	if withShare {
+		makeShare(c, filepath.Join(env, "share", "cluster-toolkit"))
+	}
+}
+
+// makeExe writes a gcluster.exe of the given size filled with the byte b.
+func makeExe(c *C, exe string, size int, b byte) {
+	c.Assert(os.MkdirAll(filepath.Dir(exe), 0o755), IsNil)
+	c.Assert(os.WriteFile(exe, bytes.Repeat([]byte{b}, size), 0o755), IsNil)
+}
+
+func (s *MySuite) TestCopiedToolShareDir(c *C) {
+	const size = 64
+	cases := []struct {
+		name string
+		vars map[string]string // environment variables, relative to a temp root
+		env  string            // where uv or pipx created the environment
+	}{
+		{"uv, UV_TOOL_DIR", map[string]string{"UV_TOOL_DIR": "uvtools"}, filepath.Join("uvtools", toolEnvName)},
+		{"uv default", map[string]string{"APPDATA": "Roaming"}, filepath.Join("Roaming", "uv", "tools", toolEnvName)},
+		{"uv before 0.5", map[string]string{"APPDATA": "Roaming"}, filepath.Join("Roaming", "uv", "data", "tools", toolEnvName)},
+		{"pipx, PIPX_HOME", map[string]string{"PIPX_HOME": "px"}, filepath.Join("px", "venvs", toolEnvName)},
+		{"pipx default", map[string]string{"LOCALAPPDATA": "Local"}, filepath.Join("Local", "pipx", "pipx", "venvs", toolEnvName)},
+		{"older pipx", map[string]string{"USERPROFILE": "me"}, filepath.Join("me", "pipx", "venvs", toolEnvName)},
+		{"older pipx, .local", map[string]string{"USERPROFILE": "me"}, filepath.Join("me", ".local", "pipx", "venvs", toolEnvName)},
+	}
+	for _, tc := range cases {
+		root := c.MkDir()
+		getenv := func(k string) string {
+			if v, ok := tc.vars[k]; ok {
+				return filepath.Join(root, v)
+			}
+			return ""
+		}
+		exe := filepath.Join(root, "bin", "gcluster.exe") // the copy on PATH
+		makeExe(c, exe, size, 'a')
+		env := filepath.Join(root, tc.env)
+		share := filepath.Join(env, "share", "cluster-toolkit")
+
+		c.Check(copiedToolShareDir(exe, getenv), Equals, "", Commentf("%s: no environment", tc.name))
+		makeToolEnv(c, env, size, 'a', false)
+		c.Check(copiedToolShareDir(exe, getenv), Equals, "", Commentf("%s: no examples", tc.name))
+		makeToolEnv(c, env, size+1, 'a', true)
+		c.Check(copiedToolShareDir(exe, getenv), Equals, "", Commentf("%s: other size", tc.name))
+		makeToolEnv(c, env, size, 'a', true)
+		c.Check(copiedToolShareDir(exe, getenv), Equals, share, Commentf(tc.name))
+		c.Check(copiedToolShareDir(filepath.Join(root, "missing.exe"), getenv), Equals, "", Commentf("%s: no binary", tc.name))
+	}
+
+	twoEnvs := func(uvByte, pipxByte byte) (string, func(string) string, string, string) {
+		root := c.MkDir()
+		getenv := func(k string) string {
+			return map[string]string{"UV_TOOL_DIR": filepath.Join(root, "uv"), "PIPX_HOME": filepath.Join(root, "px")}[k]
+		}
+		exe := filepath.Join(root, "bin", "gcluster.exe")
+		makeExe(c, exe, size, 'a')
+		uvEnv := filepath.Join(root, "uv", toolEnvName)
+		pipxEnv := filepath.Join(root, "px", "venvs", toolEnvName)
+		makeToolEnv(c, uvEnv, size, uvByte, true)
+		makeToolEnv(c, pipxEnv, size, pipxByte, true)
+		return exe, getenv, filepath.Join(uvEnv, "share", "cluster-toolkit"), filepath.Join(pipxEnv, "share", "cluster-toolkit")
+	}
+
+	// Builds of different releases can have the same size: an older uv install
+	// of the same size, found first, must not be used.
+	exe, getenv, _, pipxShare := twoEnvs('b', 'a')
+	c.Check(copiedToolShareDir(exe, getenv), Equals, pipxShare)
+	c.Check(copiedToolShareDir(exe, func(string) string { return "" }), Equals, "")
+
+	// Same size, different bytes, and nothing else: no match.
+	exe, getenv, _, _ = twoEnvs('b', 'c')
+	c.Check(copiedToolShareDir(exe, getenv), Equals, "")
+
+	// A hard link to the environment's binary is the same file.
+	exe, getenv, uvShare, _ := twoEnvs('a', 'a')
+	c.Assert(os.Remove(exe), IsNil)
+	if err := os.Link(filepath.Join(filepath.Dir(filepath.Dir(uvShare)), "Scripts", "gcluster.exe"), exe); err == nil {
+		c.Check(copiedToolShareDir(exe, getenv), Equals, uvShare)
+	}
+}
+
+func (s *MySuite) TestFilesEqual(c *C) {
+	dir := c.MkDir()
+	write := func(name string, data []byte) string {
+		p := filepath.Join(dir, name)
+		c.Assert(os.WriteFile(p, data, 0o644), IsNil)
+		return p
+	}
+	big := bytes.Repeat([]byte{'x'}, 3<<20+5) // more than one read buffer
+	bigCopy := append([]byte(nil), big...)
+	bigLast := append([]byte(nil), big...)
+	bigLast[len(bigLast)-1] = 'y'
+	a := write("a", big)
+	c.Check(filesEqual(a, write("same", bigCopy)), Equals, true)
+	c.Check(filesEqual(a, write("last", bigLast)), Equals, false)
+	c.Check(filesEqual(a, write("short", big[:len(big)-1])), Equals, false)
+	c.Check(filesEqual(write("e1", nil), write("e2", nil)), Equals, true)
+	c.Check(filesEqual(a, filepath.Join(dir, "missing")), Equals, false)
+}
+
+func (s *MySuite) TestToolEnvDirsIgnoresRelativeAndNetworkPaths(c *C) {
+	abs := c.MkDir()
+	vars := map[string]string{
+		"UV_TOOL_DIR":  ".",
+		"APPDATA":      `\\host\share`,
+		"PIPX_HOME":    "//host/share",
+		"LOCALAPPDATA": filepath.Join("rel", "dir"),
+		"USERPROFILE":  abs,
+	}
+	dirs := toolEnvDirs(func(k string) string { return vars[k] })
+	c.Check(dirs, DeepEquals, []string{
+		filepath.Join(abs, "pipx", "venvs", toolEnvName),
+		filepath.Join(abs, ".local", "pipx", "venvs", toolEnvName),
+	})
+}
+
+func (s *MySuite) TestInstalledShareDirFor(c *C) {
+	const size = 64
+	root := c.MkDir()
+	uvTools := filepath.Join(root, "uvtools")
+	getenv := func(k string) string { return map[string]string{"UV_TOOL_DIR": uvTools}[k] }
+	env := filepath.Join(uvTools, toolEnvName)
+	makeToolEnv(c, env, size, 'a', true)
+	uvShare := filepath.Join(env, "share", "cluster-toolkit")
+
+	// A copy on PATH finds the uv environment, on Windows only.
+	copied := filepath.Join(root, "bin", "gcluster.exe")
+	makeExe(c, copied, size, 'a')
+	c.Check(installedShareDirFor(copied, "windows", getenv), Equals, uvShare)
+	c.Check(installedShareDirFor(copied, "linux", getenv), Equals, "")
+	c.Check(installedShareDirFor(copied, "darwin", getenv), Equals, "")
+
+	// The same binary in a release bundle uses the bundle's examples.
+	bundle := filepath.Join(root, "gcluster-bundle")
+	makeShare(c, bundle)
+	inBundle := filepath.Join(bundle, "gcluster.exe")
+	makeExe(c, inBundle, size, 'a')
+	c.Check(installedShareDirFor(inBundle, "windows", getenv), Equals, "")
+}
+
 func (s *MySuite) TestResolveBlueprintPathKeepsBrokenLocalSymlink(c *C) {
 	_, restore := fakeInstall(c)
 	defer restore()
@@ -351,6 +499,22 @@ func (s *MySuite) TestTelemetryArgsUseInstalledExample(c *C) {
 	c.Check(telemetryArgs([]string{"examples/hpc-test.yaml"}), DeepEquals, []string{"examples/hpc-test.yaml"})
 }
 
+func (s *MySuite) TestTelemetryInstallationMode(c *C) {
+	origMode := InstallationMode
+	defer func() { InstallationMode = origMode }()
+	InstallationMode = telemetry.BINARY
+
+	_, restore := fakeInstall(c)
+	defer restore()
+	c.Check(telemetryInstallationMode(), Equals, telemetry.PIP)
+
+	// A binary without installed examples next to it keeps the build-time mode.
+	noInstall(c)
+	c.Check(telemetryInstallationMode(), Equals, telemetry.BINARY)
+	InstallationMode = telemetry.SOURCE
+	c.Check(telemetryInstallationMode(), Equals, telemetry.SOURCE)
+}
+
 // fakeCheckout creates a repo checkout with one example and returns its root.
 func fakeCheckout(c *C) string {
 	root := c.MkDir()
@@ -443,7 +607,7 @@ func (s *MySuite) TestExplainInstalledExampleTellsToCopyDeploymentFile(c *C) {
 	c.Assert(err, IsNil)
 	// gcluster won't read -d examples/... from here, so explain names a local
 	// copy and says where to copy it from.
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentPath, Equals, "hpc-test-deployment.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, depl)
 
@@ -461,7 +625,7 @@ func (s *MySuite) TestExplainKeepsLocalDeploymentFile(c *C) {
 
 	res, err := explainJSON(c, "examples/hpc-test.yaml")
 	c.Assert(err, IsNil)
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d examples/hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d examples/hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, "")
 }
 
@@ -490,7 +654,7 @@ func (s *MySuite) TestExplainFromCheckoutSubfolderDoesNotCopyOntoItself(c *C) {
 	for _, target := range []string{"hpc-test.yaml", "examples/hpc-test.yaml"} {
 		res, err := explainJSON(c, target)
 		c.Assert(err, IsNil, Commentf("target %q", target))
-		c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml", Commentf("target %q", target))
+		c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml", Commentf("target %q", target))
 		c.Check(res.DeploymentCopyFrom, Equals, "", Commentf("target %q", target))
 	}
 }
@@ -512,7 +676,7 @@ func (s *MySuite) TestExplainInstalledExampleFromOlderCheckout(c *C) {
 	// Paths are shown as examples/..., not as paths inside the install folder,
 	// and the deployment file is copied first.
 	c.Check(res.Path, Equals, "examples/hpc-test.yaml")
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, depl)
 
 	// If the user already has a file with that name here, it is used, not
@@ -520,7 +684,7 @@ func (s *MySuite) TestExplainInstalledExampleFromOlderCheckout(c *C) {
 	c.Assert(os.WriteFile("hpc-test-deployment.yaml", []byte("vars:\n  project_id: mine\n"), 0o644), IsNil)
 	res, err = explainJSON(c, "examples/hpc-test.yaml")
 	c.Assert(err, IsNil)
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, "")
 }
 
@@ -540,6 +704,74 @@ func (s *MySuite) TestExplainInstalledFileShadowedByCheckout(c *C) {
 	res, err := explainJSON(c, installedBP)
 	c.Assert(err, IsNil)
 	c.Check(res.Path, Equals, filepath.ToSlash(installedBP))
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml "+filepath.ToSlash(installedBP))
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml "+filepath.ToSlash(installedBP))
 	c.Check(res.DeploymentCopyFrom, Equals, installedDepl)
+}
+
+// runAs makes execPath see gcluster started as args0, with only pathDir on
+// PATH. It returns a function that undoes the changes.
+func runAs(c *C, args0, pathDir string) func() {
+	oldArgs0, oldPath := os.Args[0], os.Getenv("PATH")
+	os.Args[0] = args0
+	c.Assert(os.Setenv("PATH", pathDir), IsNil)
+	return func() {
+		os.Args[0] = oldArgs0
+		_ = os.Setenv("PATH", oldPath)
+	}
+}
+
+func (s *MySuite) TestExplainSuggestsGclusterFromPath(c *C) {
+	share, restore := fakeInstall(c)
+	defer restore()
+	c.Assert(os.WriteFile(filepath.Join(share, "examples", "hpc-test-deployment.yaml"), []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	defer runAs(c, "gcluster", c.MkDir())() // e.g. installed with pip and run from PATH
+
+	res, err := explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+
+	out, err := runExplainForTest()
+	c.Assert(err, IsNil)
+	c.Check(out, Matches, "(?s).*Run 'gcluster explain <path>'.*")
+
+	_, err = runExplainForTest("examples/nope.yaml")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*run 'gcluster explain' to list.*")
+
+	_, err = runExplainForTest("nosuchscheduler", "nosuchgpu")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*or run 'gcluster explain' to list.*")
+
+	// A blueprint without a companion deployment file.
+	c.Assert(os.Remove(filepath.Join(share, "examples", "hpc-test-deployment.yaml")), IsNil)
+	res, err = explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "gcluster deploy examples/hpc-test.yaml")
+
+	// No blueprints anywhere: the spec search suggests explaining a module.
+	noInstall(c)
+	_, err = runExplainForTest("slurm")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*no blueprints found under .*run 'gcluster explain <module>'.*")
+}
+
+func (s *MySuite) TestExplainSuggestsLocalGclusterInCheckout(c *C) {
+	if runtime.GOOS == "windows" {
+		c.Skip("uses a POSIX executable file")
+	}
+	_, restore := fakeInstall(c)
+	defer restore()
+	root := fakeCheckout(c)
+	c.Assert(os.WriteFile(filepath.Join(root, "examples", "hpc-test-deployment.yaml"), []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(root, "gcluster"), []byte("#!/bin/sh\n"), 0o755), IsNil)
+	c.Assert(os.Chdir(root), IsNil)
+	defer runAs(c, "./gcluster", c.MkDir())() // built with make, not on PATH
+
+	res, err := explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d examples/hpc-test-deployment.yaml examples/hpc-test.yaml")
+
+	_, err = runExplainForTest("examples/nope.yaml")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*run '\\./gcluster explain' to list.*")
 }

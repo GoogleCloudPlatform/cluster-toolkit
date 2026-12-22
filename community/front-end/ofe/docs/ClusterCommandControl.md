@@ -7,15 +7,15 @@ The new approach is based around [Google PubSub](https://cloud.google.com/pubsub
 
 ## PubSub details
 
-During deployment of a new Frontend system, a new Google PubSub Topic will be created.  This centralized topic is used for all command and control traffice between the Frontend webserver and the client clusters. Individual Subscriptions are created for each cluster controller, as well as for the Frontend itself.  The Frontend creates a new subscription for each cluster, and informs the cluster that it is to use the newly-created subscription.
+When a cluster is provisioned, the Frontend creates a dedicated per-cluster command topic (`<deployment>-cmd-cluster_<id>`) and matching cluster subscription (`<deployment>-cluster_<id>`) for Frontend-to-cluster commands, plus a dedicated per-cluster response topic (`<deployment>-resp-cluster_<id>`) and Frontend subscription (`<deployment>-c2resp-cluster_<id>`) for cluster-to-Frontend replies, and informs the cluster of its subscription and response topic.
 
 ![PubSub data flow](https://cloud.google.com/pubsub/images/wp_flow.svg)
 
 ### Message Delivery
 
-Each [subscription is filtered](https://cloud.google.com/pubsub/docs/filtering) based off of a message attribute.  Messages to each Cluster **MUST** have an attribute `target=cluster_X` where `X` is the Cluster's unique ID. Messages to the Frontend **MUST NOT** have a `target` attribute.
+Commands from the Frontend are published to each cluster's dedicated command topic (`<deployment>-cmd-cluster_X`) with `target=cluster_X`, and each cluster's [subscription is filtered](https://cloud.google.com/pubsub/docs/filtering) on `attributes.target="cluster_X"` as defense in depth. Cluster replies are published to that cluster's own response topic (`<deployment>-resp-cluster_X`) without a `target` attribute, and the Frontend enforces the expected `source` and `cluster_id` on each per-cluster response subscription (`<deployment>-c2resp-cluster_X`).
 
-By using filtering in this way, and having a 1:1 mapping between Subscription and Recipient, we guarantee that the messages being sent are received by only the intended recipient.
+Because cluster service accounts are only granted publish permissions on the response topic and never on any command topic, clusters cannot publish commands to other clusters.
 
 ### Message Schema
 
@@ -49,9 +49,25 @@ During startup of a cluster, a Daemon is installed which creates a Streaming Pul
 
 ### Security
 
-The C2 topic is created at deployment time, as well as the subscription for the Frontend.  Topic creation permission is then no longer required by the Service Accounts of the Frontend or the Clusters.
+Per-cluster C2 command topics (`<deployment>-cmd-cluster_<id>`), response topics (`<deployment>-resp-cluster_<id>`), and their subscriptions are created and deleted dynamically by the Frontend as clusters are provisioned and destroyed — no shared C2 topic exists across clusters.
 
-When a Cluster is created, a new Service Account is created for that Cluster. This Service Account is granted `pubsub.publisher` permissions on the C2 Topic and `pubsub.subscriber` permissions on that cluster's own Subscription (in addition to the project-level roles defined in the cluster blueprint template, such as `pubsub.admin` and `resourcemanager.projectIamAdmin`).
+When a Cluster is created, a dedicated controller Service Account is created for the cluster controller (separate from the minimal-privilege login/compute Service Account, with `roles/iam.serviceAccountUser` granted only on that cluster's login/compute Service Account). The controller Service Account is granted `pubsub.publisher` permissions **only** on its own response topic and `pubsub.subscriber` permissions **only** on its own command subscription. No cluster Service Account is granted publish access to any command topic or any peer cluster's response topic.
+
+Container jobs authenticate to Artifact Registry on compute nodes at pull time via Enroot's dynamic `.credentials` (`/etc/enroot/config/.credentials`, configured via `/etc/enroot/enroot.conf.d/20-credentials.conf`) using the compute node's minimal Service Account (`roles/artifactregistry.reader` when containers are enabled) — controller Service Account tokens are never embedded in `submit.sh`. Because `ENROOT_CONFIG_PATH` is set globally to `/etc/enroot/config`, users' personal `~/.config/enroot/.credentials` files are ignored unless they explicitly set `ENROOT_CONFIG_PATH` in their job environment; and because `$(gcloud auth print-access-token)` runs as the job user, users who have run `gcloud auth login` on the cluster will authenticate image pulls with their own user credentials rather than the compute node Service Account.
+
+Application installs (`INSTALL_APPLICATION` and `SPACK_INSTALL`) execute as the dedicated unprivileged `ghpcfe-install` user (configurable via `install_user` in `/usr/local/etc/ghpcfe_c2.yaml`, never `root`) with `--uid`/`--gid` passed directly to `sbatch`.
+
+### Upgrading from an Earlier Deployment
+
+Earlier deployments used a single shared Pub/Sub topic (`<deployment>`) or a shared response topic (`<deployment>-c2resp`) and broader cluster service-account roles. Because per-cluster command and response topics replace those layouts, upgrading an existing deployment requires:
+
+1. Apply the updated Frontend Terraform (`community/front-end/ofe/tf`) **before** starting the updated web application. Note that because `tf/main.tf` removes `module "pubsub"`, this destroys any Terraform-managed legacy `<deployment>` or `<deployment>-c2resp` topic immediately (disconnecting unmigrated clusters until Step 4).
+2. If upgrading without running Terraform or if an out-of-band legacy `<deployment>` or `<deployment>-c2resp` topic still exists, delete it and its publisher bindings; TKFE logs a `CRITICAL` warning on startup while either legacy topic still exists.
+3. Revoke any legacy unconditional `roles/storage.objectAdmin` / `roles/storage.objectViewer` bindings on the control bucket for pre-existing cluster service accounts and remove legacy project-level `storage.objectAdmin`, `iam.serviceAccountUser`, `compute.securityAdmin`, `compute.networkAdmin`, `artifactregistry.admin`, `secretmanager.secretAccessor`, `pubsub.admin`, `iam.serviceAccountAdmin`, and `resourcemanager.projectIamAdmin` grants from old cluster controller service accounts.
+4. Recreate existing clusters (recommended), or reconfigure each cluster and refresh existing VMs in place (rebooting alone skips custom startup scripts once `/slurm/slurm_configured_do_not_remove` exists):
+   * On the controller VM (refreshes `/usr/local/etc/ghpcfe_c2.yaml` and reloads `ghpcfe_c2.service`): `sudo bash -c 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && gcloud storage cp gs://<control-bucket>/clusters/<cluster_id>/bootstrap_controller.sh "$d/" && bash "$d/bootstrap_controller.sh"'`
+   * On any existing login VMs: `sudo bash -c 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && gcloud storage cp gs://<control-bucket>/clusters/<cluster_id>/bootstrap_login.sh "$d/" && bash "$d/bootstrap_login.sh"'`
+   * On the controller VM, power down any existing static or running compute nodes (`sudo scontrol update nodename=<compute-nodes> state=power_down_force`) so `slurm-gcp` recreates them from the updated instance template with the updated `hpc_login_service_account`, Enroot credentials, and unprivileged `ghpcfe-install` installs. See [admin_guide.md](admin_guide.md) for details.
 
 Sadly, the Frontend's Service Account must have either the role of `pubsub.admin` or a custom role, set at the project level.  This is because creating subscriptions and setting IAM Policy Bindings are actions done at the project level, rather than attached to the topic.
 
@@ -61,6 +77,6 @@ For example, if the Frontend is in GCP Project `Alpha`, the C2 Topic will also b
 
 ## Data Storage
 
-Clusters automatically upload job logs to a GCS bucket, which is specified at cluster creation time.  The Cluster's Service Account is granted ObjectAdmin permissions in order to create and update Log files in the GCS bucket.
+Clusters automatically upload job logs to a GCS bucket, which is specified at cluster creation time. Each cluster controller's Service Account is granted IAM-conditioned `roles/storage.objectViewer` limited to `clusters/<cluster_id>/` and `clusters/ansible_setup/` plus IAM-conditioned `roles/storage.objectAdmin` restricted strictly to its own `clusters/<cluster_id>/` prefix (with bucket-level listing so `gcloud storage cp --recursive` works without allowing reads outside those prefixes). Login and compute Service Accounts receive IAM-conditioned `roles/storage.objectViewer` limited strictly to `clusters/<cluster_id>/bootstrap_` and `clusters/ansible_setup/` — they cannot read `webserver/*`, other clusters' artifacts, or job/controller logs.
 
 The Frontend webserver displays log files from the GCS bucket.

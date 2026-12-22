@@ -22,7 +22,7 @@ variable "authorized_networks" {
 }
 
 variable "database_version" {
-  description = "The version of the database to be created."
+  description = "The version of the database to be created (`MYSQL_5_7`, `MYSQL_8_0`, or `MYSQL_8_4`). Use `MYSQL_8_0` or `MYSQL_8_4` for Slurm 25.11+; `MYSQL_5_7` does not work with Slurm 25.11 or later."
   type        = string
   default     = "MYSQL_8_0"
   validation {
@@ -129,8 +129,9 @@ variable "sql_username" {
 
 variable "sql_password" {
   description = "Password for the SQL database."
-  type        = any
+  type        = string
   default     = null
+  sensitive   = true
 }
 
 variable "network_id" {

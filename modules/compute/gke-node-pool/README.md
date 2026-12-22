@@ -373,6 +373,7 @@ This module defines defensive `lifecycle.ignore_changes` to prevent destructive 
 - `node_config[0].resource_labels`: Ignored to prevent node pool replacement when blueprint/metadata labels change.
 - `initial_node_count`: Ignored so autoscaling changes do not conflict with initial sizing.
 - `node_config[0].ephemeral_storage_local_ssd_config`, `node_config[0].local_nvme_ssd_block_config`, `placement_policy[0].type`: Guarded against destructive drift.
+- `best_effort_provisioning`, `network_config[0].accelerator_network_profile`: Creation-only ForceNew fields guarded so default or config changes never recreate existing node pools.
 
 ### Customization Recipes (`reconfigure_ignores`)
 
@@ -393,7 +394,25 @@ To customize what is ignored on Day-2, use `reconfigure_ignores` in your bluepri
 - **Add to ignores (`attr`):** Prevents unwanted node pool downgrades (e.g. `version`) or destructive drift after GKE auto-upgrades.
 - **Subtract from ignores (`-attr`):** Un-ignores a field (like `"-node_config[0].labels"`) so changes in `vars:` or `deployment.yaml` take effect in-place.
 
-> **Note:** When `enable_dranet: true`, the module declares both the DRANET enablement label (`cloud.google.com/gke-networking-dra-driver: "true"`) and the server-added accelerator network profile label (`gke.networks.io/accelerator-network-profile: "auto"`). Un-ignoring `node_config[0].labels` then will not cause Terraform to remove either label on Day-2.
+> **Note:** When `enable_dranet: true`, the module declares both the DRANET enablement label (`cloud.google.com/gke-networking-dra-driver: "true"`) and the server-added accelerator network profile label (`gke.networks.io/accelerator-network-profile`, matching the effective `accelerator_network_profile` value such as `"auto"` or `"auto-share"`). Un-ignoring `node_config[0].labels` then will not cause Terraform to remove either label on Day-2. If you un-ignore `node_config[0].labels` on a pre-existing pool that was created with `"auto"` on a machine type that now defaults to `"auto-share"`, explicitly set `accelerator_network_profile: "auto"` to match the existing pool's label; omitting it will update the label from `"auto"` to `"auto-share"` (leaving the label mismatched with the pool's actual networking, rather than recreating the pool).
+
+### Preserving External Node Count Resizes (`ignore_node_count_changes`)
+
+On dense reservations with zero spare capacity (for example, A4X or A5X clusters), external automation or operators may shrink a node pool out-of-band using `gcloud container clusters resize` to match healthy host counts or drain a rack to `0` nodes. By default (`ignore_node_count_changes: false`), subsequent `gcluster deploy` runs detect drift against `static_node_count` and attempt to scale the node pool back up, which fails with `ZONE_RESOURCE_POOL_EXHAUSTED`.
+
+Set `ignore_node_count_changes: true` on the `gke-node-pool` module to instruct the Google Terraform provider to skip reconciling Compute Engine managed instance group (MIG) size drift during state refresh while continuing to apply declarative configuration updates:
+
+```yaml
+  - id: compute_pool
+    source: modules/compute/gke-node-pool
+    use: [gke_cluster]
+    settings:
+      machine_type: a4x-highgpu-4g
+      static_node_count: 18
+      ignore_node_count_changes: true
+```
+
+> **Note:** Enable `ignore_node_count_changes: true` **before** performing out-of-band resizes. Because the Google Terraform provider checks prior state during refresh (`Read`), toggling `ignore_node_count_changes` from `false` to `true` *after* an out-of-band resize still attempts to reconcile MIG size drift on that first apply unless `static_node_count` already matches the live node count or you apply the flag change first with `terraform apply -refresh=false`. When enabled, `managed_instance_group_urls` becomes empty in Terraform state.
 
 ## Best-effort provisioning
 
@@ -483,6 +502,7 @@ limitations under the License.
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
+| <a name="input_accelerator_network_profile"></a> [accelerator\_network\_profile](#input\_accelerator\_network\_profile) | Accelerator Network Profile (ANP) to configure when `enable_dranet` is true.<br/>Supported values are `"auto"` and `"auto-share"`. If null and `enable_dranet` is true, defaults to `"auto-share"`<br/>on supported existing RDMA GPU and TPU platforms (`a3-ultragpu-8g`, `a3-ultragpu-8g-nolssd`, `a4-highgpu-8g`,<br/>`a4-highgpu-8g-lowmem`, `a4x-highgpu-4g`, `a4x-highgpu-4g-nolssd`, `ct6e-standard-1t`, `ct6e-standard-4t`,<br/>`ct6e-standard-8t`, and `tpu7x-standard-4t`), and `"auto"` on all other DRANET-supported<br/>platforms (including newer shapes such as `a4x-maxgpu-4g-metal` and `a5x-highgpu-4g-metal` that already share the<br/>default VPC under `"auto"`, and `a3-highgpu-8g` / `a3-megagpu-8g` which must remain on `"auto"`).<br/>`"auto-share"` attaches secondary host/DCN gVNICs to GKE-managed subnetworks in the cluster's default VPC<br/>(enabling Multi-NIC storage access such as Managed Lustre and avoiding extra VPC quota consumption).<br/>Set explicitly to `"auto"` on a new pool if you need isolated secondary VPCs (for example, to preserve firewall isolation, avoid subnet/IP-range exhaustion in the cluster's default VPC, or comply with policies restricting automatic subnet creation in the default VPC).<br/>Only applies at creation; later changes are ignored via `lifecycle.ignore_changes` to prevent Day-2 node pool recreation. | `string` | `null` | no |
 | <a name="input_accelerator_topology_mode"></a> [accelerator\_topology\_mode](#input\_accelerator\_topology\_mode) | The accelerator topology mode for the resource policy. It accepts values like `PROVISION_ONLY` or `AUTO_CONNECT`. Note that `enable_queued_provisioning` (DWS) is not supported when `accelerator_topology_mode` is set to `PROVISION_ONLY`. | `string` | `null` | no |
 | <a name="input_additional_networks"></a> [additional\_networks](#input\_additional\_networks) | Additional network interface details for GKE, if any. Providing additional networks adds additional node networks to the node pool | <pre>list(object({<br/>    network            = string<br/>    subnetwork         = string<br/>    subnetwork_project = string<br/>    network_ip         = string<br/>    nic_type           = string<br/>    stack_type         = string<br/>    queue_count        = number<br/>    access_config = list(object({<br/>      nat_ip       = string<br/>      network_tier = string<br/>    }))<br/>    ipv6_access_config = list(object({<br/>      network_tier = string<br/>    }))<br/>    alias_ip_range = list(object({<br/>      ip_cidr_range         = string<br/>      subnetwork_range_name = string<br/>    }))<br/>  }))</pre> | `[]` | no |
 | <a name="input_auto_repair"></a> [auto\_repair](#input\_auto\_repair) | Whether the nodes will be automatically repaired. | `bool` | `true` | no |
@@ -528,6 +548,7 @@ limitations under the License.
 | <a name="input_local_ssd_count_nvme_block"></a> [local\_ssd\_count\_nvme\_block](#input\_local\_ssd\_count\_nvme\_block) | The number of local SSDs to attach to each node to back block storage.<br/>Uses NVMe interfaces.  Must be supported by `machine_type`.<br/>When set to null,  default value either is [set based on machine\_type](https://cloud.google.com/compute/docs/disks/local-ssd#choose_number_local_ssds) or GKE decides about default value.<br/>[See above](#local-ssd-storage) for more info. | `number` | `null` | no |
 | <a name="input_machine_configs"></a> [machine\_configs](#input\_machine\_configs) | Definition of GCE machine types and counts | `any` | `{}` | no |
 | <a name="input_machine_type"></a> [machine\_type](#input\_machine\_type) | The name of a Google Compute Engine machine type. | `string` | `"c2-standard-60"` | no |
+| <a name="input_maintenance_exclusion_until_end_of_support"></a> [maintenance\_exclusion\_until\_end\_of\_support](#input\_maintenance\_exclusion\_until\_end\_of\_support) | Whether to add a node pool maintenance exclusion until the end of support of the GKE minor version, so GKE doesn't auto-upgrade the nodes. GKE 1.37 and later require it for custom image (CUSTOM\_CONTAINERD) node pools on clusters enrolled in a release channel. | `bool` | `false` | no |
 | <a name="input_max_pods_per_node"></a> [max\_pods\_per\_node](#input\_max\_pods\_per\_node) | The maximum number of pods per node in this node pool. This will force replacement. | `number` | `null` | no |
 | <a name="input_max_run_duration"></a> [max\_run\_duration](#input\_max\_run\_duration) | The duration (in whole seconds) of the instance. Instance will run and be terminated after then. | `number` | `null` | no |
 | <a name="input_name"></a> [name](#input\_name) | The name of the node pool. If not set, automatically populated by machine type and module id (unique blueprint-wide) as suffix.<br/>If setting manually, ensure a unique value across all gke-node-pools. | `string` | `null` | no |
@@ -557,6 +578,7 @@ limitations under the License.
 
 | Name | Description |
 | ---- | ----------- |
+| <a name="output_accelerator_network_profile"></a> [accelerator\_network\_profile](#output\_accelerator\_network\_profile) | The Accelerator Network Profile configured on this node pool (e.g., 'auto' or 'auto-share'), or null if DRANET is disabled. |
 | <a name="output_accelerator_topology_mode"></a> [accelerator\_topology\_mode](#output\_accelerator\_topology\_mode) | The accelerator topology mode for the resource policy. |
 | <a name="output_allocatable_cpu_per_node"></a> [allocatable\_cpu\_per\_node](#output\_allocatable\_cpu\_per\_node) | Number of CPUs available for scheduling pods on each node. |
 | <a name="output_allocatable_gpu_per_node"></a> [allocatable\_gpu\_per\_node](#output\_allocatable\_gpu\_per\_node) | Number of GPUs available for scheduling pods on each node. |

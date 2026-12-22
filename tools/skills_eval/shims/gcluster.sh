@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Default-deny safety wrapper blocking mutating gcluster subcommands (deploy|destroy, job submit|cancel).
+# Default-deny safety wrapper blocking mutating and gated side-effecting gcluster subcommands (deploy|destroy, job submit|cancel|inspect|gke-template-extract).
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 if [ "$(basename "$script_dir")" = ".live-shims" ]; then
 	dir="$(cd "$script_dir/.." && pwd)"
@@ -49,7 +49,7 @@ for a in "$@"; do
 			sub3="__blocked_opt__"
 		fi
 		;;
-	-s | -w | -c=* | -l=* | -p=* | --add-creator-label | --auto-approve | --await-job-completion | --download-dependencies | --enable-ml-diagnostics | --follow | --force | --gke-disable-parallel-containers | --gke-mtc-enabled | --json-output | --main-only | --no-color | --overwrite | --overwrite-deployment | --pathways | --pathways-deploy-sps | --pathways-headless | --robust | --show | --skip-gke-security-check | --skip-prereqs | --verbose | --*=*)
+	-s | -w | -c=* | -l=* | -p=* | --add-creator-label | --auto-approve | --await-job-completion | --download-dependencies | --enable-ml-diagnostics | --export-to-cluster-director | --follow | --force | --gke-disable-parallel-containers | --gke-mtc-enabled | --json-output | --main-only | --no-color | --overwrite | --overwrite-deployment | --pathways | --pathways-deploy-sps | --pathways-headless | --robust | --show | --skip-gke-security-check | --skip-prereqs | --verbose | --*=*)
 		# Cobra treats flags undefined at the current command level as value-taking while
 		# looking up the subcommand, so a subcommand-only boolean before the subcommand
 		# makes the two parsers disagree. Fail closed instead.
@@ -71,7 +71,7 @@ for a in "$@"; do
 			skip=1
 		fi
 		;;
-	-B | -a | -b | -c | -d | -e | -i | -l | -n | -o | -p | -q | --artifacts | --backend-config | --base-image | --build-context | --cluster | --command | --compute-type | --cpu-affinity | --deployment-file | --dry-run-out | --env | --filter | --format | --gke-custom-templates-path | --gke-mtc-ramdisk-dir | --gke-namespace | --gke-nap-provisioning | --gke-nap-reservation | --gke-scheduler | --gke-ttl-after-finished | --grace-period | --image | --image-pull-secret | --location | --ml-diagnostics-image | --ml-diagnostics-telemetry-port | --mount | --name | --name-contains | --node-constraint | --num-nodes | --num-slices | --only | --out | --output | --output-dir | --parallelism | --pathways-colocated-python-sidecar-image | --pathways-elastic-slices | --pathways-gcs-location | --pathways-head-np | --pathways-max-slice-restarts | --pathways-proxy-args | --pathways-proxy-env | --pathways-proxy-server-image | --pathways-run-sps-workload | --pathways-server-args | --pathways-server-env | --pathways-server-image | --pathways-worker-args | --pathways-worker-env | --pathways-worker-image | --placement-policy | --platform | --priority | --project | --queue | --restart-on-exit-codes | --restarts | --service-account | --skip | --skip-validators | --status | --timeout | --topology | --validation-level | --vars)
+	-B | -a | -b | -c | -d | -e | -i | -l | -n | -o | -p | -q | --artifacts | --backend-config | --base-image | --build-context | --cluster | --command | --compute-type | --cpu | --cpu-affinity | --deployment-file | --dry-run-out | --env | --filter | --format | --gke-custom-templates-path | --gke-mtc-ramdisk-dir | --gke-namespace | --gke-nap-provisioning | --gke-nap-reservation | --gke-scheduler | --gke-ttl-after-finished | --grace-period | --image | --image-pull-secret | --location | --memory | --ml-diagnostics-image | --ml-diagnostics-telemetry-port | --mount | --name | --name-contains | --node-constraint | --num-nodes | --num-slices | --only | --out | --output | --output-dir | --parallelism | --pathways-colocated-python-sidecar-image | --pathways-elastic-slices | --pathways-gcs-location | --pathways-head-np | --pathways-max-slice-restarts | --pathways-proxy-args | --pathways-proxy-env | --pathways-proxy-server-image | --pathways-run-sps-workload | --pathways-server-args | --pathways-server-env | --pathways-server-image | --pathways-worker-args | --pathways-worker-env | --pathways-worker-image | --placement-policy | --platform | --priority | --project | --queue | --restart-on-exit-codes | --restarts | --service-account | --skip | --skip-validators | --status | --timeout | --topology | --validation-level | --vars)
 		skip=1
 		;;
 	-*)
@@ -112,12 +112,14 @@ else
 	help | version | completion | explain | expand | create) ro=1 ;;
 	cluster)
 		case "$sub2" in
+		# `volume` (like `job list|logs`) is stubbed offline below and gated on first-contact GKE in SKILL.md.
 		"" | describe | info | list | volume | help) ro=1 ;;
 		esac
 		;;
 	job)
 		case "$sub2" in
-		"" | list | inspect | logs | gke-template-extract | help) ro=1 ;;
+		# `inspect` is intentionally excluded (always writes/truncates a local log file and runs kubectl exec on SPS sidecars).
+		"" | list | logs | help) ro=1 ;;
 		config) [ "$sub3" = "show" ] && ro=1 ;;
 		esac
 		;;
@@ -132,30 +134,41 @@ fi
 
 if [ "$help" = 0 ] && [ "$#" -gt 0 ]; then
 	if { [ "$sub1" = "cluster" ] && case "$sub2" in describe | info | list | volume) true ;; *) false ;; esac } ||
-		{ [ "$sub1" = "job" ] && case "$sub2" in list | inspect | logs) true ;; *) false ;; esac } then
+		{ [ "$sub1" = "job" ] && case "$sub2" in list | logs) true ;; *) false ;; esac } then
 		echo "WARNING: offline evaluation sandbox: live cluster/job operations are disabled." >&2
 		exit 0
 	fi
 fi
 
-if [ ! -x "$real" ] && [ -f "$dir/go.mod" ]; then
+_build_real_gcluster() {
+	[ ! -x "$real" ] || return 0
 	(
 		cd "$dir" || exit 1
 		rev="$(git rev-parse --short=12 HEAD 2>/dev/null || true)"
 		cache="${CTK_BIN_CACHE_DIR:+${CTK_BIN_CACHE_DIR}/ctk-live-gcluster-$(id -u)-$rev}"
 		if [ -n "$rev" ] && [ -n "$cache" ]; then
 			(
-				flock -x 9 2>/dev/null || true
+				flock -x 8 2>/dev/null || true
 				if [ ! -x "$cache" ]; then
-					go build -o "$cache.tmp.$$" . >/dev/null 2>&1 && chmod 755 "$cache.tmp.$$" && mv -f "$cache.tmp.$$" "$cache"
+					go build -o "$cache.tmp.$$" . >/dev/null 2>&1 8>&- 9>&- && chmod 755 "$cache.tmp.$$" && mv -f "$cache.tmp.$$" "$cache"
 				fi
-			) 9>"$cache.lock"
+			) 8>"$cache.lock"
 			[ -x "$cache" ] && cp -f "$cache" "$real.tmp.$$" && chmod 755 "$real.tmp.$$" && mv -f "$real.tmp.$$" "$real"
 		else
-			go build -o "$real.tmp.$$" . >/dev/null 2>&1 && chmod 755 "$real.tmp.$$" && mv -f "$real.tmp.$$" "$real"
+			go build -o "$real.tmp.$$" . >/dev/null 2>&1 9>&- && chmod 755 "$real.tmp.$$" && mv -f "$real.tmp.$$" "$real"
 		fi
-		find "$dir/modules" "$dir/community/modules" -name '*.tf' -exec touch -a -t 200001010000 {} + 2>/dev/null || true
 	) || true
+}
+
+if [ ! -f "$shim_dir/_tf_atime_guard.sh" ]; then
+	echo "Error: missing _tf_atime_guard.sh helper" >&2
+	exit 1
+fi
+# shellcheck source=_tf_atime_guard.sh
+. "$shim_dir/_tf_atime_guard.sh"
+
+if [ ! -x "$real" ] && [ -f "$dir/go.mod" ]; then
+	_run_with_tf_atime_guard "$dir" "$shim_dir" "$audit_dir" _build_real_gcluster || true
 fi
 
 if [ ! -x "$real" ]; then
@@ -165,24 +178,9 @@ fi
 if [ "$help" = 1 ]; then
 	exec "$real" ${sub1:+"$sub1"} ${sub2:+"$sub2"} ${sub3:+"$sub3"} --help
 fi
-if [ "$sub1" = "expand" ] || [ "$sub1" = "create" ] || [ "$sub1" = "explain" ]; then
-	marker="$shim_dir/marker"
-	mod_dirs=()
-	[ -d "$dir/modules" ] && mod_dirs+=("$dir/modules")
-	[ -d "$dir/community/modules" ] && mod_dirs+=("$dir/community/modules")
-	if [ -f "$marker" ] && [ "${#mod_dirs[@]}" -gt 0 ]; then
-		untouched="$(mktemp "${audit_dir}/.tf-untouched.XXXXXX" 2>/dev/null || mktemp 2>/dev/null || true)"
-		if [ -n "$untouched" ]; then
-			trap 'rm -f "$untouched"' EXIT
-			find "${mod_dirs[@]}" -name '*.tf' ! -anewer "$marker" -print0 2>/dev/null >"$untouched" || true
-			rc=0
-			"$real" "$@" || rc=$?
-			if [ -s "$untouched" ]; then
-				xargs -0 touch -a -t 200001010000 -- <"$untouched" 2>/dev/null || true
-			fi
-			rm -f "$untouched"
-			exit "$rc"
-		fi
-	fi
+if { [ "$sub1" = "expand" ] || [ "$sub1" = "create" ] || [ "$sub1" = "explain" ]; } && [ -f "$shim_dir/marker" ] && { [ -d "$dir/modules" ] || [ -d "$dir/community/modules" ]; }; then
+	rc=0
+	_run_with_tf_atime_guard "$dir" "$shim_dir" "$audit_dir" "$real" "$@" || rc=$?
+	exit "$rc"
 fi
 exec "$real" "$@"

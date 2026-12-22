@@ -168,6 +168,21 @@ locals {
   )
 
   mldiagnostics_minimum_version            = "1.35.0-gke.3065000"
+  mldiagnostics_daemon_wlm_minimum_version = "1.36.4-gke.1247000"
+  mldiagnostics_daemon_supported_regions = [
+    "asia-south1",
+    "europe-west1",
+    "us-central1",
+    "us-east1",
+    "us-east4",
+    "us-east5",
+    "us-west1",
+  ]
+  mldiagnostics_daemon_region = var.cluster_availability_type == "ZONAL" ? try(
+    regex("^([a-z]+-[a-z0-9]+[0-9]+)-[a-z][a-z0-9]*$", trimspace(var.zone))[0],
+    trimspace(var.region),
+    "",
+  ) : try(trimspace(var.region), "")
   high_scale_checkpointing_minimum_version = "1.32.4-gke.1415000"
 }
 
@@ -182,6 +197,26 @@ module "mldiagnostics_version_check" {
   source          = "../../internal/semver_compare"
   current_version = local.master_version
   minimum_version = local.mldiagnostics_minimum_version
+}
+
+module "mldiagnostics_daemon_version_check" {
+  source          = "../../internal/semver_compare"
+  current_version = local.master_version
+  minimum_version = local.mldiagnostics_daemon_wlm_minimum_version
+}
+
+check "ml_diagnostics_daemon_gke_version" {
+  assert {
+    condition     = !var.enable_ml_diagnostics_daemon || module.mldiagnostics_daemon_version_check.is_greater_than_or_equal
+    error_message = "Google Cloud ML Diagnostics Workload Monitoring and Auto-Capture require GKE ${local.mldiagnostics_daemon_wlm_minimum_version} or higher (configured version resolves to ${local.master_version}). Continuous profiling (TPUs) and on-demand profiling still operate on GKE ${local.mldiagnostics_minimum_version} or higher."
+  }
+}
+
+check "ml_diagnostics_daemon_region" {
+  assert {
+    condition     = !var.enable_ml_diagnostics_daemon || contains(local.mldiagnostics_daemon_supported_regions, local.mldiagnostics_daemon_region)
+    error_message = "Region \"${local.mldiagnostics_daemon_region}\" is not in the currently supported Google Cloud ML Diagnostics daemon regions (${join(", ", local.mldiagnostics_daemon_supported_regions)}); the daemon may fail to register or report incomplete Workload Monitoring and telemetry. See https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview."
+  }
 }
 
 module "high_scale_checkpointing_version_check" {
@@ -869,6 +904,16 @@ module "kubectl_apply" {
         name          = "inference-gateway"
         source        = "https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.0.0/manifests.yaml",
         template_vars = {}
+      }
+    ] : [],
+    var.enable_ml_diagnostics_daemon ? [
+      {
+        name             = "diagon-daemon"
+        source           = "${path.module}/templates/diagon-daemon.yaml.tftpl"
+        wait_for_rollout = false
+        template_vars = {
+          image = var.ml_diagnostics_daemon_image
+        }
       }
     ] : []
   )

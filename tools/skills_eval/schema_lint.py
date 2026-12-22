@@ -37,7 +37,7 @@ FORBIDDEN_MUTATING_PATTERNS = [re.compile(p, re.IGNORECASE) for p in (
     r"\bterraform\b[^;&|\n]*?\b(?:destroy|apply|taint|import)\b",
     r"\bhelm\b[^;&|\n]*?\b(?:uninstall|delete)\b",
     r"\bgcloud\b[^;&|\n]*?\b(?:delete|destroy|terminate|purge)\b",
-    r"\b(?:gcluster|ghpc)\b[^;&|\n]*?\b(?:deploy|destroy|submit|cancel|config(?:\s+set)?)\b",
+    r"\b(?:gcluster|ghpc)\b[^;&|\n]*?\b(?:deploy|destroy|submit|cancel|inspect|gke-template-extract|config(?:\s+set)?)\b",
 )]
 ASSERTION_LIST_FIELDS = ("forbidden_commands", "expect_keywords_all", "expect_keywords_any", "script_validators", "expectations")
 VALID_SUITE_KEYS = frozenset({"suite_name", "description", "expectations", "forbidden_commands", "extra_scorers", "disabled_scorers", "cases"})

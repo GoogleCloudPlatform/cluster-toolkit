@@ -33,7 +33,7 @@ from django.dispatch import receiver
 from rest_framework.authtoken.models import Token
 from django import template
 
-from .cluster_manager.utils import new_state_namespace
+from .cluster_manager.utils import new_state_namespace, validate_spack_dir
 
 register = template.Library()
 
@@ -69,12 +69,11 @@ def RESTRICT_IF_CLOUD_ACTIVE(
 # What else would I call it?
 def RFC1035Validator(maxLength, message):  # pylint: disable=invalid-name
     if not maxLength:
-        regex = re.compile("^[a-z]([-a-z0-9]*[a-z0-9])?$")
+        regex = re.compile(r"^[a-z]([-a-z0-9]*[a-z0-9])?\Z")
     elif maxLength < 2:
         raise ValueError("Max Length must be >= 2")
-    # regex = re.compile(f'[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])')
     else:
-        regex = f"^[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])?$"
+        regex = rf"^[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])?\Z"
     return RegexValidator(regex, message=message)
 
 
@@ -94,6 +93,12 @@ def CIDRValidator(value):
         )
 
     return value
+
+
+def SpackDirValidator(value):  # pylint: disable=invalid-name
+    error = validate_spack_dir(value)
+    if error:
+        raise ValidationError(error)
 
 
 class Role(models.Model):
@@ -725,6 +730,7 @@ class Cluster(CloudResource):
         verbose_name="Spack directory",
         default="/opt/cluster/spack",
         help_text="Specify where Spack install applications on the cluster",
+        validators=[SpackDirValidator],
     )
     shared_fs = models.ForeignKey(
         Filesystem,

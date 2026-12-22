@@ -15,13 +15,13 @@
 */
 
 variable "database_version" {
-  description = "The version of the database to be created, e.g. MYSQL_8_0 or POSTGRES_15."
+  description = "The version of the database to be created, e.g. MYSQL_8_4 or POSTGRES_15."
   type        = string
-  default     = "MYSQL_8_0"
+  default     = "MYSQL_8_4"
   nullable    = false
   validation {
     condition     = can(regex("^(MYSQL|POSTGRES)_[A-Z0-9_]+$", var.database_version))
-    error_message = "database_version must be a Cloud SQL MySQL or PostgreSQL version, such as MYSQL_8_0 or POSTGRES_15. SQL Server is not supported because this module does not set the root_password it requires."
+    error_message = "database_version must be a Cloud SQL MySQL or PostgreSQL version, such as MYSQL_8_4 or POSTGRES_15. SQL Server is not supported because this module does not set the root_password it requires."
   }
 }
 
@@ -63,6 +63,7 @@ variable "disk_size_gb" {
 variable "edition" {
   description = "The edition of the Cloud SQL instance. ENTERPRISE_PLUS is required for data cache."
   type        = string
+  nullable    = false
   validation {
     condition     = contains(["ENTERPRISE", "ENTERPRISE_PLUS"], var.edition)
     error_message = "The database edition must be either ENTERPRISE or ENTERPRISE_PLUS"
@@ -125,7 +126,7 @@ variable "availability_type" {
   type        = string
   default     = "ZONAL"
   validation {
-    condition     = var.availability_type == null || contains(["ZONAL", "REGIONAL"], coalesce(var.availability_type, "ZONAL"))
+    condition     = var.availability_type == null ? true : contains(["ZONAL", "REGIONAL"], var.availability_type)
     error_message = "availability_type must be ZONAL or REGIONAL."
   }
   validation {
@@ -139,7 +140,7 @@ variable "ssl_mode" {
   type        = string
   default     = "ENCRYPTED_ONLY"
   validation {
-    condition     = var.ssl_mode == null || contains(["ENCRYPTED_ONLY", "TRUSTED_CLIENT_CERTIFICATE_REQUIRED", "ALLOW_UNENCRYPTED_AND_ENCRYPTED"], coalesce(var.ssl_mode, "ENCRYPTED_ONLY"))
+    condition     = var.ssl_mode == null ? true : contains(["ENCRYPTED_ONLY", "TRUSTED_CLIENT_CERTIFICATE_REQUIRED", "ALLOW_UNENCRYPTED_AND_ENCRYPTED"], var.ssl_mode)
     error_message = "ssl_mode must be ENCRYPTED_ONLY, TRUSTED_CLIENT_CERTIFICATE_REQUIRED or ALLOW_UNENCRYPTED_AND_ENCRYPTED."
   }
 }
@@ -191,9 +192,21 @@ variable "tier" {
 }
 
 variable "sql_instance_name" {
-  description = "Name given to the SQL instance. If not supplied, a name is generated from deployment_name."
+  description = <<-EOT
+    Name given to the SQL instance. If not supplied, a name is generated from
+    deployment_name. With use_psc_connection it also names the PSC address and
+    forwarding rule, so it must then be at most 63 characters.
+    EOT
   type        = string
   default     = null
+  validation {
+    condition = var.sql_instance_name == null ? true : (
+      var.use_psc_connection ?
+      can(regex("^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$", var.sql_instance_name)) :
+      can(regex("^[a-z][a-z0-9-]{0,97}$", var.sql_instance_name))
+    )
+    error_message = "sql_instance_name must start with a lowercase letter and contain only lowercase letters, digits and hyphens. With use_psc_connection it also names the PSC address and forwarding rule, so it must then be at most 63 characters and not end with a hyphen."
+  }
 }
 
 variable "deletion_protection" {
@@ -420,7 +433,7 @@ variable "maintenance_window" {
     condition = var.maintenance_window == null || try(
       var.maintenance_window.day >= 1 && var.maintenance_window.day <= 7 && floor(var.maintenance_window.day) == var.maintenance_window.day &&
       var.maintenance_window.hour >= 0 && var.maintenance_window.hour <= 23 && floor(var.maintenance_window.hour) == var.maintenance_window.hour &&
-      contains(["canary", "stable", "week5"], coalesce(var.maintenance_window.update_track, "stable")),
+      (var.maintenance_window.update_track == null ? true : contains(["canary", "stable", "week5"], var.maintenance_window.update_track)),
     false)
     error_message = "maintenance_window needs day 1-7, hour 0-23 and update_track canary, stable or week5."
   }

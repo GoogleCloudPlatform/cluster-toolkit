@@ -323,7 +323,10 @@ deployment_groups:
     settings:
       # The default image installs the GRID 595 driver, which does not support
       # Pascal vWS GPUs (nvidia-tesla-p4-vws, nvidia-tesla-p100-vws). For those,
-      # set instance_image to {family: debian-12, project: debian-cloud}.
+      # set instance_image to {family: debian-12, project: debian-cloud} and pin
+      # this module's source to
+      # github.com/GoogleCloudPlatform/cluster-toolkit//community/modules/remote-desktop/chrome-remote-desktop?ref=v1.110.0&depth=1
+      # (Debian 12 ships Python 3.11; newer releases require Python 3.12+ for Ansible).
       add_deployment_name_before_prefix: true
       name_prefix: chrome-remote-desktop
       install_nvidia_driver: true

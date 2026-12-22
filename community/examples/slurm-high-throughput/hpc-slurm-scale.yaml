@@ -28,7 +28,11 @@ vars:
   node_count_dynamic_max: 800 # 800 dynamic nodes
   login_machine_type: n2-standard-4 # Cost-effective machine type with high availability
   controller_machine_type: n2-standard-8
-  staged_configs: $(ghpc_stage("../../modules/scheduler/schedmd-slurm-gcp-v6-controller/etc"))
+  # Folder with htc-slurm.conf.tpl. Defaults to the controller
+  # module's copies in the deployment folder, so this works outside a repo
+  # checkout. To use your own templates, set staged_configs (with -d or --vars)
+  # to the full path of a folder with the same file names.
+  staged_configs: ../_modules/embedded/community/modules/scheduler/schedmd-slurm-gcp-v6-controller/etc
   compute_zones:
   - us-central1-a
   - us-central1-b

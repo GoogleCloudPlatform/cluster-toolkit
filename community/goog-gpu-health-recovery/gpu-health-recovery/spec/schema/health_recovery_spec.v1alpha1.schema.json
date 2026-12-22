@@ -1,0 +1,456 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://healthrecovery.cloud.google.com/schemas/health-recovery-spec/v1alpha1",
+  "title": "HealthRecoverySpec",
+  "description": "health_recovery_spec.yaml: what Detection runs and how it evaluates results (testSuites, testRegistry), how failing checks become verdicts (attributionRules), and how verdicts map to recovery actions (verdictMappings, recoveryActionRegistry). Validates the parsed YAML. Cross-references between sections are checked at load time, not by this schema (see the proposal notes).",
+  "type": "object",
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "testSuites",
+    "testRegistry",
+    "attributionRules",
+    "verdictMappings",
+    "recoveryActionRegistry"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "description": "Spec format version. Together with kind it identifies the format of the document; any other value is rejected. metadata.specVersion versions the content.",
+      "const": "healthrecovery.cloud.google.com/v1alpha1"
+    },
+    "kind": {
+      "const": "HealthRecoverySpec"
+    },
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "testSuites": {
+      "description": "Named groups of tests. Detection runs a suite; verdictMappings[].validationSuite names the suite to re-run after a recovery action (e.g. passive-suite).",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/testSuite"
+      }
+    },
+    "testRegistry": {
+      "description": "Test plugins Detection can run, with the checks each test is expected to report and the criteria Detection evaluates.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/test"
+      }
+    },
+    "attributionRules": {
+      "description": "Maps a failing check to a verdict (currently one rule per check, verdict == check id).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/attributionRule"
+      }
+    },
+    "verdictMappings": {
+      "description": "Maps each verdict to its fault category, its ordered recovery ladder, and the suite to re-run after recovery.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/verdictMapping"
+      }
+    },
+    "recoveryActionRegistry": {
+      "description": "Recovery actions the ladders refer to.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/recoveryAction"
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "description": "Lowercase identifier with digits, '-' and '_' (e.g. dsx-hv-passive-check, gpu_xid_79).",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "checkId": {
+      "description": "A check id as reported by a test plugin. Plugins define their own (e.g. gpu_xid_79, emergent_maintenance_pending), so case is free.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+    },
+    "platform": {
+      "description": "Target platform name, e.g. gb200, gb300.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "pluginName": {
+      "description": "Plugin binary file name, resolved as <plugin dir>/<plugin>. No '/', no $PATH lookup.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "not": {
+        "enum": [
+          ".",
+          ".."
+        ]
+      }
+    },
+    "args": {
+      "description": "Command-line arguments for the plugin binary, e.g. [\"check\"] or [\"execute\"] for gce-emergent-maintenance-plugin.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "parameters": {
+      "description": "Opaque string key/values passed to the plugin verbatim (test plugins receive them as TestPluginRequest.params, recovery plugins as RecoveryPluginRequest.parameters). The engine never reads them.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "required": [
+        "name",
+        "specVersion",
+        "targetPlatform"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "specVersion": {
+          "description": "Content version of this spec, bumped on every release.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "targetPlatform": {
+          "description": "Platforms this spec applies to. Every criterion using valueByPlatform has one entry for each of them.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/platform"
+          }
+        }
+      }
+    },
+    "testSuite": {
+      "type": "object",
+      "required": [
+        "id",
+        "tests"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "tests": {
+          "description": "testRegistry ids.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        }
+      }
+    },
+    "test": {
+      "type": "object",
+      "required": [
+        "id",
+        "plugin",
+        "intrusiveness",
+        "checks"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Test id; sent to the plugin as TestPluginRequest.test_id.",
+          "$ref": "#/$defs/id"
+        },
+        "plugin": {
+          "$ref": "#/$defs/pluginName"
+        },
+        "args": {
+          "$ref": "#/$defs/args"
+        },
+        "intrusiveness": {
+          "description": "Used for scheduling only; not sent to the plugin.",
+          "enum": [
+            "PASSIVE"
+          ]
+        },
+        "timeoutSec": {
+          "description": "Engine-side limit for one plugin run: SIGTERM to the plugin's process group, 2 s grace, then SIGKILL. Defaults to 60 when omitted. Not sent to the plugin.",
+          "type": "integer",
+          "minimum": 1,
+          "default": 60
+        },
+        "parameters": {
+          "$ref": "#/$defs/parameters"
+        },
+        "checks": {
+          "description": "Expected checks. An expected check that is skipped or not reported has no result (NO_RESULT); checks not listed here are reported but not evaluated. Not sent to the plugin.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": [
+        "id",
+        "emittedValues",
+        "criteria"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/checkId"
+        },
+        "emittedValues": {
+          "description": "The Measurement.values keys this check's criteria use, with their types.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/emittedValue"
+          }
+        },
+        "criteria": {
+          "description": "Healthy conditions. The check fails if any criterion is false.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/criterion"
+          }
+        }
+      }
+    },
+    "emittedValue": {
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Key in Measurement.values (snake_case, as the plugin emits it).",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "type": {
+          "enum": [
+            "integer",
+            "float",
+            "boolean",
+            "string",
+            "map<string,integer>"
+          ]
+        },
+        "unit": {
+          "description": "Display unit, e.g. count, watts, seconds.",
+          "type": "string"
+        }
+      }
+    },
+    "criterion": {
+      "type": "object",
+      "required": [
+        "id",
+        "signal",
+        "operator"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "value"
+          ],
+          "not": {
+            "required": [
+              "valueByPlatform"
+            ]
+          }
+        },
+        {
+          "required": [
+            "valueByPlatform"
+          ],
+          "not": {
+            "required": [
+              "value"
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "signal": {
+          "description": "An emittedValues[].name of the same check.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "key": {
+          "description": "For a map signal: the key to look up, e.g. \"79\" in xid_counts.",
+          "type": "string",
+          "minLength": 1
+        },
+        "operator": {
+          "enum": [
+            "EQUAL",
+            "NOT_EQUAL",
+            "LESS_THAN",
+            "LESS_THAN_OR_EQUAL",
+            "GREATER_THAN_OR_EQUAL"
+          ]
+        },
+        "value": {
+          "description": "Platform-agnostic threshold compared with the signal using the criterion's operator. Its type matches the signal's emittedValues type.",
+          "type": [
+            "number",
+            "boolean",
+            "string"
+          ]
+        },
+        "valueByPlatform": {
+          "description": "Per-platform thresholds, one entry per target platform. Must have exactly one entry for each metadata.targetPlatform.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/platformValue"
+          }
+        }
+      }
+    },
+    "attributionRule": {
+      "type": "object",
+      "required": [
+        "checkId",
+        "verdict"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "checkId": {
+          "$ref": "#/$defs/checkId"
+        },
+        "verdict": {
+          "$ref": "#/$defs/checkId"
+        }
+      }
+    },
+    "verdictMapping": {
+      "type": "object",
+      "required": [
+        "verdict",
+        "recoveryActions",
+        "validationSuite"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "verdict": {
+          "description": "A verdict produced by attributionRules. Exact match.",
+          "$ref": "#/$defs/checkId"
+        },
+        "category": {
+          "description": "Fault category of the verdict. Opaque to the engine, which copies it into the recovery request (journey.diagnosis[].verdicts[].category). The recovery plugins that read it define the values they support.",
+          "type": "string",
+          "minLength": 1
+        },
+        "recoveryActions": {
+          "description": "Ordered ladder of recoveryActionRegistry ids, first step first. Never empty.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "validationSuite": {
+          "description": "testSuites id to re-run after the recommended action.",
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "recoveryAction": {
+      "type": "object",
+      "required": [
+        "id",
+        "priority",
+        "applicableEntity",
+        "plugin",
+        "lifecycle"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Stable action id; referenced by verdictMappings[].recoveryActions and recorded in RecoveryHistory.",
+          "$ref": "#/$defs/id"
+        },
+        "priority": {
+          "description": "Used to consolidate multiple remediation actions across multiple verdicts and multiple entities. Unique value, lower value wins.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "applicableEntity": {
+          "description": "Entity kind the action applies to; sets the plan's targets (currently NODE).",
+          "enum": [
+            "NODE",
+            "GPU"
+          ]
+        },
+        "plugin": {
+          "$ref": "#/$defs/pluginName"
+        },
+        "args": {
+          "$ref": "#/$defs/args"
+        },
+        "lifecycle": {
+          "description": "Decides the RecoveryOutcome: resume validation after the action, or close the journey.",
+          "enum": [
+            "RESUME_AFTER_ACTION",
+            "TERMINAL_ESCALATION"
+          ]
+        },
+        "requireJourneyContext": {
+          "description": "true: the plugin gets the full JourneyContext. Default false.",
+          "type": "boolean",
+          "default": false
+        },
+        "parameters": {
+          "$ref": "#/$defs/parameters"
+        }
+      }
+    },
+    "platformValue": {
+      "description": "The value a criterion compares the signal with on one platform.",
+      "type": "object",
+      "required": [
+        "platform",
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "platform": {
+          "$ref": "#/$defs/platform"
+        },
+        "value": {
+          "description": "Compared with the signal using the criterion's operator. Its type matches the signal's emittedValues type.",
+          "type": [
+            "number",
+            "boolean",
+            "string"
+          ]
+        }
+      }
+    }
+  }
+}

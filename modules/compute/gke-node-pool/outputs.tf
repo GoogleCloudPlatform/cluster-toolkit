@@ -191,6 +191,11 @@ output "enable_dranet" {
   value       = local.enable_dranet_actual
 }
 
+output "accelerator_network_profile" {
+  description = "The Accelerator Network Profile configured on this node pool (e.g., 'auto' or 'auto-share'), or null if DRANET is disabled."
+  value       = local.enable_dranet_actual ? coalesce(try(local.all_node_pools[0].network_config[0].accelerator_network_profile, null), local.accelerator_network_profile_actual) : null
+}
+
 output "dranet_template_name" {
   description = "The name of the DRANET ResourceClaimTemplate deployed for this node pool."
   value       = local.enable_dranet_actual ? local.dranet_template_name_actual : null

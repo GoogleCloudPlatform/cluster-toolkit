@@ -21,6 +21,7 @@ import (
 	"errors"
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/dependencies"
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/modulewriter"
 	"hpc-toolkit/pkg/shell"
 	"os"
@@ -30,14 +31,15 @@ import (
 	"strings"
 	"testing"
 
+	"cloud.google.com/go/storage"
 	"github.com/spf13/cobra"
 	"github.com/zclconf/go-cty/cty"
 	. "gopkg.in/check.v1"
 )
 
 func (s *MySuite) TestWrapDeployErr(c *C) {
-	// nil stays nil so the happy path is unchanged
 	c.Check(wrapDeployErr(nil, "depl/primary"), IsNil)
+	c.Check(wrapDeployErr(context.Canceled, "depl/primary"), Equals, context.Canceled)
 
 	orig := errors.New("terraform apply failed: Unsupported argument on main.tf line 71")
 	wrapped := wrapDeployErr(orig, "depl/primary")
@@ -70,10 +72,10 @@ func (s *MySuite) TestDeployGroups(c *C) {
 	pathEnv := os.Getenv("PATH")
 	os.Setenv("PATH", "")
 
-	err = deployTerraformGroup(".", getArtifactsDir("."), shell.NeverApply, shell.TextOutput)
+	err = deployTerraformGroup(context.Background(), ".", getArtifactsDir("."), shell.NeverApply, shell.TextOutput)
 	c.Check(err, NotNil)
 
-	err = deployPackerGroup(".", shell.NeverApply)
+	err = deployPackerGroup(context.Background(), ".", shell.NeverApply)
 	c.Check(err, NotNil)
 
 	os.Setenv("PATH", pathEnv)
@@ -147,9 +149,25 @@ func setupFakeDeployEnv(t *testing.T) (string, string) {
 	return deplRoot, expPath
 }
 
-func TestRunDeployCmdInvokesExportHookAndSupportsOnlyWithoutCdFlag(t *testing.T) {
-	deplRoot, expPath := setupFakeDeployEnv(t)
+func assertPersistedExportSetting(t *testing.T, label, expPath string, want *bool) {
+	t.Helper()
+	reloaded, _, err := config.NewBlueprint(expPath)
+	if err != nil {
+		t.Fatalf("%s: NewBlueprint(%s) error: %v", label, expPath, err)
+	}
+	if want == nil {
+		if reloaded.ExportToClusterDirector != nil {
+			t.Errorf("%s: reloaded ExportToClusterDirector = %v, want nil", label, *reloaded.ExportToClusterDirector)
+		}
+		return
+	}
+	if reloaded.ExportToClusterDirector == nil || *reloaded.ExportToClusterDirector != *want {
+		t.Errorf("%s: reloaded ExportToClusterDirector = %v, want %v", label, reloaded.ExportToClusterDirector, *want)
+	}
+}
 
+func stubDeployDeps(t *testing.T) {
+	t.Helper()
 	origEnsure := ensureDependenciesFn
 	origDeployTf := deployTerraformGroupFunc
 	origExportCd := exportClusterDirectorFunc
@@ -162,48 +180,193 @@ func TestRunDeployCmdInvokesExportHookAndSupportsOnlyWithoutCdFlag(t *testing.T)
 	})
 	flagArtifactsDir = ""
 	ensureDependenciesFn = func(_ dependencies.DownloadDecision, _ ...string) error { return nil }
+}
+
+func TestRunDeployCmdInvokesExportHookAndSupportsOnlyWithoutCdFlag(t *testing.T) {
+	deplRoot, expPath := setupFakeDeployEnv(t)
+	stubDeployDeps(t)
 
 	var appliedGroups []string
-	deployTerraformGroupFunc = func(groupDir, _ string, _ shell.ApplyBehavior, _ shell.OutputFormat) error {
+	deployTerraformGroupFunc = func(_ context.Context, groupDir, _ string, _ shell.ApplyBehavior, _ shell.OutputFormat) error {
 		appliedGroups = append(appliedGroups, filepath.Base(groupDir))
 		return nil
 	}
 	exportCalls := 0
 	var exportedEnabled bool
+	var exportedExplicit bool
 	exportClusterDirectorFunc = func(_ *cobra.Command, _, _ string, gotBp config.Blueprint) error {
 		exportCalls++
 		exportedEnabled = gotBp.ExportToClusterDirectorEnabled()
+		exportedExplicit = gotBp.ExportToClusterDirector != nil
 		return nil
 	}
 
-	// 1. `gcluster deploy <dir> --only network` (without --export-to-cluster-director)
-	// succeeds, runs only "network", and calls the export hook.
-	withGroupSelection(t, nil, nil)
-	cmdOnly := addDeployFlags(&cobra.Command{Use: "deploy"})
-	cmdOnly.SetContext(context.Background())
-	if err := cmdOnly.Flags().Set("only", "network"); err != nil {
-		t.Fatal(err)
-	}
-	runDeployCmd(cmdOnly, []string{deplRoot})
-	if !slices.Equal(appliedGroups, []string{"network"}) || exportCalls != 1 || exportedEnabled {
-		t.Errorf("--only run: applied=%v calls=%d enabled=%v, want [network], 1, false", appliedGroups, exportCalls, exportedEnabled)
+	boolPtr := func(v bool) *bool { return &v }
+	cases := []struct {
+		name         string
+		flagName     string
+		flagVal      string
+		wantGroups   []string
+		wantEnabled  bool
+		wantExplicit bool
+		wantSaved    *bool
+	}{
+		{
+			name:        "--only implicit default",
+			flagName:    "only",
+			flagVal:     "network",
+			wantGroups:  []string{"network"},
+			wantEnabled: true,
+		},
+		{
+			name:         "explicit opt-out",
+			flagName:     "export-to-cluster-director",
+			flagVal:      "false",
+			wantGroups:   []string{"network", "compute"},
+			wantEnabled:  false,
+			wantExplicit: true,
+			wantSaved:    boolPtr(false),
+		},
+		{
+			name:         "explicit opt-in",
+			flagName:     "export-to-cluster-director",
+			flagVal:      "true",
+			wantGroups:   []string{"network", "compute"},
+			wantEnabled:  true,
+			wantExplicit: true,
+			wantSaved:    boolPtr(true),
+		},
 	}
 
-	// 2. `gcluster deploy <dir> --export-to-cluster-director=true` persists the
-	// override to expanded_blueprint.yaml and passes enabled=true to the hook.
-	appliedGroups = nil
+	for i, tc := range cases {
+		appliedGroups = nil
+		withGroupSelection(t, nil, nil)
+		cmd := addDeployFlags(&cobra.Command{Use: "deploy"})
+		cmd.SetContext(context.Background())
+		if err := cmd.Flags().Set(tc.flagName, tc.flagVal); err != nil {
+			t.Fatal(err)
+		}
+		runDeployCmd(cmd, []string{deplRoot})
+		if !slices.Equal(appliedGroups, tc.wantGroups) || exportCalls != i+1 || exportedEnabled != tc.wantEnabled || exportedExplicit != tc.wantExplicit {
+			t.Errorf("%s: applied=%v calls=%d enabled=%v explicit=%v, want %v, %d, %v, %v",
+				tc.name, appliedGroups, exportCalls, exportedEnabled, exportedExplicit,
+				tc.wantGroups, i+1, tc.wantEnabled, tc.wantExplicit)
+		}
+		assertPersistedExportSetting(t, tc.name, expPath, tc.wantSaved)
+	}
+}
+
+func TestDoDeployStopsOnContextCancellation(t *testing.T) {
+	deplRoot, _ := setupFakeDeployEnv(t)
+	stubDeployDeps(t)
+	origExit := logging.Exit
+	t.Cleanup(func() { logging.Exit = origExit })
 	withGroupSelection(t, nil, nil)
-	cmdExport := addDeployFlags(&cobra.Command{Use: "deploy"})
-	cmdExport.SetContext(context.Background())
-	if err := cmdExport.Flags().Set("export-to-cluster-director", "true"); err != nil {
-		t.Fatal(err)
+
+	snapshot, restore := logging.CaptureForTesting(t)
+	defer restore()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var appliedGroups []string
+	deployTerraformGroupFunc = func(runCtx context.Context, groupDir, _ string, _ shell.ApplyBehavior, _ shell.OutputFormat) error {
+		appliedGroups = append(appliedGroups, filepath.Base(groupDir))
+		cancel()
+		return runCtx.Err()
 	}
-	runDeployCmd(cmdExport, []string{deplRoot})
-	if !slices.Equal(appliedGroups, []string{"network", "compute"}) || exportCalls != 2 || !exportedEnabled {
-		t.Errorf("export run: applied=%v calls=%d enabled=%v, want [network compute], 2, true", appliedGroups, exportCalls, exportedEnabled)
+	exportCalls := 0
+	exportClusterDirectorFunc = func(_ *cobra.Command, _, _ string, _ config.Blueprint) error {
+		exportCalls++
+		return nil
 	}
-	reloaded, _, err := config.NewBlueprint(expPath)
-	if err != nil || !reloaded.ExportToClusterDirectorEnabled() {
-		t.Errorf("reloaded ExportToClusterDirectorEnabled() = %v (err=%v), want true", reloaded.ExportToClusterDirectorEnabled(), err)
+	exitCode := 0
+	logging.Exit = func(code int) {
+		exitCode = code
+		panic("test-exit")
 	}
+
+	cmdDeploy := addDeployFlags(&cobra.Command{Use: "deploy"})
+	cmdDeploy.SetContext(ctx)
+	func() {
+		defer func() {
+			if r := recover(); r != nil && r != "test-exit" {
+				panic(r)
+			}
+		}()
+		runDeployCmd(cmdDeploy, []string{deplRoot})
+	}()
+
+	if exitCode == 0 {
+		t.Error("expected non-zero exit code on context cancellation")
+	}
+	if !slices.Equal(appliedGroups, []string{"network"}) {
+		t.Errorf("appliedGroups = %v, want only [network] before cancellation", appliedGroups)
+	}
+	if exportCalls != 0 {
+		t.Errorf("exportCalls = %d, want 0 after cancellation", exportCalls)
+	}
+	_, errOut := snapshot()
+	if strings.Contains(errOut, "must not be edited directly") {
+		t.Errorf("unexpected blueprint-fix hint on cancellation: %q", errOut)
+	}
+}
+
+func TestCreateGcsBucketsIfMissingStopsOnCancel(t *testing.T) {
+	bp := config.Blueprint{
+		Vars: config.NewDict(map[string]cty.Value{
+			"project_id": cty.StringVal("my-project"),
+		}),
+		Groups: []config.Group{
+			{
+				Name: "group1",
+				TerraformBackend: config.TerraformBackend{
+					Type: "gcs",
+					Configuration: config.NewDict(map[string]cty.Value{
+						"bucket": cty.StringVal("test-bucket"),
+					}),
+				},
+			},
+		},
+	}
+
+	t.Run("pre-canceled context skips newGcsClient", func(t *testing.T) {
+		orig := newGcsClient
+		t.Cleanup(func() { newGcsClient = orig })
+		called := false
+		newGcsClient = func(context.Context) (*storage.Client, error) {
+			called = true
+			return nil, errors.New("should not be called")
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := createGcsBucketsIfMissing(ctx, bp)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if called {
+			t.Error("newGcsClient was called despite pre-canceled context")
+		}
+	})
+
+	t.Run("canceled during newGcsClient returns context.Canceled without credentials warning", func(t *testing.T) {
+		orig := newGcsClient
+		t.Cleanup(func() { newGcsClient = orig })
+		snapshot, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		newGcsClient = func(context.Context) (*storage.Client, error) {
+			cancel()
+			return nil, errors.New("dial canceled")
+		}
+
+		err := createGcsBucketsIfMissing(ctx, bp)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		_, errOut := snapshot()
+		if strings.Contains(errOut, "Unable to initialize a GCS client") {
+			t.Errorf("unexpected credentials warning on cancellation: %q", errOut)
+		}
+	})
 }

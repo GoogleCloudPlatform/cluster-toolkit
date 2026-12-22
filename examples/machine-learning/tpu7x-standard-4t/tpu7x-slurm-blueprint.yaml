@@ -15,7 +15,7 @@
 blueprint_name: tpu7x-slurm
 vars:
   project_id: # supply existing GCP project ID
-  deployment_name: # supply unique deployment name (e.g. tpu7x-slurm)
+  deployment_name: # supply unique deployment name, 2-26 chars matching [a-z][-a-z0-9]* (e.g. tpu7x-slurm)
   region: # supply region (e.g. us-central1)
   zone: # supply zone (e.g. us-central1-c)
   tpu_static_nodes: # supply total static tpu7x-standard-4t VM nodes (4 TPU chips/node; multiple of slice VMs, e.g. 8 for one 2x4x4 slice or two 2x2x4 slices)
@@ -49,6 +49,12 @@ vars:
   login_machine_type: n2d-standard-4
   # Machine type for the controller node.
   controller_machine_type: n2d-standard-4
+  # Off by default; set to true to install and start diagon-daemon.service at
+  # boot on TPU compute nodes and grant Google Cloud ML Diagnostics permissions.
+  # TPU compute nodes always use a dedicated service account (<deployment_name>-tpu)
+  # instead of the default Compute Engine service account; workloads relying on
+  # extra default service account permissions need those roles added to tpu_sa.
+  enable_ml_diagnostics_daemon: false
 
 deployment_groups:
 - group: cluster-env
@@ -91,9 +97,34 @@ deployment_groups:
 
 - group: cluster
   modules:
+  - id: tpu_sa
+    source: modules/project/service-account
+    settings:
+      name: tpu
+      project_roles: >-
+        $(concat(["logging.logWriter", "monitoring.metricWriter"], vars.enable_ml_diagnostics_daemon ? ["hypercomputecluster.editor"] : []))
+      conditional_project_roles:
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.objectUser
+        title: ml-diagnostics-default-bucket
+        description: Read, write, and delete objects in default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.bucketViewer
+        title: ml-diagnostics-default-bucket
+        description: Inspect default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
+
+  - id: tpu_startup
+    source: modules/scripts/startup-script
+    settings:
+      enable_ml_diagnostics_daemon: $(vars.enable_ml_diagnostics_daemon)
+      bucket_viewers:
+      - $(tpu_sa.service_account_iam_email)
+
   - id: tpu_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
-    use: [slurm-network]
+    use: [slurm-network, tpu_sa, tpu_startup]
     settings:
       machine_type: tpu7x-standard-4t
       accelerator_topology: $(vars.tpu_accelerator_topology)
@@ -118,7 +149,7 @@ deployment_groups:
 
   - id: tpu_dyn_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
-    use: [slurm-network]
+    use: [slurm-network, tpu_sa, tpu_startup]
     settings:
       machine_type: tpu7x-standard-4t
       enable_public_ips: true
@@ -158,3 +189,4 @@ deployment_groups:
     settings:
       machine_type: $(vars.controller_machine_type)
       enable_controller_public_ips: true
+      compute_startup_scripts_timeout: 600

@@ -121,6 +121,14 @@ class _FakeRepo(unittest.TestCase):
         self.out = os.path.join(self._tmp.name, "dist")
         _write(os.path.join(self.root, "go.mod"), "module hpc-toolkit\n\ngo 1.26.0\n")
         _write(os.path.join(self.root, "LICENSE"), "Apache License 2.0\n")
+        _write(os.path.join(self.root, "AGENTS.md"), "# Agent instructions\n")
+        _write(os.path.join(self.root, "llms.txt"), "# llms\n")
+        _write(os.path.join(self.root, "llms-full.txt"), "# llms full\n")
+        for link_name in ("GEMINI.md", "CLAUDE.md"):
+            try:
+                os.symlink("AGENTS.md", os.path.join(self.root, link_name))
+            except (OSError, NotImplementedError):
+                pass
         _write(os.path.join(self.root, "examples", "hpc-slurm.yaml"), "blueprint_name: hpc-slurm\n")
         _write(os.path.join(self.root, "examples", "sub", "README.md"), "# sub\n")
         _write(os.path.join(self.root, "examples", ".DS_Store"), "junk")
@@ -128,6 +136,15 @@ class _FakeRepo(unittest.TestCase):
         self.script = os.path.join(self.root, "examples", "sub", "build.sh")
         _write(self.script, "#!/bin/bash\n")
         os.chmod(self.script, 0o755)
+        _write(os.path.join(self.root, "skills", "README.md"), "# Skills catalog\n")
+        _write(os.path.join(self.root, "skills", "sample-skill", "SKILL.md"), "---\nname: sample-skill\n---\n")
+        _write(os.path.join(self.root, "skills", "sample-skill", "references", "guide.md"), "# guide\n")
+        _write(os.path.join(self.root, "skills", "sample-skill", "EVAL.yaml"), "cases: []\n")
+        _write(os.path.join(self.root, "skills", "sample-skill", "scripts", "helper_test.py"), "pass\n")
+        _write(os.path.join(self.root, "skills", "not-a-skill", "notes.md"), "# ignored\n")
+        self.skill_script = os.path.join(self.root, "skills", "sample-skill", "scripts", "helper.sh")
+        _write(self.skill_script, "#!/bin/bash\n")
+        os.chmod(self.skill_script, 0o755)
         self.binary = fake_binary(os.path.join(self._tmp.name, "gcluster"), "linux_amd64")
 
     def binary_for(self, plat, name=None, **kw):
@@ -341,7 +358,19 @@ class TestBuildWheel(_FakeRepo):
         self.assertIn(f"{share}/examples/hpc-slurm.yaml", names)
         self.assertIn(f"{share}/examples/sub/README.md", names)
         self.assertIn(f"{share}/community/examples/c.yaml", names)
+        self.assertIn(f"{share}/AGENTS.md", names)
+        self.assertIn(f"{share}/llms.txt", names)
+        self.assertIn(f"{share}/llms-full.txt", names)
+        self.assertIn(f"{share}/skills/sample-skill/SKILL.md", names)
+        self.assertIn(f"{share}/skills/sample-skill/references/guide.md", names)
+        self.assertIn(f"{share}/skills/sample-skill/scripts/helper.sh", names)
         self.assertNotIn(f"{share}/examples/.DS_Store", names)
+        self.assertNotIn(f"{share}/GEMINI.md", names)
+        self.assertNotIn(f"{share}/CLAUDE.md", names)
+        self.assertNotIn(f"{share}/skills/README.md", names)
+        self.assertNotIn(f"{share}/skills/sample-skill/EVAL.yaml", names)
+        self.assertNotIn(f"{share}/skills/sample-skill/scripts/helper_test.py", names)
+        self.assertNotIn(f"{share}/skills/not-a-skill/notes.md", names)
         for f in ["LICENSE", "METADATA", "WHEEL", "RECORD"]:
             self.assertIn(f"{WHEEL_NAME}-1.107.0.dist-info/{f}", names)
 
@@ -350,29 +379,43 @@ class TestBuildWheel(_FakeRepo):
         with mock.patch.object(sys, "platform", "win32"), zipfile.ZipFile(self.build()) as z:
             self.assertEqual({i.create_system for i in z.infolist()}, {3})
 
-    def _example_modes(self):
-        share = f"{WHEEL_NAME}-1.107.0.data/data/share/cluster-toolkit/examples"
+    def _share_modes(self):
+        share = f"{WHEEL_NAME}-1.107.0.data/data/share/cluster-toolkit"
         with zipfile.ZipFile(self.build()) as z:
             mode = lambda n: (z.getinfo(f"{share}/{n}").external_attr >> 16) & 0o777
-            return mode("sub/build.sh"), mode("hpc-slurm.yaml")
+            return (mode("examples/sub/build.sh"), mode("examples/hpc-slurm.yaml"),
+                    mode("skills/sample-skill/scripts/helper.sh"),
+                    mode("skills/sample-skill/SKILL.md"))
 
     def test_executable_examples_keep_exec_bit(self):
-        self.assertEqual(self._example_modes(), (0o755, 0o644))
+        self.assertEqual(self._share_modes(), (0o755, 0o644, 0o755, 0o644))
 
     def test_modes_come_from_git_not_the_working_tree(self):
         self.init_git()
         git(self.root, "config", "core.fileMode", "false")
         os.chmod(self.script, 0o644)  # e.g. a checkout on Windows
-        self.assertEqual(self._example_modes(), (0o755, 0o644))
+        os.chmod(self.skill_script, 0o644)
+        self.assertEqual(self._share_modes(), (0o755, 0o644, 0o755, 0o644))
 
     def test_only_git_tracked_examples_in_a_git_checkout(self):
         self.init_git()
         _write(os.path.join(self.root, "examples", "untracked.yaml"), "x: 1\n")
+        _write(os.path.join(self.root, "skills", "sample-skill", "untracked.md"), "x\n")
         with zipfile.ZipFile(self.build()) as z:
             names = [n.split("/share/cluster-toolkit/", 1)[1] for n in z.namelist()
                      if "/share/cluster-toolkit/" in n]
-        self.assertEqual(names, ["community/examples/c.yaml", "examples/hpc-slurm.yaml",
-                                 "examples/sub/README.md", "examples/sub/build.sh"])
+        self.assertEqual(names, [
+            "AGENTS.md",
+            "community/examples/c.yaml",
+            "examples/hpc-slurm.yaml",
+            "examples/sub/README.md",
+            "examples/sub/build.sh",
+            "llms-full.txt",
+            "llms.txt",
+            "skills/sample-skill/SKILL.md",
+            "skills/sample-skill/references/guide.md",
+            "skills/sample-skill/scripts/helper.sh",
+        ])
 
     def test_tree_inside_another_git_repo_is_not_filtered(self):
         if not _git_available():
@@ -385,7 +428,7 @@ class TestBuildWheel(_FakeRepo):
         with self.no_source_date_epoch(), zipfile.ZipFile(self.build()) as z:
             names = [n for n in z.namelist() if "/share/cluster-toolkit/" in n]
             times = {i.date_time for i in z.infolist()}
-        self.assertEqual(len(names), 4)
+        self.assertEqual(len(names), 10)
         self.assertEqual(times, {bw.DEFAULT_DATE_TIME})  # not the outer repo's commit time
 
     def test_symlinked_example_is_an_error(self):
@@ -400,9 +443,30 @@ class TestBuildWheel(_FakeRepo):
         with self.assertRaisesRegex(ValueError, "symlinks"):
             self.build()  # git checkout: git ls-files
 
+    def test_symlinked_skill_is_an_error(self):
+        link = os.path.join(self.root, "skills", "sample-skill", "link.md")
+        try:
+            os.symlink("SKILL.md", link)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks not supported")
+        with self.assertRaisesRegex(ValueError, "symlinks"):
+            self.build()  # not a git checkout: os.walk
+        self.init_git()
+        with self.assertRaisesRegex(ValueError, "symlinks"):
+            self.build()  # git checkout: git ls-files
+
     def test_empty_example_directory_is_an_error(self):
         os.remove(os.path.join(self.root, "community", "examples", "c.yaml"))
         with self.assertRaisesRegex(ValueError, "no example files"):
+            self.build()
+
+    def test_missing_skill_or_agent_file_is_an_error(self):
+        os.remove(os.path.join(self.root, "skills", "sample-skill", "SKILL.md"))
+        with self.assertRaisesRegex(ValueError, "no skill files"):
+            self.build()
+        _write(os.path.join(self.root, "skills", "sample-skill", "SKILL.md"), "---\nname: sample-skill\n---\n")
+        os.remove(os.path.join(self.root, "AGENTS.md"))
+        with self.assertRaisesRegex(ValueError, "AGENTS.md"):
             self.build()
 
     def test_windows_binary_is_exe(self):
@@ -451,7 +515,10 @@ class TestBuildWheel(_FakeRepo):
         self.assertIn("hpc-toolkit", meta["Keywords"].split(","))
         self.assertNotIn("Operating System :: Microsoft :: Windows", meta.get_all("Classifier"))
         self.assertEqual(meta["Description-Content-Type"], "text/markdown")
-        self.assertIn(f"uv tool install {NAME}", meta.get_payload())
+        payload = " ".join(meta.get_payload().split())
+        self.assertIn(f"uv tool install {NAME}", payload)
+        self.assertIn("runtime agent skills", payload)
+        self.assertIn("AGENTS.md", payload)
 
     def test_same_inputs_give_identical_wheels(self):
         with open(self.build(), "rb") as f:
@@ -547,6 +614,13 @@ class TestMain(_FakeRepo):
         _write(os.path.join(self.root, "LICENSE"), "changed\n")
         self.assertEqual(self.run_main(self.bin("linux_amd64")), 1)
 
+    def test_uncommitted_skill_or_agent_doc_change_is_an_error(self):
+        _write(os.path.join(self.root, "skills", "sample-skill", "SKILL.md"), "changed\n")
+        self.assertEqual(self.run_main(self.bin("linux_amd64")), 1)
+        git(self.root, "checkout", "--", "skills/sample-skill/SKILL.md")
+        _write(os.path.join(self.root, "AGENTS.md"), "changed\n")
+        self.assertEqual(self.run_main(self.bin("linux_amd64")), 1)
+
     def test_repo_root_must_be_a_git_checkout(self):
         subprocess.run(["rm", "-rf", os.path.join(self.root, ".git")], check=True)
         self.assertEqual(self.run_main(self.bin("linux_amd64")), 1)
@@ -583,7 +657,9 @@ class TestMain(_FakeRepo):
         nested = os.path.join(self.root, "nested")
         for top in bw.EXAMPLE_DIRS:
             _write(os.path.join(nested, top, "x.yaml"), "x: 1\n")
-        _write(os.path.join(nested, "LICENSE"), "Apache License 2.0\n")
+        _write(os.path.join(nested, "skills", "sample-skill", "SKILL.md"), "---\nname: sample-skill\n---\n")
+        for doc in ("AGENTS.md", "llms.txt", "llms-full.txt", "LICENSE"):
+            _write(os.path.join(nested, doc), f"# {doc}\n")
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "nested")
         args = ["--name", NAME, "--version", "1.107.0", "--out", self.out,
@@ -632,8 +708,15 @@ class TestPipInstall(_FakeRepo):
                         "--no-index", "--no-deps", "--quiet", wheel], check=True)
         exe = os.path.join(bindir, "gcluster")
         self.assertTrue(os.access(exe, os.X_OK), "gcluster not installed as executable")
-        self.assertTrue(os.path.isfile(os.path.join(
-            venv, "share", "cluster-toolkit", "examples", "hpc-slurm.yaml")))
+        share = os.path.join(venv, "share", "cluster-toolkit")
+        self.assertTrue(os.path.isfile(os.path.join(share, "examples", "hpc-slurm.yaml")))
+        self.assertTrue(os.path.isfile(os.path.join(share, "AGENTS.md")))
+        self.assertTrue(os.path.isfile(os.path.join(share, "skills", "sample-skill", "SKILL.md")))
+        helper = os.path.join(share, "skills", "sample-skill", "scripts", "helper.sh")
+        self.assertTrue(os.path.isfile(helper))
+        self.assertTrue(os.access(helper, os.X_OK), "skill helper script lost exec bit")
+        self.assertFalse(os.path.exists(os.path.join(share, "GEMINI.md")))
+        self.assertFalse(os.path.exists(os.path.join(share, "skills", "sample-skill", "EVAL.yaml")))
 
 
 if __name__ == "__main__":

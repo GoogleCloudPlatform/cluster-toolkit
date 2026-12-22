@@ -1,5 +1,5 @@
 {% comment %}
-Copyright 2026 "Google LLC"
+Copyright 2026 Google LLC
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -65,17 +65,36 @@ deployment_groups:
       name: {{ controller_sa }}
       project_roles:
       - compute.instanceAdmin.v1
-      - iam.serviceAccountUser
       - monitoring.metricWriter
       - logging.logWriter
-      - storage.objectAdmin
-      - pubsub.admin
-      - compute.securityAdmin
-      - iam.serviceAccountAdmin
-      - resourcemanager.projectIamAdmin
-      - compute.networkAdmin
-      - artifactregistry.admin
-      - secretmanager.secretAccessor
+
+  - source: modules/project/service-account
+    kind: terraform
+    id: hpc_login_service_account
+    settings:
+      project_id: {{ project_id }}
+      name: {{ login_sa }}
+      project_roles:
+      - monitoring.metricWriter
+      - logging.logWriter
+      {% if artifact_registry_yaml %}
+      - artifactregistry.reader
+      {% endif %}
+
+  # Note: mode: additive uses the member email in for_each keys, which requires
+  # hashicorp/google >= 6.13.0 for plan-time google_service_account.email
+  # computation (fresh terraform init selects the latest compatible provider).
+  - id: hpc_controller_act_as_login_sa
+    source: git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/service_accounts_iam?ref=v8.3.0
+    kind: terraform
+    settings:
+      project: {{ project_id }}
+      service_accounts:
+      - $(hpc_login_service_account.service_account_email)
+      mode: additive
+      bindings:
+        roles/iam.serviceAccountUser:
+        - serviceAccount:$(hpc_service_account.service_account_email)
 
 {{ partitions_yaml | safe }}
 
@@ -108,14 +127,33 @@ deployment_groups:
         - https://www.googleapis.com/auth/pubsub
       compute_startup_scripts_timeout: 1200
       controller_startup_scripts_timeout: 1200
+      login_startup_scripts_timeout: 1200
       controller_startup_script: |
         #!/bin/bash
         echo "******************************************** CALLING CONTROLLER STARTUP"
-        gcloud storage cat gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_controller.sh | bash
+        tmp_dir=$(mktemp -d)
+        trap 'rm -rf "$tmp_dir"' EXIT
+        for i in $(seq 1 120); do
+          if gcloud storage cp "gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_controller.sh" "${tmp_dir}/bootstrap_controller.sh"; then
+            bash "${tmp_dir}/bootstrap_controller.sh"
+            exit $?
+          fi
+          sleep 5
+        done
+        exit 1
       login_startup_script: |
         #!/bin/bash
         echo "******************************************** CALLING LOGIN STARTUP"
-        gcloud storage cat gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_login.sh | bash
+        tmp_dir=$(mktemp -d)
+        trap 'rm -rf "$tmp_dir"' EXIT
+        for i in $(seq 1 120); do
+          if gcloud storage cp "gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_login.sh" "${tmp_dir}/bootstrap_login.sh"; then
+            bash "${tmp_dir}/bootstrap_login.sh"
+            exit $?
+          fi
+          sleep 5
+        done
+        exit 1
     use:
     - slurm_login
 {{ controller_uses | safe }}
@@ -133,9 +171,8 @@ deployment_groups:
       disk_type: {{ cluster.login_node_disk_type }}
       disk_size_gb: {{ cluster.login_node_disk_size }}
       {{ login_image_yaml | safe }}
-      service_account_email: $(hpc_service_account.service_account_email)
+      service_account_email: $(hpc_login_service_account.service_account_email)
       service_account_scopes:
-        - https://www.googleapis.com/auth/cloud-platform
         - https://www.googleapis.com/auth/monitoring.write
         - https://www.googleapis.com/auth/logging.write
-        - https://www.googleapis.com/auth/devstorage.read_write
+        - https://www.googleapis.com/auth/devstorage.read_only

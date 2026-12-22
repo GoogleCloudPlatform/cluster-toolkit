@@ -27,6 +27,8 @@ import (
 	"sync"
 	"time"
 
+	"hpc-toolkit/pkg/hardware"
+
 	"github.com/zclconf/go-cty/cty"
 	compute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/googleapi"
@@ -132,7 +134,7 @@ func ParseTPUCount(machineType string) int {
 
 // ResolveAcceleratorInfo returns the number and type of accelerators for a given machine type.
 func ResolveAcceleratorInfo(mt *compute.MachineType, machineType string) (count int, accelType string, isTPU bool) {
-	isTPU = IsTPU(machineType)
+	isTPU = hardware.IsTPU(machineType)
 
 	if len(mt.Accelerators) > 0 {
 		acc := mt.Accelerators[0]
@@ -152,8 +154,9 @@ func parseCustomMachineType(machineType string) (*compute.MachineType, bool) {
 	if len(m) != 3 {
 		return nil, false
 	}
-	vcpus, err1 := strconv.ParseInt(m[1], 10, 64)
-	memMb, err2 := strconv.ParseInt(m[2], 10, 64)
+	// 32-bit bound: callers convert GuestCpus/MemoryMb to int.
+	vcpus, err1 := strconv.ParseInt(m[1], 10, 32)
+	memMb, err2 := strconv.ParseInt(m[2], 10, 32)
 	if err1 != nil || err2 != nil || vcpus <= 0 || memMb <= 0 {
 		return nil, false
 	}

@@ -15,8 +15,8 @@
 # Limits which hosts can mount NFS exports from the controller (/home,
 # /opt/apps, the Slurm key directory, ...). Exports are limited to the primary
 # subnetwork ranges of the controller, login nodes and nodesets, plus
-# var.extra_nfs_client_cidrs, and controller NFS ports are firewalled to cluster
-# instances.
+# var.extra_nfs_client_cidrs and var.extra_nfs_export_cidrs, and controller NFS
+# ports are firewalled to cluster instances (plus var.extra_nfs_client_cidrs).
 
 locals {
   # Index 0 is always the controller subnetwork. The list is not de-duplicated
@@ -33,6 +33,7 @@ locals {
   nfs_export_clients = distinct(concat(
     data.google_compute_subnetwork.nfs_clients[*].ip_cidr_range,
     var.extra_nfs_client_cidrs,
+    var.extra_nfs_export_cidrs,
   ))
 
   nfs_ports           = ["111", "2049", "20048"]
@@ -100,9 +101,11 @@ resource "google_compute_firewall" "controller_nfs_allow" {
   }
 }
 
-# Allow NFS from var.extra_nfs_client_cidrs. This is a separate rule that only
-# exists when ranges are set: source_ranges is optional and computed in the
-# provider, so setting it to null on a shared rule would not remove old ranges.
+# Allow NFS from var.extra_nfs_client_cidrs (var.extra_nfs_export_cidrs is
+# intentionally excluded so export-only ranges do not open a CIDR-wide firewall
+# rule). This is a separate rule that only exists when ranges are set:
+# source_ranges is optional and computed in the provider, so setting it to null
+# on a shared rule would not remove old ranges.
 resource "google_compute_firewall" "controller_nfs_allow_extra" {
   count       = local.create_nfs_firewall && length(var.extra_nfs_client_cidrs) > 0 ? 1 : 0
   name        = "${local.slurm_cluster_name}-controller-nfs-allow-extra"

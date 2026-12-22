@@ -115,14 +115,41 @@ steps:
               cd /workspace
 
               DEPLOYMENT_NAME="csdb-$$BUILD_ID_SHORT"
+              # test-cloudsql.yml writes this while the MySQL instance has deletion protection on.
+              PROTECTION_MARKER="/tmp/\$$DEPLOYMENT_NAME-cloudsql-protected"
+
+              # If the pod is stopped while the instance is protected, Ansible's always:
+              # does not run and the rescue destroy fails on the module's destroy guard,
+              # so turn protection off before cleanup_pod runs it.
+              cleanup_cloudsql_pod() {
+                local exit_code=\$${1:-\$$?}
+                trap '' SIGTERM SIGINT
+                set +e
+                if [ "\$${RUN_CLEANUP:-false}" = "true" ] && [ -f "\$$PROTECTION_MARKER" ]; then
+                  if [ -n "\$${ANSIBLE_PID:-}" ]; then
+                    kill -TERM "\$$ANSIBLE_PID" 2>/dev/null || true
+                    wait "\$$ANSIBLE_PID" 2>/dev/null || true
+                    unset ANSIBLE_PID
+                  fi
+                  terraform -chdir="/workspace/\$$DEPLOYMENT_NAME/primary" apply -auto-approve -input=false -no-color -lock-timeout=5m \
+                    -var mysql_password_version=2 -var mysql_deletion_protection=false || true
+                fi
+                cleanup_pod "\$$exit_code"
+              }
+
+              # Register the SIGTERM handler FIRST. bash is PID 1 here and ignores
+              # SIGTERM until a trap is installed. RUN_CLEANUP=false => just exit.
+              RUN_CLEANUP=false
+              source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
+              trap cleanup_cloudsql_pod EXIT
+              trap 'cleanup_cloudsql_pod 143' SIGTERM
+              trap 'cleanup_cloudsql_pod 130' SIGINT
 
               # Force clear any leaked Terraform state locks from previously preempted attempts of this test run.
               echo "Checking for and clearing leaked Terraform state locks..."
-              gcloud storage rm -r "gs://daily-tests-tf-state/cloudsql-database-test/\$$DEPLOYMENT_NAME/**.tflock" 2>/dev/null || true
+              bash tools/cloud-build/clear_tf_state_locks.sh tools/cloud-build/daily-tests/tests/cloudsql-database.yml "\$$DEPLOYMENT_NAME" || true
 
               RUN_CLEANUP=true
-              source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
-              trap cleanup_pod EXIT SIGTERM SIGINT
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
               BLUEPRINT="tools/cloud-build/daily-tests/blueprints/cloudsql-database.yaml"

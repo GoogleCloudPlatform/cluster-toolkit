@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://healthrecovery.cloud.google.com/schemas/recovery-plugin-response/v1",
+  "title": "RecoveryPluginResponse envelope",
+  "description": "The envelope a recovery plugin writes to stdout: a response body with exit code 0, or an error body with a non-zero exit code. If both bodies are present the engine treats it as an error. Plugins and the engine ignore unknown fields.",
+  "type": "object",
+  "required": ["schema_version"],
+  "anyOf": [
+    { "required": ["response"] },
+    { "required": ["error"] }
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "Schema version of this envelope. Absent or any other value is a version mismatch.",
+      "const": "v1"
+    },
+    "response": {
+      "type": "object",
+      "required": ["command"],
+      "properties": {
+        "command": {
+          "description": "The command for the customer to run. Recovery plugins never execute it.",
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "description": "Optional free text for the customer that accompanies the command.",
+          "type": "string"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["reason"],
+      "properties": {
+        "reason": {
+          "description": "Why the plugin could not build the command.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,1068 @@
+{
+  "measurements": [
+    {
+      "check_id": "cpu_count",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "offline_cpu_count": 1
+      },
+      "messages": [
+        "Expected all 144 possible logical CPUs to be online; found 143 online."
+      ]
+    },
+    {
+      "check_id": "gpu_average_power_draw",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "values": {
+        "average_power_draw_w": 20
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: average power draw 20 W is below minimum 65 W."
+      ]
+    },
+    {
+      "check_id": "gpu_average_power_draw",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "values": {
+        "average_power_draw_w": 20
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000002: average power draw 20 W is below minimum 65 W."
+      ]
+    },
+    {
+      "check_id": "gpu_average_power_draw",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "values": {
+        "average_power_draw_w": 20
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: average power draw 20 W is below minimum 65 W."
+      ]
+    },
+    {
+      "check_id": "gpu_average_power_draw",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "values": {
+        "average_power_draw_w": 20
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: average power draw 20 W is below minimum 65 W."
+      ]
+    },
+    {
+      "check_id": "gpu_count",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "gpu_count": 2
+      },
+      "messages": [
+        "Expected 4 GPUs, found 2."
+      ]
+    },
+    {
+      "check_id": "gpu_power_limit",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "values": {
+        "power_limit_w": 1200,
+        "enforced_power_limit_w": 1200
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: current power limit 1200 W, expected 1400 W.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: enforced power limit 1200 W, expected 1400 W."
+      ]
+    },
+    {
+      "check_id": "gpu_power_limit",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "values": {
+        "power_limit_w": 1200,
+        "enforced_power_limit_w": 1200
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000002: current power limit 1200 W, expected 1400 W.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: enforced power limit 1200 W, expected 1400 W."
+      ]
+    },
+    {
+      "check_id": "gpu_power_limit",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "values": {
+        "power_limit_w": 1200,
+        "enforced_power_limit_w": 1200
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: current power limit 1200 W, expected 1400 W.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: enforced power limit 1200 W, expected 1400 W."
+      ]
+    },
+    {
+      "check_id": "gpu_power_limit",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "values": {
+        "power_limit_w": 1200,
+        "enforced_power_limit_w": 1200
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: current power limit 1200 W, expected 1400 W.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: enforced power limit 1200 W, expected 1400 W."
+      ]
+    },
+    {
+      "check_id": "gpu_power_state",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "values": {
+        "gpu_pstate": 8
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: performance state P8, expected P0."
+      ]
+    },
+    {
+      "check_id": "gpu_power_state",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "values": {
+        "gpu_pstate": 8
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000002: performance state P8, expected P0."
+      ]
+    },
+    {
+      "check_id": "gpu_power_state",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "values": {
+        "gpu_pstate": 8
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: performance state P8, expected P0."
+      ]
+    },
+    {
+      "check_id": "gpu_power_state",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "values": {
+        "gpu_pstate": 8
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: performance state P8, expected P0."
+      ]
+    },
+    {
+      "check_id": "gpu_sensor_throttle",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "values": {
+        "hw_slowdown": true,
+        "hw_thermal_slowdown": true,
+        "hw_power_brake_slowdown": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: hardware thermal slowdown is active. GPU is throttling to avoid thermal damage.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: hardware power-brake slowdown is active. External power protection is clamping the GPU.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: hardware slowdown is active. GPU is being clamped by hardware protection logic."
+      ]
+    },
+    {
+      "check_id": "gpu_sensor_throttle",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "values": {
+        "hw_slowdown": true,
+        "hw_thermal_slowdown": true,
+        "hw_power_brake_slowdown": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000002: hardware thermal slowdown is active. GPU is throttling to avoid thermal damage.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: hardware power-brake slowdown is active. External power protection is clamping the GPU.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: hardware slowdown is active. GPU is being clamped by hardware protection logic."
+      ]
+    },
+    {
+      "check_id": "gpu_sensor_throttle",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "values": {
+        "hw_slowdown": true,
+        "hw_thermal_slowdown": true,
+        "hw_power_brake_slowdown": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: hardware thermal slowdown is active. GPU is throttling to avoid thermal damage.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: hardware power-brake slowdown is active. External power protection is clamping the GPU.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: hardware slowdown is active. GPU is being clamped by hardware protection logic."
+      ]
+    },
+    {
+      "check_id": "gpu_sensor_throttle",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "values": {
+        "hw_slowdown": true,
+        "hw_thermal_slowdown": true,
+        "hw_power_brake_slowdown": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: hardware thermal slowdown is active. GPU is throttling to avoid thermal damage.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: hardware power-brake slowdown is active. External power protection is clamping the GPU.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: hardware slowdown is active. GPU is being clamped by hardware protection logic."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_109",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "109": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 109 detected: context switch timeout error."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_110",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "110": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 110 detected: security fault error."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_119",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "119": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 119 detected: GSP RPC timeout."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_120",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "120": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 120 detected: GSP error."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_140",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "140": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 140 detected: ECC unrecovered error."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_142",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "142": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 142 detected: NVENC3 error."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_143",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "143": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 143 detected: GPU initialization error."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_144",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "fatal_xid_counts": {
+          "144": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 144 detected: NVLink SAW error (Fatal)."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_145",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "fatal_xid_counts": {
+          "145": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 145 detected: NVLink RLW error (Fatal)."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_146",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "fatal_xid_counts": {
+          "146": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 146 detected: NVLink TLW error (Fatal)."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_147",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "fatal_xid_counts": {
+          "147": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 147 detected: NVLink TREX error (Fatal)."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_148",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "fatal_xid_counts": {
+          "148": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 148 detected: NVLink NVLPW_CTRL error (Fatal)."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_149",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "fatal_xid_counts": {
+          "149": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 149 detected: NVLink NETIR error (Fatal)."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_150",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "fatal_xid_counts": {
+          "150": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 150 detected: NVLink MSE error (Fatal)."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_154",
+      "entity": {
+        "node": {}
+      },
+      "values": {},
+      "messages": [
+        "GPU Xid 154 (GPU recovery action changed) observed. Informational; correlate with the accompanying Xid."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_155",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "155": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 155 detected: NVLink SW-defined error."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_156",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "156": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 156 detected: resource retirement event."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_158",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "158": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 158 detected: GPU fatal timeout."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_159",
+      "entity": {
+        "node": {}
+      },
+      "values": {},
+      "messages": [
+        "GPU Xid 159 detected: CHI non-data error."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_46",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "46": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 46 detected: GPU stopped processing."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_48",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "48": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 48 detected: double bit ECC error."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_62",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "62": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 62 detected: internal micro-controller halt."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_64",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "64": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 64 detected: GPU memory remapping failure."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_79",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "79": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 79 detected: GPU has fallen off the bus."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_95",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "xid_counts": {
+          "95": 1
+        }
+      },
+      "messages": [
+        "GPU Xid 95 detected: uncontained memory error."
+      ]
+    },
+    {
+      "check_id": "gpu_xid_warning",
+      "entity": {
+        "node": {}
+      },
+      "values": {},
+      "messages": [
+        "Application-level GPU Xid error detected. Restart the faulting application; send the node for service if the error persists."
+      ]
+    },
+    {
+      "check_id": "numa_node_count",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "numa_node_count": 17
+      },
+      "messages": [
+        "Expected 34 NUMA nodes online, found 17."
+      ]
+    },
+    {
+      "check_id": "nvlink_active",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "values": {
+        "inactive_count": 2
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: 2 inactive NVLinks (allowed: 0)."
+      ]
+    },
+    {
+      "check_id": "nvlink_active",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "values": {
+        "inactive_count": 2
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000002: 2 inactive NVLinks (allowed: 0)."
+      ]
+    },
+    {
+      "check_id": "nvlink_active",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "values": {
+        "inactive_count": 2
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: 2 inactive NVLinks (allowed: 0)."
+      ]
+    },
+    {
+      "check_id": "nvlink_active",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "values": {
+        "inactive_count": 2
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: 2 inactive NVLinks (allowed: 0)."
+      ]
+    },
+    {
+      "check_id": "nvlink_bandwidth_count_speed",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "values": {
+        "link_count": 16,
+        "speed_mbytes_per_sec": 26562
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: expected 18 NVLinks, found 16.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: expected 53125 MB/s per NVLink, found 26562 MB/s."
+      ]
+    },
+    {
+      "check_id": "nvlink_bandwidth_count_speed",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "values": {
+        "link_count": 16,
+        "speed_mbytes_per_sec": 26562
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000002: expected 18 NVLinks, found 16.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: expected 53125 MB/s per NVLink, found 26562 MB/s."
+      ]
+    },
+    {
+      "check_id": "nvlink_bandwidth_count_speed",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "values": {
+        "link_count": 16,
+        "speed_mbytes_per_sec": 26562
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: expected 18 NVLinks, found 16.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: expected 53125 MB/s per NVLink, found 26562 MB/s."
+      ]
+    },
+    {
+      "check_id": "nvlink_bandwidth_count_speed",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "values": {
+        "link_count": 16,
+        "speed_mbytes_per_sec": 26562
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: expected 18 NVLinks, found 16.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: expected 53125 MB/s per NVLink, found 26562 MB/s."
+      ]
+    },
+    {
+      "check_id": "nvlink_capabilities",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "values": {
+        "all_links_support_p2p": false,
+        "all_links_support_sysmem_access": false,
+        "all_links_support_p2p_atomics": false,
+        "all_links_support_sysmem_atomics": false,
+        "all_links_support_sli": false,
+        "all_links_support_link": false
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks do not support P2P.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks do not support system memory access.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks do not support P2P atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks do not support system memory atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks do not support SLI.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks are not reported as supported (Link capability)."
+      ]
+    },
+    {
+      "check_id": "nvlink_capabilities",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "values": {
+        "all_links_support_p2p": false,
+        "all_links_support_sysmem_access": false,
+        "all_links_support_p2p_atomics": false,
+        "all_links_support_sysmem_atomics": false,
+        "all_links_support_sli": false,
+        "all_links_support_link": false
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000002: one or more NVLinks do not support P2P.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: one or more NVLinks do not support system memory access.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: one or more NVLinks do not support P2P atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: one or more NVLinks do not support system memory atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: one or more NVLinks do not support SLI.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: one or more NVLinks are not reported as supported (Link capability)."
+      ]
+    },
+    {
+      "check_id": "nvlink_capabilities",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "values": {
+        "all_links_support_p2p": false,
+        "all_links_support_sysmem_access": false,
+        "all_links_support_p2p_atomics": false,
+        "all_links_support_sysmem_atomics": false,
+        "all_links_support_sli": false,
+        "all_links_support_link": false
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks do not support P2P.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks do not support system memory access.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks do not support P2P atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks do not support system memory atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks do not support SLI.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks are not reported as supported (Link capability)."
+      ]
+    },
+    {
+      "check_id": "nvlink_capabilities",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "values": {
+        "all_links_support_p2p": false,
+        "all_links_support_sysmem_access": false,
+        "all_links_support_p2p_atomics": false,
+        "all_links_support_sysmem_atomics": false,
+        "all_links_support_sli": false,
+        "all_links_support_link": false
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks do not support P2P.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks do not support system memory access.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks do not support P2P atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks do not support system memory atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks do not support SLI.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks are not reported as supported (Link capability)."
+      ]
+    },
+    {
+      "check_id": "nvlink_fabric",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "values": {
+        "fabric_registration_incomplete": true,
+        "fabric_registration_failed": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric registration has not completed.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric registration completed with a failure status."
+      ]
+    },
+    {
+      "check_id": "nvlink_fabric",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "values": {
+        "fabric_registration_incomplete": true,
+        "fabric_registration_failed": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000002: NVLink fabric registration has not completed.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: NVLink fabric registration completed with a failure status."
+      ]
+    },
+    {
+      "check_id": "nvlink_fabric",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "values": {
+        "fabric_registration_incomplete": true,
+        "fabric_registration_failed": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric registration has not completed.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric registration completed with a failure status."
+      ]
+    },
+    {
+      "check_id": "nvlink_fabric",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "values": {
+        "fabric_registration_incomplete": true,
+        "fabric_registration_failed": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric registration has not completed.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric registration completed with a failure status."
+      ]
+    },
+    {
+      "check_id": "nvlink_fabric_health",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "values": {
+        "fabric_bandwidth_degraded": true,
+        "fabric_route_recovery_in_progress": true,
+        "fabric_route_unhealthy": true,
+        "fabric_access_timeout_recovery": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric bandwidth is not Full.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric route recovery is in progress.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric has an unhealthy route.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric access timeout recovery is active."
+      ]
+    },
+    {
+      "check_id": "nvlink_fabric_health",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "values": {
+        "fabric_bandwidth_degraded": true,
+        "fabric_route_recovery_in_progress": true,
+        "fabric_route_unhealthy": true,
+        "fabric_access_timeout_recovery": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000002: NVLink fabric bandwidth is not Full.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: NVLink fabric route recovery is in progress.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: NVLink fabric has an unhealthy route.",
+        "GPU GPU-00000000-0000-4000-8000-000000000002: NVLink fabric access timeout recovery is active."
+      ]
+    },
+    {
+      "check_id": "nvlink_fabric_health",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "values": {
+        "fabric_bandwidth_degraded": true,
+        "fabric_route_recovery_in_progress": true,
+        "fabric_route_unhealthy": true,
+        "fabric_access_timeout_recovery": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric bandwidth is not Full.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric route recovery is in progress.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric has an unhealthy route.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric access timeout recovery is active."
+      ]
+    },
+    {
+      "check_id": "nvlink_fabric_health",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "values": {
+        "fabric_bandwidth_degraded": true,
+        "fabric_route_recovery_in_progress": true,
+        "fabric_route_unhealthy": true,
+        "fabric_access_timeout_recovery": true
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric bandwidth is not Full.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric route recovery is in progress.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric has an unhealthy route.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric access timeout recovery is active."
+      ]
+    },
+    {
+      "check_id": "nvlink_p2p",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "values": {
+        "unhealthy_p2p_peer_count": 2
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: 2 peer GPUs unreachable over NVLink P2P (allowed: 0)."
+      ]
+    },
+    {
+      "check_id": "nvlink_p2p",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "values": {
+        "unhealthy_p2p_peer_count": 2
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000002: 2 peer GPUs unreachable over NVLink P2P (allowed: 0)."
+      ]
+    },
+    {
+      "check_id": "nvlink_p2p",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "values": {
+        "unhealthy_p2p_peer_count": 2
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: 2 peer GPUs unreachable over NVLink P2P (allowed: 0)."
+      ]
+    },
+    {
+      "check_id": "nvlink_p2p",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "values": {
+        "unhealthy_p2p_peer_count": 2
+      },
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: 2 peer GPUs unreachable over NVLink P2P (allowed: 0)."
+      ]
+    },
+    {
+      "check_id": "rdma_linkflap_fatal",
+      "entity": {
+        "node": {}
+      },
+      "values": {
+        "max_outage_seconds": 33
+      },
+      "messages": [
+        "RDMA link outage(s) lasting at least 30s reached the fatal-flap threshold of 1. See flap_events for the affected interfaces."
+      ]
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -666,12 +666,8 @@ def GenerateBugReport(
             f" {constants.DUPLICATED_NVIDIA_BUG_REPORT_SCRIPT_PATH}"
         )
     )
-    # Ensure the duplicated script is executable.
-    RunCommand(
-        command=(
-            f"chmod 777 {constants.DUPLICATED_NVIDIA_BUG_REPORT_SCRIPT_PATH}"
-        )
-    )
+    # Ensure the duplicated script is executable by root.
+    os.chmod(constants.DUPLICATED_NVIDIA_BUG_REPORT_SCRIPT_PATH, 0o700)
     # Generate the NVIDIA bug report.
     try:
       ret_code, _, stderr = RunCommand(

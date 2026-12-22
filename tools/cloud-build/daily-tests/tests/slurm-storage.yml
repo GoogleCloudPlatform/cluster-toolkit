@@ -41,3 +41,7 @@ custom_vars:
   - "{{ (lookup('file', blueprint_yaml) | from_yaml)['vars']['regional_gcs_bucket_local_mount'] }}"
   partitions:
   - rapid
+cluster_director_export_mode: explicit
+cluster_director_min_networks: 1
+cluster_director_expected_storage_types:
+- bucket

@@ -1,0 +1,9 @@
+{
+  "metadata_host": "169.254.169.254",
+  "machine_type_platforms": {
+    "a4x-highgpu-4g": "gb200",
+    "a4x-highgpu-4g-nolssd": "gb200",
+    "a4x-maxgpu-4g-metal": "gb300",
+    "a4x-maxgpu-4g-metal-nolssd": "gb300"
+  }
+}

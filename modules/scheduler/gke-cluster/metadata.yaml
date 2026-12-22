@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -33,6 +33,14 @@ ghpc:
       dependent: configure_workload_identity_sa
       dependent_value: true
     error_message: "The variable 'configure_workload_identity_sa' must be set to true when 'enable_ml_diagnostics' is enabled to correctly configure ML Diagnostics."
+
+  - validator: conditional
+    inputs:
+      trigger: enable_ml_diagnostics_daemon
+      trigger_value: true
+      dependent: enable_ml_diagnostics
+      dependent_value: true
+    error_message: "The variable 'enable_ml_diagnostics' must be set to true when 'enable_ml_diagnostics_daemon' is enabled."
 
   - validator: conditional
     inputs:

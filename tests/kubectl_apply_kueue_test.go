@@ -1182,3 +1182,67 @@ func TestKueueHelmValuesValidationGuardrails(t *testing.T) {
 		})
 	}
 }
+
+type rbacClusterRoleDoc struct {
+	Kind     string `yaml:"kind"`
+	Metadata struct {
+		Name string `yaml:"name"`
+	} `yaml:"metadata"`
+	Rules []struct {
+		APIGroups []string `yaml:"apiGroups"`
+		Resources []string `yaml:"resources"`
+		Verbs     []string `yaml:"verbs"`
+	} `yaml:"rules"`
+}
+
+func hasRBACRule(role rbacClusterRoleDoc, apiGroup, resource string, wantVerbs []string) bool {
+	for _, r := range role.Rules {
+		if !slices.Contains(r.APIGroups, apiGroup) || !slices.Contains(r.Resources, resource) {
+			continue
+		}
+		allPresent := true
+		for _, v := range wantVerbs {
+			if !slices.Contains(r.Verbs, v) {
+				allPresent = false
+				break
+			}
+		}
+		if allPresent {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSliceControllerManifestRBAC(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(kubectlApplyModuleDir, "kueue", "slice-controller.yaml.tftpl"))
+	if err != nil {
+		t.Fatalf("read slice-controller.yaml.tftpl: %v", err)
+	}
+	dec := yamlv3.NewDecoder(bytes.NewReader(raw))
+	var managerRole rbacClusterRoleDoc
+	found := false
+	for {
+		var doc rbacClusterRoleDoc
+		if err := dec.Decode(&doc); err != nil {
+			if err == io.EOF {
+				break
+			}
+			t.Fatalf("decode slice-controller.yaml.tftpl YAML: %v", err)
+		}
+		if doc.Kind == "ClusterRole" && doc.Metadata.Name == "slice-controller-manager-role" {
+			managerRole = doc
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("slice-controller-manager-role ClusterRole not found in slice-controller.yaml.tftpl")
+	}
+	if !hasRBACRule(managerRole, "accelerator.gke.io", "slices/status", []string{"get", "patch", "update"}) {
+		t.Errorf("slice-controller-manager-role missing accelerator.gke.io slices/status rule (get, patch, update)")
+	}
+	if !hasRBACRule(managerRole, "events.k8s.io", "events", []string{"create", "patch", "update", "watch"}) {
+		t.Errorf("slice-controller-manager-role missing events.k8s.io events rule (create, patch, update, watch)")
+	}
+}

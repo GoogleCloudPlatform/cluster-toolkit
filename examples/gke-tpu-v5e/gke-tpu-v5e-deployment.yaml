@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -55,6 +55,10 @@ vars:
 
   # The namespace to be configured for running workloads
   user_namespace: default
+
+## --- Google Cloud ML Diagnostics daemon ---
+  # Enabled by default in supported regions; uncomment to opt out (see README).
+  # enable_ml_diagnostics_daemon: false
 
 ## --- Optional overrides (defaults shown) ---
   # system_node_pool_machine_type: n2-standard-8

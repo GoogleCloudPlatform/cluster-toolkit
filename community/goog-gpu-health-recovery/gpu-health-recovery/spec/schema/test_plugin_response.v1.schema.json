@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://healthrecovery.cloud.google.com/schemas/test-plugin-response/v1",
+  "title": "TestPluginResponse envelope",
+  "description": "The envelope a test plugin writes to stdout: a response body with exit code 0 when it produced measurements, or an error body with exit code 1 when it could not. Exactly one of the two bodies. Nothing else may be written to stdout.",
+  "type": "object",
+  "required": ["schema_version"],
+  "oneOf": [
+    { "required": ["response"], "not": { "required": ["error"] } },
+    { "required": ["error"], "not": { "required": ["response"] } }
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "Schema version of this envelope. Absent or any other value is a version mismatch.",
+      "const": "v1"
+    },
+    "response": { "$ref": "#/$defs/response" },
+    "error": { "$ref": "#/$defs/error" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "response": {
+      "description": "What the plugin measured.",
+      "type": "object",
+      "required": ["plugin_version", "measurements", "raw_output"],
+      "properties": {
+        "plugin_version": {
+          "description": "Version of the plugin binary itself, stamped at build time (e.g. \"dsx-hv-plugin v0.1.0 (commit 1a2b3c4)\"). Not the version of any tool the plugin runs.",
+          "type": "string",
+          "minLength": 1
+        },
+        "measurements": {
+          "description": "One entry per check and entity. The Detection engine evaluates them against testCriteria; expected checks missing from this list have no result.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/measurement" }
+        },
+        "raw_output": {
+          "description": "The plugin's raw output payload as one string, kept for the report and the recovery request. Opaque to the engine; each plugin documents its own format.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "error": {
+      "description": "Why the plugin could not produce a response (invalid request, tool not found, no usable output after its retries, ...).",
+      "type": "object",
+      "required": ["reason", "raw_output"],
+      "properties": {
+        "reason": {
+          "description": "Why the plugin failed, for the report.",
+          "type": "string",
+          "minLength": 1
+        },
+        "raw_output": {
+          "description": "Whatever raw output is available, in the plugin's own raw_output format. Opaque to the engine.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "measurement": {
+      "type": "object",
+      "required": ["check_id", "entity", "values", "messages"],
+      "properties": {
+        "check_id": {
+          "description": "The check's ID, e.g. \"gpu_xid_79\".",
+          "type": "string",
+          "minLength": 1
+        },
+        "entity": { "$ref": "#/$defs/entity" },
+        "error": {
+          "description": "Set when the value could not be read; values is then {}. Omitted when the read succeeded; never empty.",
+          "type": "string",
+          "minLength": 1
+        },
+        "values": {
+          "description": "The values testCriteria evaluate. Any JSON values (numbers, strings, booleans, lists, maps).",
+          "type": "object"
+        },
+        "messages": {
+          "description": "The tool's own message text, shown in the report and never evaluated. [] when there is none.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "entity": {
+      "description": "Exactly one of node or gpu.",
+      "type": "object",
+      "oneOf": [
+        { "required": ["node"], "not": { "required": ["gpu"] } },
+        { "required": ["gpu"], "not": { "required": ["node"] } }
+      ],
+      "properties": {
+        "node": {
+          "description": "The node itself. Always {}.",
+          "type": "object",
+          "maxProperties": 0
+        },
+        "gpu": {
+          "description": "A GPU, identified by its UUID.",
+          "type": "object",
+          "required": ["uuid"],
+          "properties": {
+            "uuid": { "description": "GPU UUID, e.g. \"GPU-00000000-0000-4000-8000-000000000001\".", "type": "string", "minLength": 1 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

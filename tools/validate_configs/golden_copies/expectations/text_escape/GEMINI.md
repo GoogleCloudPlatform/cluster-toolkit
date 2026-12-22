@@ -7,7 +7,7 @@ gcluster overwrites them.
 Never run `terraform` (`init`, `validate`, `plan`, `apply`, `destroy`) on this folder,
 and never run `gcluster deploy` or `gcluster destroy` (or `rm -rf golden_copy_deployment`) without
 first presenting a `[PROPOSED REMEDIATION PLAN]` and receiving the user's explicit `yes`.
-To preview what will be created without deploying, run `./gcluster explain <blueprint.yaml>`
+To preview what will be created without deploying, run `gcluster explain <blueprint.yaml>`
 or read `golden_copy_deployment/.ghpc/artifacts/expanded_blueprint.yaml`.
 
 Fix errors reported in these files (for example "main.tf line 71") at the source,

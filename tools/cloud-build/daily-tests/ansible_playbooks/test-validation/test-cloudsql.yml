@@ -388,8 +388,17 @@
 
 # Deletion protection is turned off in always, so a failure inside the block
 # cannot leave a protected instance that the deployment's destroy then leaks.
+# If the pod is stopped instead, always does not run: the marker file tells the
+# build's cleanup trap to turn protection off before its rescue destroy.
 - name: Check that a protected instance refuses destroy
   block:
+  - name: Record that deletion protection may be on, for the build's cleanup trap
+    delegate_to: localhost
+    ansible.builtin.file:
+      path: "/tmp/{{ deployment_name }}-cloudsql-protected"
+      state: touch
+      mode: "0600"
+
   - name: Turn on deletion protection for the MySQL instance
     delegate_to: localhost
     ansible.builtin.command: >-
@@ -442,3 +451,9 @@
       apply -auto-approve -input=false -no-color
       -var mysql_password_version=2 -var mysql_deletion_protection=false
     changed_when: true
+
+  - name: Remove the deletion protection marker
+    delegate_to: localhost
+    ansible.builtin.file:
+      path: "/tmp/{{ deployment_name }}-cloudsql-protected"
+      state: absent

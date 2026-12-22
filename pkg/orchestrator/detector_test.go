@@ -24,6 +24,7 @@ import (
 
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/gke"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
 	"k8s.io/client-go/tools/clientcmd"
@@ -51,6 +52,7 @@ func buildSingleContextConfig(ctxName, clusterName, server string, ai *clientcmd
 
 func TestRegisteredTypes_IncludesGKEAndK8s(t *testing.T) {
 	gke.RegisterProviders()
+	k8s.RegisterProviders()
 	types := orchestrator.RegisteredTypes()
 	for _, want := range []orchestrator.Type{orchestrator.TypeGKE, orchestrator.TypeK8s} {
 		if !slices.Contains(types, want) {
@@ -61,6 +63,7 @@ func TestRegisteredTypes_IncludesGKEAndK8s(t *testing.T) {
 
 func TestDetect_FourStepPrecedenceMatrix(t *testing.T) {
 	gke.RegisterProviders()
+	k8s.RegisterProviders()
 	tests := []struct {
 		name             string
 		env              map[string]string
@@ -528,6 +531,7 @@ func TestDetect_FourStepPrecedenceMatrix(t *testing.T) {
 
 func TestDetect_MultiFileKubeconfigPartialLoadErrorFailsFast(t *testing.T) {
 	gke.RegisterProviders()
+	k8s.RegisterProviders()
 	dir := t.TempDir()
 	corruptPath := filepath.Join(dir, "prod-corrupt.yaml")
 	if err := os.WriteFile(corruptPath, []byte("clusters: [unclosed\n"), 0600); err != nil {
@@ -592,6 +596,7 @@ func assertCorruptMultiFileGKEDoesNotSwallowLoadError(t *testing.T, dir, corrupt
 
 func TestDetect_HonorsDefaultEnvironmentAirGappedState(t *testing.T) {
 	gke.RegisterProviders()
+	k8s.RegisterProviders()
 	t.Setenv(orchestrator.EnvVar, "")
 	t.Setenv(shell.AirGappedEnvVar, "")
 	origAirGap := shell.IsKnownAirGapped()
