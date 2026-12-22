@@ -81,6 +81,15 @@ def main():
                 doc = json.loads(response.read().decode())
                 
             status = doc.get("fields", {}).get("status", {}).get("stringValue", "")
+            if status == "failed":
+                # "failed" has two meanings. The agent writes the result of the
+                # build ("failed" or "success") into `status` for a moment just
+                # before it writes "completed". "failed" that is still there a
+                # few seconds later means the agent itself failed.
+                time.sleep(10)
+                with urllib.request.urlopen(req, timeout=10) as response:
+                    doc = json.loads(response.read().decode())
+                status = doc.get("fields", {}).get("status", {}).get("stringValue", "")
             if status in ["completed", "failed"]:
                 try:
                     exec_sum = (doc.get("fields", {})

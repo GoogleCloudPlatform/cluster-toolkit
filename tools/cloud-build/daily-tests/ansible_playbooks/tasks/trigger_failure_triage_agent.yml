@@ -16,11 +16,20 @@
   delegate_to: localhost
   changed_when: false
   environment:
-    PROJECT_ID: "{{ project }}"
+    PROJECT_ID: "{{ project | default('') }}"
+    TRIAGE_BUILD_ID: "{{ full_build_id | default('') }}"
   ansible.builtin.shell: |
     if [ -z "$PROJECT_ID" ]; then
       echo "ERROR: PROJECT_ID is empty or undefined." >&2
       exit 1
+    fi
+    if [ -z "$TRIAGE_BUILD_ID" ]; then
+      echo "SKIPPED: full_build_id is empty or undefined." >&2
+      exit 0
+    fi
+    if [ -f "/tmp/triage-agent-triggered-${TRIAGE_BUILD_ID}" ]; then
+      echo "ALREADY_TRIGGERED"
+      exit 0
     fi
     ENABLE_AGENT=$(gcloud secrets versions access latest --secret="triage-agent-enabled" --project="$PROJECT_ID" 2>/dev/null || echo "false")
     if [ "$ENABLE_AGENT" != "true" ]; then
@@ -53,11 +62,13 @@
     triage_cloud_run_url: "{{ triage_cloud_run_url_override | default((triage_secrets.results | selectattr('item', 'equalto', 'triage-cloud-run-url') | first).stdout | default(''), true) }}"
     triage_firestore_url: "{{ triage_firestore_url_override | default((triage_secrets.results | selectattr('item', 'equalto', 'triage-firestore-url') | first).stdout | default(''), true) }}"
     triage_ui_url: "{{ triage_ui_url_override | default((triage_secrets.results | selectattr('item', 'equalto', 'triage-ui-url') | first).stdout | default(''), true) }}"
+  ignore_errors: true
 
 - name: Execute Triage Agent Pipeline
   when: "not triage_init.failed and 'PROCEED' in (triage_init.stdout | default('')) and (triage_secrets.results | default([]) | selectattr('failed') | list | length) == 0"
   vars:
     triage_build_id: "{{ full_build_id | default('') }}"
+    triage_scripts_dir: "{{ (workspace ~ '/tools/cloud-build') if workspace is defined else (playbook_dir ~ '/../..') }}"
   block:
   - name: Trigger Failure Triage Agent
     delegate_to: localhost
@@ -67,17 +78,29 @@
       TRIAGE_INVOKER_SA: "{{ triage_invoker_sa }}"
       TRIAGE_CLOUD_RUN_URL: "{{ triage_cloud_run_url }}"
       TRIAGE_PROJECT_NUMBER: "{{ triage_project_number }}"
-    ansible.builtin.command: "python3 {{ playbook_dir }}/../../trigger_triage_agent.py"
+    ansible.builtin.command: "python3 {{ triage_scripts_dir }}/trigger_triage_agent.py"
+    register: triage_trigger
+    ignore_errors: true
+
+  - name: Record Triage Agent Trigger Marker
+    when: "not (triage_trigger.failed | default(true)) and triage_build_id | length > 0"
+    delegate_to: localhost
+    changed_when: false
+    ansible.builtin.file:
+      path: "/tmp/triage-agent-triggered-{{ triage_build_id }}"
+      state: touch
+      mode: "0600"
     ignore_errors: true
 
   - name: Wait for Analysis to Complete
+    when: "not (triage_trigger.failed | default(true))"
     delegate_to: localhost
     changed_when: false
     environment:
       TRIAGE_BUILD_ID: "{{ triage_build_id }}"
       TRIAGE_FIRESTORE_URL: "{{ triage_firestore_url }}"
       TRIAGE_INVOKER_SA: "{{ triage_invoker_sa }}"
-    ansible.builtin.command: "python3 {{ playbook_dir }}/../../wait_for_triage_agent.py"
+    ansible.builtin.command: "python3 {{ triage_scripts_dir }}/wait_for_triage_agent.py"
     register: agent_state
     ignore_errors: true
 
@@ -85,7 +108,7 @@
     delegate_to: localhost
     ansible.builtin.debug:
       msg: |
-        {% if agent_state.failed or (agent_state.stdout | default('{}', true) | from_json).status | default('') != 'completed' %}
+        {% if agent_state.failed | default(false) or agent_state.skipped | default(false) or (agent_state.stdout | default('{}', true) | from_json).status | default('') != 'completed' %}
         Failure Triage Agent testing did not complete in time or failed internally.
         {% else %}
         TRIAGE AGENT SUMMARY:
@@ -94,3 +117,4 @@
         View the comprehensive diagnostic report for this build at:
         {{ triage_ui_url | regex_replace('/$', '') }}/?build_id={{ triage_build_id }}&project={{ project }}
         {% endif %}
+    ignore_errors: true
