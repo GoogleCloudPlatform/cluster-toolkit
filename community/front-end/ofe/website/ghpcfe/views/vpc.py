@@ -43,7 +43,7 @@ from ..cluster_manager.vpc import (
 )
 from ..views.asyncview import BackendAsyncView
 from ..serializers import VirtualNetworkSerializer, VirtualSubnetSerializer
-from ..permissions import SuperUserRequiredMixin
+from ..permissions import ClusterAdminPermission, SuperUserRequiredMixin
 from collections import defaultdict
 import json
 
@@ -630,7 +630,7 @@ class BackendDestroyVPC(BackendAsyncView):
 class VPCViewSet(viewsets.ReadOnlyModelViewSet):
     """Custom ModelViewSet for VirtualNetwork model"""
 
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (IsAuthenticated, ClusterAdminPermission)
     queryset = VirtualNetwork.objects.all()
     serializer_class = VirtualNetworkSerializer
 
@@ -638,6 +638,6 @@ class VPCViewSet(viewsets.ReadOnlyModelViewSet):
 class VirtualSubnetViewSet(viewsets.ReadOnlyModelViewSet):
     """Custom ModelViewSet for VirtualSubnet model"""
 
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (IsAuthenticated, ClusterAdminPermission)
     queryset = VirtualSubnet.objects.all()
     serializer_class = VirtualSubnetSerializer

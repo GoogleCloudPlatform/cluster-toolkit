@@ -275,11 +275,10 @@ class BlueprintBackendTests(unittest.TestCase):
         )
 
     def test_generators_declare_backend(self):
-        # filesystem.py builds its blueprint as an inline f-string; image.py
-        # builds a dict serialized via yaml.safe_dump (also checked via parsed
-        # YAML in test_image_blueprint.py).
+        # Both filesystem.py and image.py build blueprint dicts serialized via
+        # yaml.safe_dump (also checked via parsed YAML in their dedicated tests).
         for name, key in (
-            ("filesystem.py", "terraform_backend_defaults:"),
+            ("filesystem.py", '"terraform_backend_defaults"'),
             ("image.py", '"terraform_backend_defaults"'),
         ):
             with self.subTest(module=name):
@@ -294,7 +293,7 @@ class BlueprintBackendTests(unittest.TestCase):
         # single state object. Each blueprint must keep exactly one.
         self.assertEqual(self.TEMPLATE.read_text().count("- group:"), 1)
         fs_text = (CLUSTER_MANAGER / "filesystem.py").read_text()
-        self.assertEqual(fs_text.count("- group:"), 1)
+        self.assertEqual(fs_text.count('"group":'), 1)
         # The image blueprint has two groups, but the second is a Packer group
         # and the Toolkit writes a backend only for Terraform groups. Modules
         # with no explicit kind default to terraform (pkg/config/config.go

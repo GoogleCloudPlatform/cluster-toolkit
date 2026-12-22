@@ -198,15 +198,16 @@ def _scan_code_blocks(text: str, *, keep_prose: bool) -> str:
     lines, out = text.splitlines(), []
     outer_fence: Optional[str] = None
     inner_fence: Optional[str] = None
+    inner_bq_depth = 0
     allow_indented, in_indented = True, False
     for idx, raw_ln in enumerate(lines):
         if inner_fence is not None:
             if _is_close_fence(raw_ln, inner_fence):
-                inner_fence, allow_indented = None, True
+                inner_fence, inner_bq_depth, allow_indented = None, 0, True
                 if keep_prose:
                     out.append(raw_ln)
             else:
-                m_bq = re.match(r"^([ \t]*(?:>[ \t]*)+)(.*)$", raw_ln)
+                m_bq = re.match(rf"^([ \t]*(?:>[ \t]*){{1,{inner_bq_depth}}})(.*)$", raw_ln) if inner_bq_depth > 0 else None
                 cleaned = _strip_inline_comment(m_bq.group(2) if m_bq else raw_ln)
                 if keep_prose:
                     out.append((m_bq.group(1) + cleaned if cleaned.strip() else m_bq.group(1).rstrip()) if m_bq else cleaned)
@@ -215,6 +216,11 @@ def _scan_code_blocks(text: str, *, keep_prose: bool) -> str:
             continue
         outer_fence, inner_fence, hit_fence = _step_fence(lines, idx, raw_ln, outer_fence)
         if hit_fence:
+            if inner_fence is not None:
+                m_open = _OPEN_FENCE_RE.match(raw_ln)
+                inner_bq_depth = raw_ln[: m_open.start(1)].count(">") if m_open else 0
+            else:
+                inner_bq_depth = 0
             in_indented, allow_indented = False, (inner_fence is None)
             if keep_prose:
                 out.append(raw_ln)

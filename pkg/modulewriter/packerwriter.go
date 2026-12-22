@@ -47,7 +47,11 @@ func printPackerInstructions(w io.Writer, groupPath string, subPath string, prin
 }
 
 func writePackerAutovars(vars map[string]cty.Value, dst string) error {
-	return WriteHclAttributes(vars, filepath.Join(dst, packerAutoVarFilename))
+	autovarsPath, err := ConfinedPath(dst, packerAutoVarFilename)
+	if err != nil {
+		return err
+	}
+	return WriteHclAttributes(vars, autovarsPath)
 }
 
 // writeGroup writes any needed files to the top and module levels
@@ -75,7 +79,10 @@ func (w PackerWriter) writeGroup(
 	if err != nil {
 		return err
 	}
-	modPath := filepath.Join(groupPath, ds)
+	modPath, err := ConfinedPath(groupPath, ds)
+	if err != nil {
+		return err
+	}
 	if err = writePackerAutovars(av.Items(), modPath); err != nil {
 		return err
 	}

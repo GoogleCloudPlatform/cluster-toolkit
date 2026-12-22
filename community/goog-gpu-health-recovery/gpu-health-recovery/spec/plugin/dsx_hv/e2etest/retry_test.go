@@ -62,28 +62,28 @@ func TestRetryExitCodes(t *testing.T) {
 			seq: func(t *testing.T, f *fakeHV) []hvscenario.Behavior {
 				return []hvscenario.Behavior{f.out(readTestdata(t, cleanFixture), 0)}
 			},
-			wantAttempts: 1, wantResponse: true, wantCatalog: cleanCatalogVersion,
+			wantAttempts: 1, wantResponse: true, wantCatalog: fixtureCatalogVersion,
 		},
 		{
 			name: "exit 1 is a verdict",
 			seq: func(t *testing.T, f *fakeHV) []hvscenario.Behavior {
-				return []hvscenario.Behavior{f.out(readTestdata(t, kmsgFixture), 1)}
+				return []hvscenario.Behavior{f.out(readTestdata(t, allFailFixture), 1)}
 			},
-			wantAttempts: 1, wantResponse: true, wantCatalog: kmsgCatalogVersion,
+			wantAttempts: 1, wantResponse: true, wantCatalog: fixtureCatalogVersion,
 		},
 		{
 			name: "exit 2,0",
 			seq: func(t *testing.T, f *fakeHV) []hvscenario.Behavior {
 				return []hvscenario.Behavior{exit(2), f.out(readTestdata(t, cleanFixture), 0)}
 			},
-			wantAttempts: 2, wantResponse: true, wantCatalog: cleanCatalogVersion,
+			wantAttempts: 2, wantResponse: true, wantCatalog: fixtureCatalogVersion,
 		},
 		{
 			name: "exit 2,2,0",
 			seq: func(t *testing.T, f *fakeHV) []hvscenario.Behavior {
 				return []hvscenario.Behavior{exit(2), exit(2), f.out(readTestdata(t, cleanFixture), 0)}
 			},
-			wantAttempts: 3, wantResponse: true, wantCatalog: cleanCatalogVersion,
+			wantAttempts: 3, wantResponse: true, wantCatalog: fixtureCatalogVersion,
 		},
 		{
 			name: "exit 2,2,2",
@@ -95,9 +95,9 @@ func TestRetryExitCodes(t *testing.T) {
 		{
 			name: "exit 2,1",
 			seq: func(t *testing.T, f *fakeHV) []hvscenario.Behavior {
-				return []hvscenario.Behavior{exit(2), f.out(readTestdata(t, kmsgFixture), 1)}
+				return []hvscenario.Behavior{exit(2), f.out(readTestdata(t, allFailFixture), 1)}
 			},
-			wantAttempts: 2, wantResponse: true, wantCatalog: kmsgCatalogVersion,
+			wantAttempts: 2, wantResponse: true, wantCatalog: fixtureCatalogVersion,
 		},
 	}
 	for _, tc := range tests {
@@ -275,13 +275,14 @@ func TestRetryExit2WithJSON(t *testing.T) {
 	skipIfShort(t)
 	t.Parallel()
 	f := installFakeHV(t, "")
-	f.attempts(f.out(readTestdata(t, kmsgFixture), 2), f.out(readTestdata(t, cleanFixture), 0))
+	clean := readTestdata(t, cleanFixture)
+	f.attempts(f.out(readTestdata(t, allFailFixture), 2), f.out(clean, 0))
 	r := runPlugin(t, runOpts{stdin: request(), hv: f})
 	wantResponse(t, r)
 	f.wantRuns(t, 2)
-	if r.raw.ToolInfo.CatalogVersion != cleanCatalogVersion {
-		t.Errorf("catalog_version = %q, want %q (attempt 2, not the exit-2 output)", r.raw.ToolInfo.CatalogVersion, cleanCatalogVersion)
-	}
+	// The response is built from attempt 2, not from the exit-2 output. Both
+	// fixtures have the same catalog_version, so compare the whole verdict.
+	wantNodeVerdict(t, r, clean)
 }
 
 // TestRetryRawOutputIsLastAttempt verifies that after retries, node_verdict
@@ -380,7 +381,7 @@ func TestSchemaAccepted(t *testing.T) {
 	for _, fx := range []struct {
 		name string
 		exit int
-	}{{cleanFixture, 0}, {kmsgFixture, 1}} {
+	}{{cleanFixture, 0}, {allFailFixture, 1}} {
 		t.Run(fx.name, func(t *testing.T) {
 			t.Parallel()
 			f := installFakeHV(t, "")
@@ -402,15 +403,15 @@ func TestSchemaMismatch(t *testing.T) {
 		// wantReason is the exact expected reason when specified.
 		wantReason string
 	}{
-		{name: `"0.5"`, val: "0.5", present: true, wantReason: `unsupported schema_version "0.5" (plugin supports "0.3")`},
-		{name: `"0.2"`, val: "0.2", present: true, wantReason: `unsupported schema_version "0.2" (plugin supports "0.3")`},
-		{name: `"0.4"`, val: "0.4", present: true, wantReason: `unsupported schema_version "0.4" (plugin supports "0.3")`},
-		{name: `"1.0"`, val: "1.0", present: true, wantReason: `unsupported schema_version "1.0" (plugin supports "0.3")`},
-		{name: `"0.3.1"`, val: "0.3.1", present: true, wantReason: `unsupported schema_version "0.3.1" (plugin supports "0.3")`},
-		{name: "number 0.3", val: num("0.3"), present: true, wantReason: `unsupported schema_version 0.3 (plugin supports "0.3")`}, // shown as written
+		{name: `"0.5"`, val: "0.5", present: true, wantReason: `unsupported schema_version "0.5" (plugin supports "0.7")`},
+		{name: `"0.3"`, val: "0.3", present: true, wantReason: `unsupported schema_version "0.3" (plugin supports "0.7")`},
+		{name: `"0.8"`, val: "0.8", present: true, wantReason: `unsupported schema_version "0.8" (plugin supports "0.7")`},
+		{name: `"1.0"`, val: "1.0", present: true, wantReason: `unsupported schema_version "1.0" (plugin supports "0.7")`},
+		{name: `"0.7.1"`, val: "0.7.1", present: true, wantReason: `unsupported schema_version "0.7.1" (plugin supports "0.7")`},
+		{name: "number 0.7", val: num("0.7"), present: true, wantReason: `unsupported schema_version 0.7 (plugin supports "0.7")`}, // shown as written
 		{name: "missing", present: false},
 		{name: "null", val: nil, present: true},
-		{name: `"0.5" on exit 1`, val: "0.5", present: true, exit: 1, wantReason: `unsupported schema_version "0.5" (plugin supports "0.3")`},
+		{name: `"0.5" on exit 1`, val: "0.5", present: true, exit: 1, wantReason: `unsupported schema_version "0.5" (plugin supports "0.7")`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -429,8 +430,8 @@ func TestSchemaMismatch(t *testing.T) {
 			}
 			// The verdict is embedded unmodified with its catalog version.
 			wantNodeVerdict(t, r, stdout)
-			if r.raw.ToolInfo.CatalogVersion != cleanCatalogVersion {
-				t.Errorf("catalog_version = %q, want %q", r.raw.ToolInfo.CatalogVersion, cleanCatalogVersion)
+			if r.raw.ToolInfo.CatalogVersion != fixtureCatalogVersion {
+				t.Errorf("catalog_version = %q, want %q", r.raw.ToolInfo.CatalogVersion, fixtureCatalogVersion)
 			}
 		})
 	}
@@ -449,7 +450,7 @@ func TestSchemaMismatchAfterRetry(t *testing.T) {
 }
 
 // TestMalformedVerdictFailFast verifies end-to-end that a JSON object verdict
-// with schema_version "0.3" but any listed field of the wrong type, or a
+// with schema_version "0.7" but any listed field of the wrong type, or a
 // missing or empty check_id, fails fast with exit 1, no retry, and embeds the
 // verdict unmodified.
 func TestMalformedVerdictFailFast(t *testing.T) {
@@ -462,73 +463,73 @@ func TestMalformedVerdictFailFast(t *testing.T) {
 	}{
 		{
 			name:       "check_results wrong type",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","check_results":"not-an-array"}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","check_results":"not-an-array"}`,
 			wantReason: "malformed NodeVerdict:",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "check_results missing check_id",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","check_results":[{"skipped":false}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","check_results":[{"skipped":false}]}`,
 			wantReason: "malformed NodeVerdict: check_results[0] has no check_id",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "skipped_checks empty check_id",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","skipped_checks":[{"check_id":"","skip_reason":"SENSOR_MISSING"}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","skipped_checks":[{"check_id":"","skip_reason":"SENSOR_MISSING"}]}`,
 			wantReason: "malformed NodeVerdict: skipped_checks[0] has no check_id",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "messages wrong type",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","check_results":[{"check_id":"gpu_count","skipped":false,"messages":"not-an-array"}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","check_results":[{"check_id":"gpu_count","skipped":false,"messages":"not-an-array"}]}`,
 			wantReason: "malformed NodeVerdict:",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "check_id not a string",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","check_results":[{"check_id":1}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","check_results":[{"check_id":1}]}`,
 			wantReason: "malformed NodeVerdict:",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "skipped not a boolean",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","check_results":[{"check_id":"gpu_count","skipped":"yes"}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","check_results":[{"check_id":"gpu_count","skipped":"yes"}]}`,
 			wantReason: "malformed NodeVerdict:",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "messages entry not a string",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","check_results":[{"check_id":"gpu_count","skipped":false,"messages":[1]}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","check_results":[{"check_id":"gpu_count","skipped":false,"messages":[1]}]}`,
 			wantReason: "malformed NodeVerdict:",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "skipped_checks not an array",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","skipped_checks":{"check_id":"gpu_count"}}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","skipped_checks":{"check_id":"gpu_count"}}`,
 			wantReason: "malformed NodeVerdict:",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "skip_reason not a string",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","skipped_checks":[{"check_id":"gpu_count","skip_reason":3}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","skipped_checks":[{"check_id":"gpu_count","skip_reason":3}]}`,
 			wantReason: "malformed NodeVerdict:",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "skip_detail not a string",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","skipped_checks":[{"check_id":"gpu_count","skip_reason":"SENSOR_MISSING","skip_detail":3}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","skipped_checks":[{"check_id":"gpu_count","skip_reason":"SENSOR_MISSING","skip_detail":3}]}`,
 			wantReason: "malformed NodeVerdict:",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "check_results empty check_id",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","check_results":[{"check_id":""}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","check_results":[{"check_id":""}]}`,
 			wantReason: "malformed NodeVerdict: check_results[0] has no check_id",
 			wantCat:    "cat-malformed",
 		},
 		{
 			name:       "skipped_checks missing check_id",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-malformed","skipped_checks":[{"skip_reason":"SENSOR_MISSING"}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-malformed","skipped_checks":[{"skip_reason":"SENSOR_MISSING"}]}`,
 			wantReason: "malformed NodeVerdict: skipped_checks[0] has no check_id",
 			wantCat:    "cat-malformed",
 		},
@@ -554,7 +555,8 @@ func TestMalformedVerdictFailFast(t *testing.T) {
 // Collection failure and retry.
 
 // TestCollectionFailurePersists verifies that a collection failure on all 3
-// attempts is reported in Measurement.error with exit 0 and node attribution.
+// attempts is reported in Measurement.error with exit 0, attributed to the
+// GPU that the failed result names in affected_entities.
 func TestCollectionFailurePersists(t *testing.T) {
 	skipIfShort(t)
 	t.Parallel()
@@ -565,34 +567,34 @@ func TestCollectionFailurePersists(t *testing.T) {
 	resp := wantResponse(t, r)
 	f.wantRuns(t, 3)
 	f.wantBackoff(t)
-	if len(resp.Measurements) != 70 {
-		t.Fatalf("measurements = %d, want 70", len(resp.Measurements))
+	if len(resp.Measurements) != cleanMeasurements {
+		t.Fatalf("measurements = %d, want %d", len(resp.Measurements), cleanMeasurements)
 	}
 	var failed []measurement
 	for _, m := range resp.Measurements {
-		if m.Error != nil {
+		if collectionFailed(m) {
 			failed = append(failed, m)
 		}
 	}
 	if len(failed) != 1 || failed[0].CheckID != "gpu_sensor_throttle" {
-		t.Fatalf("measurements with error = %+v, want only one gpu_sensor_throttle", failed)
+		t.Fatalf("collection failures = %+v, want only one gpu_sensor_throttle", failed)
 	}
 	m := failed[0]
 	if *m.Error != collectionFailureMsg {
 		t.Errorf("error = %q, want %q", *m.Error, collectionFailureMsg)
 	}
 	wantValues(t, m, `{}`)
-	if !isNode(m) {
-		t.Errorf("entity = %+v, want node", m.Entity)
+	if gpuUUID(m) != gpuUUIDs[0] || m.Entity.Node != nil {
+		t.Errorf("entity = %+v, want gpu.uuid %q (from affected_entities)", m.Entity, gpuUUIDs[0])
 	}
 	if len(m.Messages) != 1 || m.Messages[0] != collectionFailureMsg {
 		t.Errorf("messages = %q, want [%q]", m.Messages, collectionFailureMsg)
 	}
-	// The other 69 measurements match the clean run's golden.
+	// The other measurements match the clean run's golden.
 	if n := len(byCheck(resp, "gpu_sensor_throttle")); n != 4 {
 		t.Errorf("gpu_sensor_throttle measurements = %d, want 4", n)
 	}
-	wantGoldenMeasurementsExcept(t, r, "v032_clean_default_run.measurements.json", func(m map[string]any) bool { return m["error"] != nil })
+	wantGoldenMeasurementsExcept(t, r, "v040_gb300_clean.measurements.json", collectionFailedJSON)
 	wantNodeVerdict(t, r, stdout)
 }
 
@@ -625,8 +627,8 @@ func TestCollectionFailureRecovers(t *testing.T) {
 			resp := wantResponse(t, r)
 			f.wantRuns(t, 2)
 			for _, m := range resp.Measurements {
-				if m.Error != nil {
-					t.Errorf("%s has error %q, want none (attempt 2 is clean)", m.CheckID, *m.Error)
+				if collectionFailed(m) {
+					t.Errorf("%s has error %q, want no collection failure (attempt 2 is clean)", m.CheckID, *m.Error)
 				}
 			}
 			wantNodeVerdict(t, r, clean)
@@ -681,17 +683,17 @@ func TestCollectionFailurePersistsVariants(t *testing.T) {
 			r := runPlugin(t, runOpts{stdin: request(), hv: f})
 			resp := wantResponse(t, r)
 			f.wantRuns(t, 3)
-			if len(resp.Measurements) != 70 {
-				t.Fatalf("measurements = %d, want 70", len(resp.Measurements))
+			if len(resp.Measurements) != cleanMeasurements {
+				t.Fatalf("measurements = %d, want %d", len(resp.Measurements), cleanMeasurements)
 			}
 			var failed []measurement
 			for _, m := range resp.Measurements {
-				if m.Error != nil {
+				if collectionFailed(m) {
 					failed = append(failed, m)
 				}
 			}
-			// The other 69 measurements match the clean run's golden.
-			wantGoldenMeasurementsExcept(t, r, "v032_clean_default_run.measurements.json", func(m map[string]any) bool { return m["error"] != nil })
+			// The other measurements match the clean run's golden.
+			wantGoldenMeasurementsExcept(t, r, "v040_gb300_clean.measurements.json", collectionFailedJSON)
 			checkSingleCollectionFailure(t, failed, tc.checkID, tc.wantGPU, tc.wantErr)
 			wantNodeVerdict(t, r, stdout)
 		})
@@ -705,7 +707,7 @@ func checkSingleCollectionFailure(t *testing.T, failed []measurement, checkID, w
 		for _, m := range failed {
 			ids = append(ids, m.CheckID)
 		}
-		t.Fatalf("measurements with error = %q, want only %q", ids, checkID)
+		t.Fatalf("collection failures = %q, want only %q", ids, checkID)
 	}
 	m := failed[0]
 	if *m.Error != wantErr {
@@ -764,8 +766,10 @@ func TestCollectionFailureComputeAppsIgnored(t *testing.T) {
 	if n := len(byCheck(resp, "gpu_compute_apps")); n != 0 {
 		t.Errorf("gpu_compute_apps measurements = %d, want 0", n)
 	}
-	if len(resp.Measurements) != 70 {
-		t.Errorf("measurements = %d, want 70", len(resp.Measurements))
+	// The failing gpu_compute_apps result is dropped like the fixture's own,
+	// and t3eCollectionFailureComputeAppsOnly removes the skipped checks.
+	if want := cleanMeasurements - fixtureSkips; len(resp.Measurements) != want {
+		t.Errorf("measurements = %d, want %d", len(resp.Measurements), want)
 	}
 }
 
@@ -776,8 +780,8 @@ func TestCollectionFailureUsesLastRun(t *testing.T) {
 	t.Parallel()
 	const msgB = "measurement unavailable: pstate query failed"
 	a1 := markCollectionFailure(t, cleanVerdict(t).withMarker(1), "gpu_sensor_throttle", 0, []any{collectionFailureMsg})
-	a2 := markCollectionFailure(t, cleanVerdict(t).withMarker(2), "gpu_power_state", 0, []any{msgB})
-	a3 := markCollectionFailure(t, cleanVerdict(t).withMarker(3), "gpu_power_state", 0, []any{msgB})
+	a2 := markCollectionFailure(t, cleanVerdict(t).withMarker(2), "gpu_performance_state", 0, []any{msgB})
+	a3 := markCollectionFailure(t, cleanVerdict(t).withMarker(3), "gpu_performance_state", 0, []any{msgB})
 	last := a3.json(t)
 	f := installFakeHV(t, "")
 	f.attempts(f.out(a1.json(t), 1), f.out(a2.json(t), 1), f.out(last, 1))
@@ -789,7 +793,7 @@ func TestCollectionFailureUsesLastRun(t *testing.T) {
 			t.Errorf("check A gpu_sensor_throttle has error %q, want healthy (attempt 3)", *m.Error)
 		}
 	}
-	ps := byCheck(resp, "gpu_power_state")
+	ps := byCheck(resp, "gpu_performance_state")
 	var errs int
 	for _, m := range ps {
 		if m.Error != nil {
@@ -800,7 +804,7 @@ func TestCollectionFailureUsesLastRun(t *testing.T) {
 		}
 	}
 	if errs != 1 {
-		t.Errorf("check B gpu_power_state errors = %d, want 1", errs)
+		t.Errorf("check B gpu_performance_state errors = %d, want 1", errs)
 	}
 	wantNodeVerdict(t, r, last)
 }

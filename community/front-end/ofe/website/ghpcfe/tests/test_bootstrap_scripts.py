@@ -359,7 +359,12 @@ class BootstrapScriptTests(unittest.TestCase):
                 self.assertEqual(
                     facts, _expected_facts(role, "/opt/cluster/spack")
                 )
-                self.assertEqual(playbook, f"./{role}.yaml")
+                expected_playbook = (
+                    "./controller.yaml -e c2_daemon_restart_on_change=true"
+                    if role == "controller"
+                    else f"./{role}.yaml"
+                )
+                self.assertEqual(playbook, expected_playbook)
 
     def test_invalid_spack_dir_is_not_rendered(self):
         for value in ("relative/spack", "/opt/my spack", "/opt/cluster/../spack"):

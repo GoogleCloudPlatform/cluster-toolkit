@@ -97,13 +97,6 @@ func RegisterProvider(spec ProviderSpec) {
 	providerSpecs[spec.Type] = spec
 }
 
-func unregisterProviderForTest(t Type) {
-	registryMu.Lock()
-	defer registryMu.Unlock()
-	delete(providerSpecs, t)
-	providerOrder = slices.DeleteFunc(providerOrder, func(x Type) bool { return x == t })
-}
-
 func snapshotProviders() []ProviderSpec {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
@@ -134,8 +127,6 @@ func NewJobOrchestrator(det Detection) (JobOrchestrator, error) {
 	return spec.Factory(det), nil
 }
 
-var ValidPriorityClasses = []string{"very-low", "low", "medium", "high", "very-high"}
-
 type PathwaysJobDefinition struct {
 	// Core Pathways Images
 	// Defaults: us-docker.pkg.dev/cloud-tpu-v2-images/pathways/{proxy_server,server}:latest, or, with the public
@@ -158,9 +149,10 @@ type PathwaysJobDefinition struct {
 	WorkerArgs string // Default: ""
 
 	// Custom Environment Variables for Pathways components
-	ProxyEnv  map[string]string
-	ServerEnv map[string]string
-	WorkerEnv map[string]string
+	ProxyEnv   map[string]string
+	ServerEnv  map[string]string
+	WorkerEnv  map[string]string
+	SidecarEnv map[string]string
 
 	// Pathways-specific sidecars
 	ColocatedPythonSidecarImage string // Default: ""
@@ -171,14 +163,6 @@ type PathwaysJobDefinition struct {
 // HasMode reports whether any Pathways execution mode flag is set.
 func (p PathwaysJobDefinition) HasMode() bool {
 	return p.RunSPSWorkload != "" || p.DeploySPS || p.Headless
-}
-
-type VolumeDefinition struct {
-	Name      string
-	Source    string // The raw <src>
-	MountPath string // The <dest>
-	Type      string // "gcsfuse", "hostPath", "pvc"
-	ReadOnly  bool
 }
 
 type JobDefinition struct {
@@ -210,7 +194,6 @@ type JobDefinition struct {
 	PlacementPolicy    string
 	NodeConstraint     map[string]string
 	Affinity           map[string]string
-	PodFailurePolicy   map[string]interface{}
 	RestartOnExitCodes []int
 
 	ImagePullSecrets      string
@@ -284,7 +267,7 @@ type LogsOptions struct {
 	MainOnly        *bool
 }
 
-// InspectOptions defines configuration for GKE cluster diagnostic sweeps.
+// InspectOptions defines configuration for GKE and Kubernetes cluster diagnostic sweeps.
 type InspectOptions struct {
 	ProjectID       string
 	ClusterName     string
@@ -319,19 +302,12 @@ type VolumeStatus struct {
 	Cluster string
 }
 
-type ClusterOrchestrator interface {
-	ListEnvironments(opts ListOptions) ([]ClusterStatus, error)
-	GetClusterInfo(name string, opts ListOptions) (string, error)
-	DescribeEnvironment(name string, opts ListOptions) (string, error)
-	ListVolumes(opts ListOptions) ([]VolumeStatus, error)
-}
-
 func hasPathwaysFields(job JobDefinition) bool {
 	p := job.Pathways
 	if job.IsPathwaysJob || p.DeploySPS || p.Headless || p.ElasticSlices != 0 || p.MaxSliceRestarts != 0 {
 		return true
 	}
-	if len(p.ProxyEnv) > 0 || len(p.ServerEnv) > 0 || len(p.WorkerEnv) > 0 {
+	if len(p.ProxyEnv) > 0 || len(p.ServerEnv) > 0 || len(p.WorkerEnv) > 0 || len(p.SidecarEnv) > 0 {
 		return true
 	}
 	return cmp.Or(
@@ -346,6 +322,15 @@ func hasPathwaysFields(job JobDefinition) bool {
 		strings.TrimSpace(p.ServerArgs),
 		strings.TrimSpace(p.WorkerArgs),
 	) != ""
+}
+
+// ValidatePathwaysSidecarEnv rejects --pathways-sidecar-env when no colocated Python sidecar image is set,
+// because the sidecar container is only rendered with --pathways-colocated-python-sidecar-image.
+func ValidatePathwaysSidecarEnv(hasSidecarEnv bool, sidecarImage string) error {
+	if hasSidecarEnv && strings.TrimSpace(sidecarImage) == "" {
+		return fmt.Errorf("--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image")
+	}
+	return nil
 }
 
 // ValidateK8sSubmitJob rejects GKE-only submission options before cluster/image operations in TypeK8s mode.

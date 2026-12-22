@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Image of the passive GPU health check for GKE A4X (GB200) and A4X Max (GB300) nodes: GCE's
-# gpu-health-recovery (engine, plugins and spec) with NVIDIA health-validation.
+# Image of the passive GPU health check for GKE A4X (GB200), A4X Max (GB300), and A5X (VR NVL72)
+# nodes: GCE's gpu-health-recovery (engine, plugins and spec), NVIDIA health-validation, and NVIDIA
+# DCGM 4 (nv-hostengine, dcgmi, libdcgm.so.4, and core DCGM modules).
 #
 # Build contexts (see README.md):
 #   .     this directory
@@ -24,12 +25,13 @@
 
 ARG GO_IMAGE=google-go.pkg.dev/golang:1.27.4@sha256:9ca562ec61672333bbf60fdccc6af039ff9aae1eeffecfc5402954674daadc5e
 ARG BASE_IMAGE=mirror.gcr.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+ARG DCGM_IMAGE=nvcr.io/nvidia/cloud-native/dcgm:4.8.0-ubuntu24.04@sha256:1bc401768b79d7e70a8c42bd5d33bd74031b35b4b00ccc9d200545cfca9dd71d
 
-# NVIDIA health-validation release tag toolkit/${NVHV_VERSION} and its full commit SHA. Defaults pin
-# toolkit/v0.3.3, which includes the journalctl --grep fix (#154) and Apache-2.0 licensing, and can
-# still be overridden via --build-arg.
-ARG NVHV_VERSION=v0.3.3
-ARG NVHV_COMMIT=c956a46cc473db2f34a2a66430151ca79e989ebf
+# NVIDIA health-validation release tag ${NVHV_VERSION} and its full commit SHA. Defaults pin v0.4.0,
+# which matches dsx-hv-plugin schema_version "0.7" and adds Vera Rubin (VR) support, and can still
+# be overridden via --build-arg.
+ARG NVHV_VERSION=v0.4.0
+ARG NVHV_COMMIT=d2356c296b14ed36aadbc6336d87a7ed83d38a03
 
 FROM --platform=${BUILDPLATFORM} ${GO_IMAGE} AS go
 
@@ -83,7 +85,7 @@ RUN set -eux; \
       echo "health-validation still calls journalctl --grep; check NVHV_COMMIT" >&2; \
       exit 1; \
     fi
-# Stamp both the binary and catalog versions from NVHV_VERSION alongside NVHV_COMMIT.
+# Stamp the version and commit into internal/version, matching gpu-health-recovery's Makefile.
 RUN set -eux; \
     case "${TARGETARCH}" in \
       arm64) cc=aarch64-linux-gnu-gcc ;; \
@@ -92,18 +94,54 @@ RUN set -eux; \
     module=github.com/dsx-ai-factory/health-validation; \
     CGO_ENABLED=1 CC="${cc}" GOOS=linux GOARCH="${TARGETARCH}" \
       go build -trimpath -buildvcs=false \
-        -ldflags="-s -w -X ${module}/toolkit/internal/version.version=${NVHV_VERSION} -X ${module}/toolkit/internal/version.commit=${NVHV_COMMIT} -X ${module}/catalog/version.version=${NVHV_VERSION}" \
+        -ldflags="-s -w -X ${module}/internal/version.version=${NVHV_VERSION} -X ${module}/internal/version.commit=${NVHV_COMMIT}" \
         -o /out/health-validation ./toolkit/cmd/health-validation
 
-# 3. The image. The paths are the defaults of gpu-health-recovery (--spec, --plugin-dir); dsx-hv-plugin
-#    reads the path of health-validation from the config file next to it.
-FROM ${BASE_IMAGE}
+# 3. NVIDIA DCGM 4 binaries and userspace libraries. Only nv-hostengine, dcgmi, libdcgm.so.4, and
+#    the core libdcgmmodule*.so.4 libraries (~25 MiB) are staged, omitting the ~3 GiB active CUDA
+#    diagnostic plugins (cuda12/cuda13/nvvs). Copying only the SONAME (.so.4) targets avoids
+#    duplicating dereferenced .so.4.8.0 copies. Staging on BUILDPLATFORM preserves the native Debian
+#    multi-arch directory layout (/usr/lib/<arch>-linux-gnu + /usr/libexec/datacenter-gpu-manager-4)
+#    for $ORIGIN RPATH resolution without target-arch emulation.
+FROM ${DCGM_IMAGE} AS dcgm
+
+FROM --platform=${BUILDPLATFORM} ${BASE_IMAGE} AS dcgm-files
+ARG TARGETARCH
+COPY --from=dcgm /usr/bin/nv-hostengine /out/usr/bin/nv-hostengine
+COPY --from=dcgm /usr/bin/dcgmi /out/usr/bin/dcgmi
+COPY --from=dcgm /usr/lib/*-linux-gnu/libdcgm.so.4 /tmp/dcgm-lib/
+COPY --from=dcgm /usr/libexec/datacenter-gpu-manager-4/libdcgmmodule*.so.4 /out/usr/libexec/datacenter-gpu-manager-4/
+COPY --from=dcgm /usr/share/datacenter-gpu-manager-4/*.yaml /out/usr/share/datacenter-gpu-manager-4/
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      arm64) arch_dir=aarch64-linux-gnu ;; \
+      amd64) arch_dir=x86_64-linux-gnu ;; \
+      *) echo "unsupported target architecture ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p "/out/usr/lib/${arch_dir}"; \
+    mv /tmp/dcgm-lib/libdcgm.so.4 "/out/usr/lib/${arch_dir}/libdcgm.so.4"
+
+# 4. Base image without DCGM binaries. Build with --target gpu-health-recovery-base if you manage
+#    DCGM 4 separately and do not want NVIDIA DCGM binaries bundled in this image (you will still
+#    need to expose libdcgm.so.4 on LD_LIBRARY_PATH and run nv-hostengine on 127.0.0.1:5555 for
+#    health-validation v0.4.0's DCGM-backed checks).
+FROM ${BASE_IMAGE} AS gpu-health-recovery-base
 ARG GHR_VERSION=unknown
 ARG NVHV_VERSION
 LABEL org.opencontainers.image.title="gpu-health-recovery" \
-      org.opencontainers.image.description="GCE gpu-health-recovery with NVIDIA health-validation for GKE A4X and A4X Max nodes" \
+      org.opencontainers.image.description="GCE gpu-health-recovery with NVIDIA health-validation for GKE A4X, A4X Max, and A5X nodes" \
       com.google.gpu-health-recovery.version="${GHR_VERSION}" \
       com.nvidia.health-validation.version="${NVHV_VERSION}"
 COPY --from=ghr-builder /out/ /
 COPY --from=nvhv-builder --chmod=0755 /out/health-validation /usr/local/bin/health-validation
 COPY --chmod=0755 journalctl /usr/local/bin/journalctl
+
+# 5. Default self-contained image with DCGM 4 bundled (recommended for GKE COS).
+#    - Override the DCGM version with --build-arg DCGM_IMAGE=<image>.
+#    - If your nodes already run a compatible DCGM 4 daemon on 127.0.0.1:5555 (for example, an
+#      Ubuntu host nvidia-dcgm.service or a customer-managed DCGM 4 DaemonSet), the dcgm sidecar
+#      container in diagnostic-passive.yaml detects and reuses it automatically; you can also
+#      remove the dcgm container from the manifest if you manage nv-hostengine separately.
+FROM gpu-health-recovery-base AS gpu-health-recovery
+LABEL org.opencontainers.image.description="GCE gpu-health-recovery with NVIDIA health-validation and DCGM 4 for GKE A4X, A4X Max, and A5X nodes"
+COPY --from=dcgm-files /out/ /

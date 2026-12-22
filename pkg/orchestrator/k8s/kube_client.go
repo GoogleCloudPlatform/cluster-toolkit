@@ -21,9 +21,8 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
-	"hpc-toolkit/pkg/shell"
 	"net/http"
-	"os"
+	"net/url"
 	"strings"
 	"time"
 
@@ -44,17 +43,17 @@ import (
 // KueueAPIVersion is the primary GVR version used for Kueue resources (Kueue v0.15+).
 const KueueAPIVersion = "v1beta2"
 
-// KueueFallbackAPIVersion is the fallback GVR version for older pre-installed Kueue clusters (e.g. v0.10.x).
-const KueueFallbackAPIVersion = "v1beta1"
+// kueueFallbackAPIVersion is the fallback GVR version for older pre-installed Kueue clusters (e.g. v0.10.x).
+const kueueFallbackAPIVersion = "v1beta1"
 
-// ListKueueWorkloads queries Kueue Workload objects using v1beta2 first and transparently falls back
+// listKueueWorkloads queries Kueue Workload objects using v1beta2 first and transparently falls back
 // to v1beta1 strictly on NotFound/NoMatch errors for compatibility with older Kueue clusters.
-func ListKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured.UnstructuredList, error) {
+func listKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured.UnstructuredList, error) {
 	listOpts := metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("kueue.x-k8s.io/job-uid=%s", uid),
 	}
 	list := func(ver string) (*unstructured.UnstructuredList, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeListTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 		defer cancel()
 		return client.Resource(KueueGVR(ver, "workloads")).Namespace(ns).List(ctx, listOpts)
 	}
@@ -62,10 +61,10 @@ func ListKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured
 	if err == nil || !IsNotFoundOrNoMatchError(err) {
 		return wlList, err
 	}
-	return list(KueueFallbackAPIVersion)
+	return list(kueueFallbackAPIVersion)
 }
 
-func ParseJobStatus(obj map[string]interface{}) (statusStr, completionTime string) {
+func parseJobStatus(obj map[string]interface{}) (statusStr, completionTime string) {
 	statusStr = "Unknown"
 	completionTime = ""
 
@@ -90,13 +89,13 @@ func ParseJobStatus(obj map[string]interface{}) (statusStr, completionTime strin
 	}
 
 	if conditions, ok := statusMap["conditions"].([]interface{}); ok {
-		ParseConditions(conditions, &statusStr, &completionTime)
+		parseConditions(conditions, &statusStr, &completionTime)
 	}
 
 	return
 }
 
-func ParseConditions(conditions []interface{}, statusStr *string, completionTime *string) {
+func parseConditions(conditions []interface{}, statusStr *string, completionTime *string) {
 	for _, c := range conditions {
 		cond, ok := c.(map[string]interface{})
 		if !ok {
@@ -136,8 +135,8 @@ var kubeMetaCodecs = func() serializer.CodecFactory {
 }()
 
 const (
-	DefaultKubeClientTimeout = 15 * time.Second
-	DefaultKubeListTimeout   = 30 * time.Second
+	defaultKubeClientTimeout = 15 * time.Second
+	defaultKubeListTimeout   = 30 * time.Second
 	defaultKubeWriteTimeout  = 30 * time.Second
 	defaultKubeClientQPS     = 50
 	defaultKubeClientBurst   = 100
@@ -213,7 +212,7 @@ func (c *gvrDiscoveryCache) storeGV(gv schema.GroupVersion, resources []metav1.A
 	c.fetchedGVs[gv.String()] = true
 }
 
-func (r *restGVRDiscoverer) DiscoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error) {
+func (r *restGVRDiscoverer) discoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error) {
 	if r == nil || r.restClient == nil {
 		return nil, errDiscClientUninitialized
 	}
@@ -248,7 +247,7 @@ func (c *Client) SetDynamicClient(dyn dynamic.Interface) {
 	} else {
 		c.syncKubeClient()
 	}
-	c.ResetAPICaches()
+	c.resetAPICaches()
 }
 
 // SetKubeClient injects a KubeClient (clearing managed dynamic state and cached cluster API state).
@@ -277,12 +276,7 @@ func (c *Client) SetKubeClient(kc KubeClient) {
 		c.ResetManagedDynamicClient()
 		c.KubeClient = kc
 	}
-	c.ResetAPICaches()
-}
-
-func (c *Client) getKubeClient() KubeClient {
-	c.syncKubeClient()
-	return c.KubeClient
+	c.resetAPICaches()
 }
 
 // syncKubeClient publishes a fresh *DefaultKubeClient whenever kubeClient is unset or backed by
@@ -336,9 +330,7 @@ func (c *Client) needsDynamicClientInit() bool {
 }
 
 func (c *Client) ClearProbedClient() {
-	c.probedContext = ""
-	c.probedRestCfg = nil
-	c.probedHTTPClient = nil
+	c.probedClientCache = probedClientCache{}
 }
 
 func (c *Client) cacheProbedClient(contextName string, cfg *rest.Config, httpClient *http.Client) {
@@ -363,7 +355,7 @@ func (c *Client) ResetManagedDynamicClient() {
 	c.clearManagedDynamicClient()
 }
 
-// GetDynamicClient builds the client for the context set by ConfigureKubectl and caches it,
+// GetDynamicClient builds the client for the context set via SetContext or configureK8sContext and caches it,
 // rebuilding automatically if a managed client's pinned kubeContext changes.
 func (c *Client) GetDynamicClient() (dynamic.Interface, error) {
 	if c.DynClient != nil && (!c.dynClientManaged || c.dynClientContext == c.KubeContext) {
@@ -493,7 +485,7 @@ func DecodeUnstructured[T any](obj *unstructured.Unstructured) (*T, error) {
 // IsAPIVersionMissing reports whether err means the API group/version/resource itself is not served
 // by the apiserver (as opposed to a named object returning 404 NotFound).
 func IsAPIVersionMissing(err error) bool {
-	if IsNoMatchError(err) {
+	if isNoMatchError(err) {
 		return true
 	}
 	if !apierrors.IsNotFound(err) {
@@ -523,19 +515,14 @@ func ProbeGVRResourceExists(kc KubeClient, gvr schema.GroupVersionResource, kind
 	}
 }
 
-// CheckGVRResourceExists reports whether a Kubernetes object exists via KubeClient,
+// checkGVRResourceExists reports whether a Kubernetes object exists via KubeClient,
 // logging a warning when 403 Forbidden causes it to assume existence.
-func CheckGVRResourceExists(kc KubeClient, gvr schema.GroupVersionResource, kindLabel, name, namespace string) (exists, forbidden bool, err error) {
+func checkGVRResourceExists(kc KubeClient, gvr schema.GroupVersionResource, kindLabel, name, namespace string) (exists, forbidden bool, err error) {
 	exists, forbidden, err = ProbeGVRResourceExists(kc, gvr, kindLabel, name, namespace)
 	if forbidden {
 		logging.Warn("Insufficient RBAC permissions to read %s %s (403 Forbidden). Assuming it exists.", kindLabel, name)
 	}
 	return exists, forbidden, err
-}
-
-// DeleteJobSet deletes a JobSet resource in the specified namespace.
-func (d *DefaultKubeClient) DeleteJobSet(namespace string, name string) error {
-	return d.DeleteResource(JobSetGVR, namespace, name, nil)
 }
 
 func (d *DefaultKubeClient) resource(gvr schema.GroupVersionResource, namespace string) (dynamic.ResourceInterface, error) {
@@ -554,7 +541,7 @@ func (d *DefaultKubeClient) ListResources(gvr schema.GroupVersionResource, names
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeListTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
 	list, err := r.List(ctx, metav1.ListOptions{
 		LabelSelector: labelSelector,
@@ -572,7 +559,7 @@ func (d *DefaultKubeClient) GetResource(gvr schema.GroupVersionResource, namespa
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	return r.Get(ctx, name, metav1.GetOptions{})
 }
@@ -588,7 +575,7 @@ func (d *DefaultKubeClient) DeleteResource(gvr schema.GroupVersionResource, name
 		bg := metav1.DeletePropagationBackground
 		opts.PropagationPolicy = &bg
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	return r.Delete(ctx, name, opts)
 }
@@ -644,10 +631,10 @@ func (d *DefaultKubeClient) ResolveGVR(gvk schema.GroupVersionKind) (schema.Grou
 	if d.discClient == nil {
 		return schema.GroupVersionResource{}, false, fmt.Errorf("%w: cannot resolve resource mapping for %s", errDiscClientUninitialized, gvk)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	gv := gvk.GroupVersion()
-	list, err := d.discClient.DiscoverGroupVersionResources(ctx, gv.String())
+	list, err := d.discClient.discoverGroupVersionResources(ctx, gv.String())
 	if err != nil {
 		return schema.GroupVersionResource{}, false, err
 	}
@@ -683,7 +670,7 @@ func (d *DefaultKubeClient) ListWorkloads(namespace string, workloadName string)
 	})
 }
 
-func (d *DefaultKubeClient) ListWorkloadsForBatchJob(namespace string, workloadName string) ([]string, error) {
+func (d *DefaultKubeClient) listWorkloadsForBatchJob(namespace string, workloadName string) ([]string, error) {
 	return d.listWorkloadsWithUIDResolver(namespace, func() (string, error) {
 		return d.resolveBatchJobOwnerUID(namespace, workloadName, nil)
 	})
@@ -698,7 +685,7 @@ func (d *DefaultKubeClient) listWorkloadsWithUIDResolver(namespace string, resol
 		return nil, err
 	}
 
-	workloadList, err := ListKueueWorkloads(d.dynClient, namespace, uid)
+	workloadList, err := listKueueWorkloads(d.dynClient, namespace, uid)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list workloads in namespace %s: %w", namespace, err)
 	}
@@ -710,16 +697,8 @@ func (d *DefaultKubeClient) listWorkloadsWithUIDResolver(namespace string, resol
 	return matchedWorkloads, nil
 }
 
-func (d *DefaultKubeClient) isJobSetDisabled() bool {
-	if d.jobSetEnabled != nil {
-		return !d.jobSetEnabled()
-	}
-	v, _ := shell.ParseBoolEnv(os.Getenv(DisableJobSetEnvVar))
-	return v
-}
-
 func (d *DefaultKubeClient) resolveWorkloadOwnerUID(namespace, workloadName string) (string, error) {
-	if d.isJobSetDisabled() {
+	if d.jobSetEnabled != nil && !d.jobSetEnabled() {
 		return d.resolveBatchJobOwnerUID(namespace, workloadName, nil)
 	}
 	jobset, err := d.GetResource(JobSetGVR, namespace, workloadName)
@@ -766,7 +745,7 @@ func (d *DefaultKubeClient) ListJobSets(namespace string, labelSelector string) 
 
 	var jobs []orchestrator.JobStatus
 	for _, item := range items {
-		statusStr, completionTime := ParseJobStatus(item.Object)
+		statusStr, completionTime := parseJobStatus(item.Object)
 		jobs = append(jobs, orchestrator.JobStatus{
 			Name:           item.GetName(),
 			Status:         statusStr,
@@ -806,4 +785,76 @@ func (d *DefaultKubeClient) GetCurrentNamespace(clusterName, location, projectID
 		return "", fmt.Errorf("no matching context found for cluster %q in kubeconfig. You can explicitly specify the namespace using the --gke-namespace flag", trimmedCluster)
 	}
 	return orchestrator.ContextNamespace(kubeCtx), nil
+}
+
+var (
+	// dnsGatewayRejectedMarkers identify GKE DNS control-plane gateway, IAM, and VPC-SC rejections
+	// that arrive as HTTP 403 / "Error from server (Forbidden)" and must not be mistaken for K8s RBAC.
+	dnsGatewayRejectedMarkers = []string{
+		"allow_external_traffic is disabled",
+		"container.clusters.connect",
+		"container.googleapis.com/clusters.connect",
+		"prohibited by organization's policy",
+		"vpcservicecontrols",
+	}
+	// nonRBACHTMLMarkers identify HTML error pages that can arrive inside a typed 403 StatusError
+	// from apierrors.NewGenericServerResponse when a proxy/WAF responds with text/html.
+	nonRBACHTMLMarkers = []string{
+		"<!doctype",
+		"<html",
+		"</html>",
+		"<title>",
+	}
+	// nonRBACFallbackMarkers identify proxy, WAF, transport, and credential-plugin errors on the
+	// unstructured string fallback path (checked after typed StatusReasonForbidden so K8s usernames
+	// or resource names containing words like "cloudflare" or "oauth2:" are not misclassified).
+	nonRBACFallbackMarkers = []string{
+		"proxyconnect",
+		"tunnel connection failed",
+		"received unexpected response",
+		"from the server (",
+		"access denied by proxy",
+		"cloudflare",
+		"x-amzn-errortype",
+		"unable to connect to the server",
+		"getting credentials",
+		"oauth2:",
+	}
+)
+
+// isDNSGatewayRejectedText reports whether text indicates a GKE DNS gateway, IAM clusters.connect,
+// or VPC Service Controls 403 rejection rather than a Kubernetes RBAC denial.
+func isDNSGatewayRejectedText(text string) bool {
+	return ContainsAnyMarker(strings.ToLower(text), dnsGatewayRejectedMarkers)
+}
+
+// IsForbiddenError reports whether err indicates a Kubernetes RBAC 403 Forbidden error,
+// rejecting transport/credential-plugin errors (*url.Error), non-RBAC 403s from proxies/WAFs
+// (unexpected server responses or HTML), GKE DNS gateways, IAM clusters.connect, and VPC Service Controls.
+func IsForbiddenError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return false
+	}
+	if apierrors.IsUnexpectedServerError(err) {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	if isDNSGatewayRejectedText(msg) || ContainsAnyMarker(msg, nonRBACHTMLMarkers) {
+		return false
+	}
+	var statusErr apierrors.APIStatus
+	if errors.As(err, &statusErr) {
+		return statusErr.Status().Reason == metav1.StatusReasonForbidden
+	}
+	if ContainsAnyMarker(msg, nonRBACFallbackMarkers) {
+		return false
+	}
+	return strings.Contains(msg, "error from server (forbidden)") ||
+		strings.Contains(msg, "403 forbidden") ||
+		strings.Contains(msg, " is forbidden:") ||
+		strings.HasSuffix(msg, " is forbidden")
 }

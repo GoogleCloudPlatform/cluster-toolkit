@@ -31,6 +31,8 @@ from django.core.management.utils import get_random_secret_key
 from pathlib import Path
 import os
 import requests
+import secrets
+import stat
 
 
 def get_listen_hosts():
@@ -89,13 +91,72 @@ MEDIA_ROOT = "/opt/gcluster/cluster-toolkit/community/front-end/ofe/website/star
 # SECURITY WARNING: keep the secret key used in production secret!
 # Here we generate a secret key only on the webserver.  It is re-used if the
 # FrontEnd is stopped and restarted, to ensure existing cookies still work, etc.
-if os.path.isfile(".secret_key"):
-    with open(".secret_key", "r") as f:
-        SECRET_KEY = f.read().strip()
-else:
-    SECRET_KEY = get_random_secret_key()
-    with open(".secret_key", "w") as f:
-        f.write(SECRET_KEY)
+def _read_secret_key(path):
+    """Read an existing regular secret key file and ensure 0600 permissions."""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Secret key path is not a regular file: {path}")
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            os.fchmod(fd, 0o600)
+        fp = os.fdopen(fd, "r", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    with fp:
+        key = fp.read().strip()
+    if not key:
+        raise ValueError(f"Secret key file is empty: {path}")
+    return key
+
+
+def _load_or_create_secret_key(path=None):
+    """Load or create the Django secret key file with owner-only permissions."""
+    key_path = BASE_DIR / ".secret_key" if path is None else Path(path)
+    try:
+        return _read_secret_key(key_path)
+    except FileNotFoundError:
+        secret = get_random_secret_key()
+        tmp_path = key_path.with_name(
+            f"{key_path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+        )
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        fd = os.open(tmp_path, flags, 0o600)
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+                fp = os.fdopen(fd, "w", encoding="utf-8")
+            except Exception:
+                os.close(fd)
+                raise
+            with fp:
+                fp.write(secret)
+                fp.flush()
+                os.fsync(fp.fileno())
+            try:
+                os.link(tmp_path, key_path)
+            except FileExistsError:
+                return _read_secret_key(key_path)
+            return secret
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except FileNotFoundError:
+                pass
+
+
+SECRET_KEY = _load_or_create_secret_key()
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = False
@@ -217,6 +278,9 @@ EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework.authentication.TokenAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticated",
     ],
 }
 

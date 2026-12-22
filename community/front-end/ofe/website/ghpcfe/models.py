@@ -69,12 +69,11 @@ def RESTRICT_IF_CLOUD_ACTIVE(
 # What else would I call it?
 def RFC1035Validator(maxLength, message):  # pylint: disable=invalid-name
     if not maxLength:
-        regex = re.compile("^[a-z]([-a-z0-9]*[a-z0-9])?$")
+        regex = re.compile(r"^[a-z]([-a-z0-9]*[a-z0-9])?\Z")
     elif maxLength < 2:
         raise ValueError("Max Length must be >= 2")
-    # regex = re.compile(f'[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])')
     else:
-        regex = f"^[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])?$"
+        regex = rf"^[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])?\Z"
     return RegexValidator(regex, message=message)
 
 
@@ -419,6 +418,13 @@ class Filesystem(CloudResource):
     name = models.CharField(
         max_length=40,
         help_text="Enter a name for the file system",
+        validators=[
+            RFC1035Validator(
+                40,
+                "Filesystem Name must be RFC1035 Compliant (lower case, "
+                "alphanumeric and hyphens only)",
+            )
+        ],
     )
     internal_name = models.CharField(
         max_length=40,

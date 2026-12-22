@@ -19,6 +19,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple, Union
 
 import argparse
 import ipaddress
+import math
 import os
 import posixpath
 import random
@@ -365,6 +366,12 @@ def wait_for_file(file_path: Path, timeout: int = 300):
     log.info(f"Waiting up to {timeout}s for file to exist and be ready: {file_path}")
 
     for retry, wait in enumerate(util.backoff_delay(1.0, timeout), 1):
+        # Revalidate NFS directory cache when polling shared key storage.
+        try:
+            if file_path.parent.exists():
+                os.listdir(file_path.parent)
+        except OSError:
+            pass
         try:
             if file_path.exists() and file_path.stat().st_size > 0:
                 with open(file_path, 'rb') as f:
@@ -673,6 +680,93 @@ def _write_file_atomic(dest: Path, content: str, mode: int = 0o644) -> None:
         except OSError:
             pass
         raise
+
+
+NFS_NFSD_CONF = Path("/etc/nfs.conf.d/slurm-nfsd.conf")
+_NFSD_MIN_THREADS = 8
+_NFSD_MAX_THREADS = 2048
+# Cap threads at host RAM / 12 MiB so large configured node counts cannot exhaust controller memory.
+_NFSD_RAM_BYTES_PER_THREAD = 12 * 1024 * 1024
+
+
+def _host_mem_total_bytes() -> Optional[int]:
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        phys_pages = os.sysconf("SC_PHYS_PAGES")
+        if page_size > 0 and phys_pages > 0:
+            return page_size * phys_pages
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _controller_has_nfs_exports(lkp: util.Lookup) -> bool:
+    """Return True if this controller exports any NFS shares (same rules as _compute_nfs_exports)."""
+    if any(is_controller_mount(m) for m in resolve_network_storage()):
+        return True
+    key_mount = lkp.slurm_key_mount if lkp.cfg.enable_slurm_auth else lkp.munge_mount
+    if is_controller_mount(key_mount):
+        return True
+    return util.should_mount_slurm_bucket()
+
+
+def calculate_nfsd_threads(
+    lkp: util.Lookup, mem_total_bytes: Optional[int] = None
+) -> int:
+    """Compute controller nfsd threads from configured clients, bounded by host RAM.
+
+    Linux sunrpc caps TCP :2049 sockets at (threads + 3) * 20; stock threads=8
+    drops connections past 220 clients. A floor of 8 leaves <=128-client clusters
+    unchanged while ceil(n_clients / 16) scales larger clusters.
+    """
+    compute_clients = sum(
+        sum(lkp.static_dynamic_sizes(ns)) for ns in lkp.power_managed_nodesets()
+    )
+    n_clients = (
+        compute_clients
+        + len(lkp.cfg.get("login_groups") or {})
+        + int(
+            bool(
+                lkp.cfg.get("slurm_backup_controller_ip")
+                or lkp.cfg.get("slurm_backup_controller_name")
+            )
+        )
+    )
+    target = min(max(_NFSD_MIN_THREADS, math.ceil(max(1, n_clients) / 16)), _NFSD_MAX_THREADS)
+    mem_bytes = _host_mem_total_bytes() if mem_total_bytes is None else mem_total_bytes
+    if mem_bytes is not None and mem_bytes > 0:
+        ram_cap = max(_NFSD_MIN_THREADS, mem_bytes // _NFSD_RAM_BYTES_PER_THREAD)
+        if ram_cap < target:
+            log.warning(
+                f"Capping controller nfsd threads from {target} to {ram_cap} "
+                f"based on host RAM ({mem_bytes // (1024 * 1024)} MiB)"
+            )
+            return ram_cap
+    return target
+
+
+def configure_nfsd_threads(
+    lkp: Optional[util.Lookup] = None,
+    conf_path: Path = NFS_NFSD_CONF,
+    mem_total_bytes: Optional[int] = None,
+) -> Optional[int]:
+    """Write /etc/nfs.conf.d/slurm-nfsd.conf before nfs-server starts when scaling is needed."""
+    lkp = lkp or util.lookup()
+    if not _controller_has_nfs_exports(lkp):
+        log.info("Controller has no NFS exports; skipping nfsd thread configuration")
+        return None
+    threads = calculate_nfsd_threads(lkp, mem_total_bytes=mem_total_bytes)
+    if threads <= _NFSD_MIN_THREADS:
+        log.info(
+            f"Controller nfsd threads={threads} at stock floor; skipping {conf_path}"
+        )
+        return None
+    log.info(
+        f"Configuring controller nfsd threads={threads} "
+        f"(max TCP connections={(threads + 3) * 20})"
+    )
+    _write_file_atomic(conf_path, f"[nfsd]\nthreads = {threads}\n")
+    return threads
 
 
 def _compute_nfs_exports() -> Tuple[List[str], Dict[Path, str], str]:

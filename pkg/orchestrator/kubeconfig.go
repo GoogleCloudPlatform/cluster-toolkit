@@ -41,7 +41,7 @@ func FindContextByCluster(cfg *clientcmdapi.Config, name string) (string, *clien
 	if kubeCtx := cfg.Contexts[name]; kubeCtx != nil {
 		return name, kubeCtx, true
 	}
-	if curName, curCtx, _, ok := ResolveCurrentContext(cfg); ok && strings.TrimSpace(curCtx.Cluster) == name {
+	if curName, curCtx, _, ok := resolveCurrentContext(cfg); ok && strings.TrimSpace(curCtx.Cluster) == name {
 		return curName, curCtx, true
 	}
 	for _, ctxName := range slices.Sorted(maps.Keys(cfg.Contexts)) {
@@ -56,8 +56,8 @@ func FindContextByCluster(cfg *clientcmdapi.Config, name string) (string, *clien
 	return "", nil, false
 }
 
-// ResolveCurrentContext returns the active context, its entry, and its target cluster name.
-func ResolveCurrentContext(cfg *clientcmdapi.Config) (string, *clientcmdapi.Context, string, bool) {
+// resolveCurrentContext returns the active context, its entry, and its target cluster name.
+func resolveCurrentContext(cfg *clientcmdapi.Config) (string, *clientcmdapi.Context, string, bool) {
 	if cfg == nil || strings.TrimSpace(cfg.CurrentContext) == "" {
 		return "", nil, "", false
 	}
@@ -81,7 +81,7 @@ func ResolveContext(cfg *clientcmdapi.Config, clusterName string) (string, *clie
 		}
 		return name, kubeCtx, trimmed, true
 	}
-	return ResolveCurrentContext(cfg)
+	return resolveCurrentContext(cfg)
 }
 
 // DanglingCurrentContext returns cfg.CurrentContext when it is non-blank but missing from cfg.Contexts.

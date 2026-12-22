@@ -19,17 +19,21 @@
 import grp
 import json
 import logging.handlers
+import math
 import os
 import pwd
-import shutil
+import re
+import shlex
 import socket
+import stat
 import subprocess
 import sys
 import time
 import concurrent.futures
+from contextlib import contextmanager
 from datetime import datetime
 from functools import wraps
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
 import pexpect
@@ -214,18 +218,55 @@ def _upload_log_blobs(log_dict):
     client.close()
 
 
-def _upload_log_files(log_dict):
+_REG_READ_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+)
+_DIR_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+)
+
+
+def _open_reg_nofollow(path, dir_fd=None):
+    """Open a regular file without following symlinks and return (fd, stat_result)."""
+    path_str = os.fspath(path)
+    target = os.path.basename(path_str) if dir_fd is not None else path_str
+    fd = os.open(target, _REG_READ_FLAGS, dir_fd=dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Target is not a regular file: {path}")
+        return fd, st
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def _upload_log_files(log_dict, dir_fd=None):
     client = gcs.Client()
     gcs_bucket = client.bucket(cluster_bucket)
-    for path, filename in log_dict.items():
-        if not Path(filename).exists():
-            continue
-
-        # cluster_bucket is bucket and path...
-        full_path = f"clusters/{config['cluster_id']}/{path}"
-        blob = gcs_bucket.blob(full_path)
-        blob.upload_from_filename(filename)
-    client.close()
+    try:
+        for path, filename in log_dict.items():
+            try:
+                fd, _ = _open_reg_nofollow(filename, dir_fd=dir_fd)
+            except (OSError, ValueError) as err:
+                logger.warning("Skipping unreadable log file %s: %s", filename, err)
+                continue
+            try:
+                # cluster_bucket is bucket and path...
+                full_path = f"clusters/{config['cluster_id']}/{path}"
+                blob = gcs_bucket.blob(full_path)
+                with os.fdopen(fd, "rb") as fileh:
+                    fd = None
+                    blob.upload_from_file(fileh)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+    finally:
+        client.close()
 
 
 def _normalize_slurm_state(state):
@@ -386,46 +427,370 @@ def _slurm_get_job_state(jobid):
 
     return None
 
-def _spack_submit_build(app_id, partition, app_name, spec, extra_sbatch=None):
-    build_dir = Path("/opt/cluster/installs") / str(app_id)
-    build_dir.mkdir(parents=True, exist_ok=True)
+_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_APP_ID_RE = re.compile(r"^[0-9]+$")
+_SPACK_HASH_RE = re.compile(r"^[A-Za-z0-9]+$")
+_DEFAULT_INSTALL_USER = "ghpcfe-install"
+_FORBIDDEN_SBATCH_PREFIXES = (
+    "--uid",
+    "-u",
+    "--gid",
+    "--output",
+    "-o",
+    "--error",
+    "-e",
+    "--chdir",
+    "-D",
+    "--get-user-env",
+    "--wrap",
+)
 
-    full_spec = f"{app_name}{spec}"
 
-    outfile = build_dir / f"{app_name}.out"
-    errfile = build_dir / f"{app_name}.err"
+def _resolve_confined_path(base_dir: Path, relative_path: str) -> Path:
+    """Validate relative_path under base_dir and return the unresolved path.
 
-    extra_sbatch = (
-        "\n".join([f"#SBATCH {e}" for e in extra_sbatch])
-        if extra_sbatch
-        else ""
+    Rejects traversal, absolute paths, escapes outside base_dir, and any
+    symlink component (including in-tree symlinks) so callers opening the
+    returned path with O_NOFOLLOW never follow symlinks.
+    """
+    if (
+        not isinstance(relative_path, str)
+        or not relative_path
+        or "\x00" in relative_path
+        or "\\" in relative_path
+    ):
+        raise ValueError("Invalid relative path")
+    rel = PurePosixPath(relative_path)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise ValueError(f"Path escapes base directory: {relative_path!r}")
+    base = base_dir.resolve()
+    cur = base
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Refusing symlink path component: {cur}")
+    candidate = cur.resolve()
+    if candidate == base:
+        raise ValueError(f"Path escapes base directory: {relative_path!r}")
+    try:
+        candidate.relative_to(base)
+    except ValueError as err:
+        raise ValueError(
+            f"Path escapes base directory: {relative_path!r}"
+        ) from err
+    return cur
+
+
+def _resolve_install_identity():
+    """Return (uid, gid, user, group) for running application install jobs."""
+    configured_user = config.get("install_user")
+    if configured_user is None:
+        configured_user = _DEFAULT_INSTALL_USER
+    elif not isinstance(configured_user, str) or not configured_user:
+        raise ValueError("install_user must be a non-empty username")
+    try:
+        pw = pwd.getpwnam(configured_user)
+    except KeyError as err:
+        raise ValueError(
+            f"Install user {configured_user!r} does not exist; "
+            "reprovision Ansible roles or recreate the cluster"
+        ) from err
+    if pw.pw_uid == 0 or pw.pw_gid == 0:
+        raise ValueError("Refusing to run application installs as root")
+    gr = grp.getgrgid(pw.pw_gid)
+    return (pw.pw_uid, pw.pw_gid, pw.pw_name, gr.gr_name)
+
+
+def _validate_app_id(app_id) -> str:
+    if isinstance(app_id, bool) or not _APP_ID_RE.fullmatch(str(app_id)):
+        raise ValueError(f"Invalid app_id: {app_id!r}")
+    return str(app_id)
+
+
+def _validate_install_inputs(app_id, partition, name):
+    """Validate application install identifiers before building paths/sbatch."""
+    app_id_str = _validate_app_id(app_id)
+    if (
+        not isinstance(partition, str)
+        or not _SAFE_IDENTIFIER_RE.fullmatch(partition)
+    ):
+        raise ValueError(f"Invalid partition: {partition!r}")
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or "\x00" in name
+        or "\n" in name
+        or "\r" in name
+    ):
+        raise ValueError(f"Invalid application name: {name!r}")
+    return app_id_str
+
+
+def _validate_extra_sbatch(extra_sbatch):
+    """Validate optional extra #SBATCH arguments for SPACK_INSTALL."""
+    if not extra_sbatch:
+        return []
+    if not isinstance(extra_sbatch, list):
+        raise ValueError("extra_sbatch must be a list of strings")
+    sanitized = []
+    for raw in extra_sbatch:
+        if not isinstance(raw, str):
+            raise ValueError(f"Invalid extra_sbatch entry: {raw!r}")
+        entry = raw.strip()
+        if not entry or any(ch in entry for ch in ("\n", "\r", "\x00")):
+            raise ValueError(f"Invalid extra_sbatch entry: {raw!r}")
+        tokens = shlex.split(entry)
+        for tok in tokens:
+            opt_name = tok.split("=", 1)[0]
+            for forbidden in _FORBIDDEN_SBATCH_PREFIXES:
+                is_short = (
+                    len(forbidden) == 2
+                    and forbidden.startswith("-")
+                    and not forbidden.startswith("--")
+                )
+                is_abbreviated_long = (
+                    forbidden.startswith("--")
+                    and opt_name.startswith("--")
+                    and len(opt_name) >= 3
+                    and forbidden.startswith(opt_name)
+                )
+                if (
+                    tok == forbidden
+                    or tok.startswith(f"{forbidden}=")
+                    or (is_short and tok.startswith(forbidden))
+                    or is_abbreviated_long
+                ):
+                    raise ValueError(
+                        f"Disallowed extra_sbatch option: {entry!r}"
+                    )
+        sanitized.append(entry)
+    return sanitized
+
+
+def _write_file_nofollow(
+    path: Path,
+    content: str,
+    dir_fd: int,
+    mode: int = 0o644,
+    uid=None,
+    gid=None,
+) -> None:
+    """Write a text file in dir_fd without following symlinks and set mode/ownership."""
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = os.open(path.name, flags, mode, dir_fd=dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise ValueError(
+                f"Refusing non-regular or hardlinked target: {path}"
+            )
+        os.fchmod(fd, mode)
+        if uid is not None and gid is not None:
+            os.fchown(fd, uid, gid)
+        os.ftruncate(fd, 0)
+        with os.fdopen(fd, "w", encoding="utf-8") as fileh:
+            fd = None
+            fileh.write(content)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _read_file_nofollow(
+    path,
+    dir_fd: int,
+    binary: bool = False,
+    max_bytes: int = 10 * 1024 * 1024,
+):
+    """Read a regular file without following symlinks, bounded by max_bytes."""
+    fd, st = _open_reg_nofollow(path, dir_fd=dir_fd)
+    try:
+        if st.st_size > max_bytes:
+            raise ValueError(
+                f"File {path} exceeds maximum allowed size ({max_bytes} bytes)"
+            )
+        with os.fdopen(fd, "rb") as fileh:
+            fd = None
+            raw = fileh.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError(
+                f"File {path} exceeds maximum allowed size ({max_bytes} bytes)"
+            )
+        return raw if binary else raw.decode("utf-8")
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _read_tail_nofollow(
+    path, dir_fd: int, tail_bytes: int = 64 * 1024, max_scan: int = 1024 * 1024
+) -> str:
+    """Read the trailing tail_bytes of a regular file in dir_fd without following symlinks."""
+    fd, _ = _open_reg_nofollow(path, dir_fd=dir_fd)
+    try:
+        end = os.lseek(fd, 0, os.SEEK_END)
+        os.lseek(fd, max(0, end - tail_bytes), os.SEEK_SET)
+        tail = b""
+        scanned = 0
+        with os.fdopen(fd, "rb") as fileh:
+            fd = None
+            while scanned < max_scan:
+                chunk = fileh.read(min(64 * 1024, max_scan - scanned))
+                if not chunk:
+                    break
+                scanned += len(chunk)
+                tail = (tail + chunk)[-tail_bytes:]
+        return tail.decode("utf-8", errors="replace")
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _rmtree_dir_fd(parent_fd: int, name: str, max_depth: int = 128) -> None:
+    """Recursively remove directory `name` under `parent_fd` without following symlinks."""
+    if max_depth <= 0:
+        raise ValueError(
+            f"Directory nesting depth exceeded limit while removing {name}"
+        )
+    child_fd = os.open(name, _DIR_OPEN_FLAGS, dir_fd=parent_fd)
+    try:
+        for entry_name in os.listdir(child_fd):
+            st = os.stat(entry_name, dir_fd=child_fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                _rmtree_dir_fd(child_fd, entry_name, max_depth=max_depth - 1)
+            else:
+                os.unlink(entry_name, dir_fd=child_fd)
+    finally:
+        os.close(child_fd)
+    os.rmdir(name, dir_fd=parent_fd)
+
+
+@contextmanager
+def _open_confined_dir_fd(
+    base_dir: Path, parts, create_missing: bool = False, uid=None, gid=None
+):
+    """Walk base_dir/parts with O_DIRECTORY|O_NOFOLLOW and yield leaf dir_fd."""
+    if base_dir.is_symlink():
+        raise ValueError(f"Refusing symlink base directory: {base_dir}")
+    if create_missing:
+        base_dir.mkdir(parents=True, exist_ok=True)
+    cur_fd = os.open(base_dir.as_posix(), _DIR_OPEN_FLAGS)
+    try:
+        for part in parts:
+            if create_missing:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=cur_fd)
+                except FileExistsError:
+                    pass
+            next_fd = os.open(part, _DIR_OPEN_FLAGS, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+            if uid is not None and gid is not None:
+                os.fchown(cur_fd, uid, gid)
+        yield cur_fd
+    finally:
+        os.close(cur_fd)
+
+
+def _prepare_job_dir(homedir: str, jobid, uid: int, gid: int) -> Path:
+    """Validate, create, and fchown ~/jobs/<jobid> without following symlinks."""
+    jobid_str = _validate_app_id(jobid)
+    home_path = Path(homedir)
+    with _open_confined_dir_fd(
+        home_path, ("jobs", jobid_str), create_missing=True, uid=uid, gid=gid
+    ):
+        pass
+    return _resolve_confined_path(home_path, f"jobs/{jobid_str}")
+
+
+def _prepare_install_dir(app_id_str: str, install_uid: int, install_gid: int) -> Path:
+    """Create and chown /opt/cluster/installs/<app_id> without following symlinks."""
+    base_dir = Path("/opt/cluster/installs")
+    build_dir = _resolve_confined_path(base_dir, app_id_str)
+    with _open_confined_dir_fd(
+        base_dir,
+        (app_id_str,),
+        create_missing=True,
+        uid=install_uid,
+        gid=install_gid,
+    ):
+        pass
+    return build_dir
+
+
+def _submit_unprivileged_sbatch(
+    script_body: str, build_dir: Path, install_uid: int, install_gid: int
+):
+    """Submit a batch script over stdin with explicit CLI --uid/--gid flags."""
+    return subprocess.run(
+        [
+            "sbatch",
+            f"--uid={install_uid}",
+            f"--gid={install_gid}",
+        ],
+        input=script_body,
+        cwd=build_dir,
+        check=True,
+        encoding="utf-8",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
 
-    script = build_dir / "install.sh"
-    with script.open("w") as fileh:
-        fileh.write(
-            f"""#!/bin/bash
-#SBATCH --partition={partition}
-#SBATCH --nodes=1
-#SBATCH --job-name={app_name}-install
-#SBATCH --output={outfile.as_posix()}
-#SBATCH --error={errfile.as_posix()}
-{extra_sbatch}
 
-cd {build_dir.as_posix()}
-{spack_bin} install -v -y {full_spec}
-"""
+def _spack_submit_build(app_id, partition, app_name, spec, extra_sbatch=None):
+    try:
+        app_id_str = _validate_install_inputs(app_id, partition, app_name)
+        if (
+            not isinstance(spec, str)
+            or any(ch in spec for ch in ("\n", "\r", "\x00"))
+        ):
+            raise ValueError(f"Invalid spack spec: {spec!r}")
+        validated_extra = _validate_extra_sbatch(extra_sbatch)
+        (
+            install_uid,
+            install_gid,
+            install_user,
+            install_group,
+        ) = _resolve_install_identity()
+        build_dir = _prepare_install_dir(
+            app_id_str, install_uid, install_gid
         )
 
-    # Submit job
+        full_spec = f"{app_name}{spec}"
+        outfile = build_dir / "install.out"
+        errfile = build_dir / "install.err"
+        extra_sbatch_block = (
+            "\n".join(f"#SBATCH {entry}" for entry in validated_extra)
+            if validated_extra
+            else ""
+        )
+        script_body = f"""#!/bin/bash
+#SBATCH --partition={partition}
+#SBATCH --uid={install_user}
+#SBATCH --gid={install_group}
+#SBATCH --nodes=1
+#SBATCH --job-name=spack_{app_id_str}-install
+#SBATCH --output={outfile.as_posix()}
+#SBATCH --error={errfile.as_posix()}
+{extra_sbatch_block}
+
+export HOME={shlex.quote(build_dir.as_posix())}
+cd {shlex.quote(build_dir.as_posix())}
+{shlex.quote(spack_bin)} install -v -y {shlex.quote(full_spec)}
+"""
+    except Exception as err:
+        logger.error("Failed to prepare Spack install job: %s", err)
+        return (None, "", str(err))
+
+    # Submit job via stdin with explicit CLI --uid/--gid to prevent TOCTOU
     try:
-        proc = subprocess.run(
-            ["sbatch", script.as_posix()],
-            cwd=build_dir,
-            check=True,
-            encoding="utf-8",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+        proc = _submit_unprivileged_sbatch(
+            script_body, build_dir, install_uid, install_gid
         )
         if "Submitted batch job" in proc.stdout:
             jobid = int(proc.stdout.split()[-1])
@@ -436,9 +801,12 @@ cd {build_dir.as_posix()}
     except subprocess.CalledProcessError as err:
         logger.error("sbatch exception", exc_info=err)
         return (None, err.stdout, err.stderr)
+    except OSError as err:
+        logger.error("sbatch execution failed: %s", err)
+        return (None, "", str(err))
 
 
-def _spack_confirm_install(app_name, log_file):
+def _spack_confirm_install(app_name, log_file, app_id_str):
     """Return status of spack install
 
     Returns dict of 'status': ('r', 'e') (Ready, Error), and other data for
@@ -446,17 +814,44 @@ def _spack_confirm_install(app_name, log_file):
     # Double-check that the install completed correctly
     results = {"status": "e"}
     try:
-        with open(log_file, "r", encoding="utf-8") as fileh:
-            last_line = fileh.readlines()[-1]
+        with _open_confined_dir_fd(
+            Path("/opt/cluster/installs"), (_validate_app_id(app_id_str),)
+        ) as install_fd:
+            content = _read_tail_nofollow(log_file, dir_fd=install_fd)
+        lines = content.splitlines(keepends=True)
+        if not lines:
+            return results
+        last_line = lines[-1]
+        spack_hash = None
         if last_line.startswith("[+] /") and f"/{app_name}" in last_line:
-            # Success
-            results["status"] = "r"
-            spack_hash = last_line.split("-")[-1].strip()
-            results["spack_hash"] = spack_hash
-            results["load_command"] = f"spack load /{spack_hash}"
+            candidate_hash = last_line.split("-")[-1].strip()
+            if _SPACK_HASH_RE.fullmatch(candidate_hash):
+                spack_hash = candidate_hash
+                results["status"] = "r"
+                results["spack_hash"] = spack_hash
+                results["load_command"] = f"spack load /{spack_hash}"
+        if not spack_hash:
+            return results
 
+        _, _, install_user, install_group = _resolve_install_identity()
         proc = subprocess.run(
-            [spack_bin, "find", "--json", "--deps", f"/{spack_hash}"],
+            [
+                "sudo",
+                "-n",
+                "-u",
+                install_user,
+                "-g",
+                install_group,
+                "--",
+                "env",
+                f"HOME={spack_path}/var/spack/cache",
+                f"SPACK_USER_CACHE_PATH={spack_path}/var/spack/cache",
+                spack_bin,
+                "find",
+                "--json",
+                "--deps",
+                f"/{spack_hash}",
+            ],
             check=True,
             stdout=subprocess.PIPE,
         )
@@ -468,7 +863,7 @@ def _spack_confirm_install(app_name, log_file):
         arch = spack_json[0]["arch"]
         results["spack_arch"] = (
             f"{arch['platform']}-{arch['platform_os']}-{arch['target']['name']}"
-            )
+        )
 
         # Look for MPI
         for dep in spack_json[1:]:
@@ -485,7 +880,7 @@ def _spack_confirm_install(app_name, log_file):
 
     except Exception as err:
         logger.error(
-            "Failed to confirm Spack install of {app_name}", exc_info=err
+            "Failed to confirm Spack install of %s", app_name, exc_info=err
         )
 
     return results
@@ -497,30 +892,36 @@ def cb_spack_install(message):
 
     ackid = message.get("ackid", None)
     appid = message.get("app_id", None)
-    app_name = message["name"]
-    logger.info(
-        "Starting Spack Install for %s:%s - Message: %s",
-        appid,
-        app_name,
-        message,
-    )
+    app_name = message.get("name")
+    partition = message.get("partition")
+    if not ackid:
+        logger.error("Missing ackid in SPACK_INSTALL message")
+        return
+    try:
+        appid_str = _validate_app_id(appid)
+    except ValueError as err:
+        logger.error("Rejected invalid SPACK_INSTALL app_id: %s", err)
+        send_message(
+            "ACK",
+            {"ackid": ackid, "app_id": appid, "jobid": None, "status": "e"},
+        )
+        return
 
-    spack_stdout = f"/opt/cluster/installs/{appid}/{app_name}.out"
-    spack_stderr = f"/opt/cluster/installs/{appid}/{app_name}.err"
-    gcs_tgt_out = f"installs/{appid}/stdout"
-    gcs_tgt_err = f"installs/{appid}/stderr"
+    gcs_tgt_out = f"installs/{appid_str}/stdout"
+    gcs_tgt_err = f"installs/{appid_str}/stderr"
+    logger.info("Starting Spack Install for %s:%s", appid_str, app_name)
 
     (jobid, outfile, errfile) = _spack_submit_build(
         appid,
-        message["partition"],
+        partition,
         app_name,
-        message["spec"],
-        message["extra_sbatch"],
+        message.get("spec", ""),
+        message.get("extra_sbatch"),
     )
     if not jobid:
         # There was an error - stdout, stderr in outfile, errfile
         logger.error(
-            "Failed to run batch submission for %s:%s", appid, app_name
+            "Failed to run batch submission for %s:%s", appid_str, app_name
         )
         _upload_log_blobs(
             {
@@ -533,6 +934,8 @@ def cb_spack_install(message):
             {"ackid": ackid, "app_id": appid, "jobid": jobid, "status": "e"},
         )
         return
+    spack_stdout = outfile.as_posix()
+    spack_stderr = errfile.as_posix()
     logger.info("Job Queued")
     send_message(
         "UPDATE",
@@ -544,89 +947,108 @@ def cb_spack_install(message):
         time.sleep(30)
         state = _slurm_get_job_state(jobid)
     if state == "RUNNING":
-        logger.info("Spack build job running for %s:%s", appid, app_name)
+        logger.info("Spack build job running for %s:%s", appid_str, app_name)
         send_message(
             "UPDATE",
             {"ackid": ackid, "app_id": appid, "jobid": jobid, "status": "i"},
         )
+    def _upload_install_logs():
+        with _open_confined_dir_fd(
+            Path("/opt/cluster/installs"), (appid_str,)
+        ) as install_fd:
+            _upload_log_files(
+                {gcs_tgt_out: spack_stdout, gcs_tgt_err: spack_stderr},
+                dir_fd=install_fd,
+            )
+
     while state in ["RUNNING"]:
         time.sleep(30)
         state = _slurm_get_job_state(jobid)
         try:
-            _upload_log_files(
-                {gcs_tgt_out: spack_stdout, gcs_tgt_err: spack_stderr}
-            )
+            _upload_install_logs()
         except Exception as err:
             logger.error(
                 "Failed to upload log files for %s:%s",
-                appid,
+                appid_str,
                 app_name,
                 exc_info=err,
             )
     logger.info(
-        "Job for %s:%s completed with result %s", appid, app_name, state
+        "Job for %s:%s completed with result %s", appid_str, app_name, state
     )
     status = "r" if state in ["COMPLETED", "COMPLETING"] else "e"
     final_update = {"ackid": ackid, "app_id": appid, "status": status}
     if status == "r":
         final_update.update(
-            _spack_confirm_install(
-                app_name, f"/opt/cluster/installs/{appid}/{app_name}.out"
-            )
+            _spack_confirm_install(app_name, spack_stdout, app_id_str=appid_str)
         )
     logger.info(
         "Uploading log files for %s:%s - (state: %s)",
-        appid,
+        appid_str,
         app_name,
         final_update["status"],
     )
     try:
-        _upload_log_files(
-            {gcs_tgt_out: spack_stdout, gcs_tgt_err: spack_stderr}
-        )
+        _upload_install_logs()
     except Exception as err:
         logger.error("Failed to upload log files", exc_info=err)
     send_message("ACK", final_update)
 
 
 def _install_submit_job(app_id, partition, name, **message):
-    build_dir = Path("/opt/cluster/installs") / str(app_id)
-    build_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        app_id_str = _validate_install_inputs(app_id, partition, name)
+        (
+            install_uid,
+            install_gid,
+            install_user,
+            install_group,
+        ) = _resolve_install_identity()
+        build_dir = _prepare_install_dir(
+            app_id_str, install_uid, install_gid
+        )
 
-    outfile = build_dir / f"{name}.out"
-    errfile = build_dir / f"{name}.err"
+        outfile = build_dir / "install.out"
+        errfile = build_dir / "install.err"
 
-    install_script = _make_run_script(
-        build_dir, 0, 0, message["install_script"]
-    )
-    if not install_script:
-        return (None, install_script, "Job not in recognized format")
+        raw_install_script = message.get("install_script", "")
+        if not isinstance(raw_install_script, str) or not raw_install_script:
+            return (None, "", "Missing install_script")
+        with _open_confined_dir_fd(
+            Path("/opt/cluster/installs"), (app_id_str,)
+        ) as build_dir_fd:
+            install_script = _make_run_script(
+                build_dir,
+                install_uid,
+                install_gid,
+                raw_install_script,
+                dir_fd=build_dir_fd,
+            )
+        if not install_script:
+            return (None, "", "Job not in recognized format")
 
-    script = build_dir / "install_submit.sh"
-    with script.open("w") as fileh:
-        fileh.write(
-            f"""#!/bin/bash
+        script_body = f"""#!/bin/bash
 #SBATCH --partition={partition}
+#SBATCH --uid={install_user}
+#SBATCH --gid={install_group}
 #SBATCH --nodes=1
-#SBATCH --job-name={name}-install
+#SBATCH --job-name=app_{app_id_str}-install
 #SBATCH --output={outfile.as_posix()}
 #SBATCH --error={errfile.as_posix()}
 
-cd {build_dir.as_posix()}
+export HOME={shlex.quote(build_dir.as_posix())}
+cd {shlex.quote(build_dir.as_posix())}
 
-exec {install_script}
+{install_script}
 """
-        )
+    except Exception as err:
+        logger.error("Failed to prepare application install job: %s", err)
+        return (None, "", str(err))
 
-    # Submit job
+    # Submit job via stdin with explicit CLI --uid/--gid to prevent TOCTOU
     try:
-        proc = subprocess.run(
-            ["sbatch", script.as_posix()],
-            cwd=build_dir,
-            check=True,
-            encoding="utf-8",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+        proc = _submit_unprivileged_sbatch(
+            script_body, build_dir, install_uid, install_gid
         )
         if "Submitted batch job" in proc.stdout:
             jobid = int(proc.stdout.split()[-1])
@@ -637,21 +1059,60 @@ exec {install_script}
     except subprocess.CalledProcessError as err:
         logger.error("sbatch exception", exc_info=err)
         return (None, err.stdout, err.stderr)
+    except OSError as err:
+        logger.error("sbatch execution failed: %s", err)
+        return (None, "", str(err))
 
 
 @cb_in_thread
 def cb_install_app(message):
     """Custom application installation handler"""
 
-    appid = message["app_id"]
-    app_name = message["name"]
-    response = {"ackid": message["ackid"], "app_id": appid, "status": "e"}
+    ackid = message.get("ackid")
+    appid = message.get("app_id")
+    app_name = message.get("name")
+    partition = message.get("partition")
+    response = {"ackid": ackid, "app_id": appid, "status": "e"}
+    if not ackid:
+        logger.error("Missing ackid in INSTALL_APPLICATION message")
+        return
+    try:
+        appid_str = _validate_app_id(appid)
+    except ValueError as err:
+        logger.error("Rejected invalid INSTALL_APPLICATION app_id: %s", err)
+        send_message("ACK", response)
+        return
+
+    gcs_tgt_out = f"installs/{appid_str}/stdout"
+    gcs_tgt_err = f"installs/{appid_str}/stderr"
+
+    try:
+        _validate_install_inputs(appid, partition, app_name)
+    except ValueError as err:
+        logger.error("Rejected invalid INSTALL_APPLICATION inputs: %s", err)
+        _upload_log_blobs({gcs_tgt_err: str(err)})
+        send_message("ACK", response)
+        return
+
     logger.info(
-        "Beginning install of custom application %s:%s", appid, app_name
+        "Beginning install of custom application %s:%s", appid_str, app_name
     )
 
-    gcs_tgt_out = f"installs/{appid}/stdout"
-    gcs_tgt_err = f"installs/{appid}/stderr"
+    module_name = message.get("module_name", "")
+    module_script = message.get("module_script", "")
+    if module_name:
+        try:
+            _resolve_confined_path(
+                Path("/opt/cluster/modulefiles"), module_name
+            )
+            if module_script and not isinstance(module_script, str):
+                raise ValueError("module_script must be a string")
+        except ValueError as err:
+            logger.error("Rejected unsafe module_name %r: %s", module_name, err)
+            _upload_log_blobs({gcs_tgt_err: str(err)})
+            response["status"] = "e"
+            send_message("ACK", response)
+            return
 
     (jobid, outfile, errfile) = _install_submit_job(**message)
     if not jobid:
@@ -666,7 +1127,7 @@ def cb_install_app(message):
         response["status"] = "e"
         send_message("ACK", response)
         return
-    logger.info("Install job queued for %s:%s", appid, app_name)
+    logger.info("Install job queued for %s:%s", appid_str, app_name)
     response["status"] = "q"
     send_message("UPDATE", response)
 
@@ -675,7 +1136,7 @@ def cb_install_app(message):
         time.sleep(30)
         state = _slurm_get_job_state(jobid)
     if state == "RUNNING":
-        logger.info("Install job running for %s:%s", appid, app_name)
+        logger.info("Install job running for %s:%s", appid_str, app_name)
         response["status"] = "i"
         send_message("UPDATE", response)
     while state in ["RUNNING"]:
@@ -683,7 +1144,7 @@ def cb_install_app(message):
         state = _slurm_get_job_state(jobid)
     logger.info(
         "Install job for %s:%s completed with result %s",
-        appid,
+        appid_str,
         app_name,
         state,
     )
@@ -691,27 +1152,43 @@ def cb_install_app(message):
     response["status"] = status
     if status == "r":
         # Application installed.  Install Module file if appropriate
-        if message.get("module_name", "") and message.get("module_script", ""):
-            module_path = (
-                Path("/opt/cluster/modulefiles") / message["module_name"]
-            )
-            module_path.parent.mkdir(parents=True, exist_ok=True)
-            with module_path.open("w") as fileh:
-                fileh.write(message["module_script"])
+        if module_name and module_script:
+            try:
+                module_base = Path("/opt/cluster/modulefiles")
+                module_path = _resolve_confined_path(module_base, module_name)
+                rel_parts = PurePosixPath(module_name).parts
+                with _open_confined_dir_fd(
+                    module_base, rel_parts[:-1], create_missing=True
+                ) as parent_fd:
+                    _write_file_nofollow(
+                        module_path,
+                        module_script,
+                        mode=0o644,
+                        dir_fd=parent_fd,
+                    )
+            except (ValueError, OSError) as err:
+                logger.error(
+                    "Failed to write modulefile %r: %s", module_name, err
+                )
+                response["status"] = "e"
 
     logger.info(
         "Uploading install log files for %s:%s (state: %s)",
-        appid,
+        appid_str,
         app_name,
         response["status"],
     )
     try:
-        _upload_log_files(
-            {
-                gcs_tgt_out: f"/opt/cluster/installs/{appid}/{app_name}.out",
-                gcs_tgt_err: f"/opt/cluster/installs/{appid}/{app_name}.err",
-            }
-        )
+        with _open_confined_dir_fd(
+            Path("/opt/cluster/installs"), (appid_str,)
+        ) as install_fd:
+            _upload_log_files(
+                {
+                    gcs_tgt_out: outfile.as_posix(),
+                    gcs_tgt_err: errfile.as_posix(),
+                },
+                dir_fd=install_fd,
+            )
     except Exception as err:
         logger.error("Failed to upload log files", exc_info=err)
     send_message("ACK", response)
@@ -795,17 +1272,15 @@ fi"""
     raise NotImplementedError("Unsupported upload script_url scheme")
 
 
-def _make_run_script(job_dir, uid, gid, orig_run_script):
+def _make_run_script(job_dir, uid, gid, orig_run_script, dir_fd: int):
     text = orig_run_script.strip()
     script_url = urlparse(text)
     if text.startswith("#!"):  # Inline script
         text = text.replace("\r\n", "\n")  # Convert to UNIX line endings
         job_file = job_dir / "job.sh"
-        with job_file.open("w", encoding="utf-8") as fileh:
-            fileh.write(text)
-            fileh.write("\n")
-        job_file.chmod(0o755)
-        os.chown(job_file, uid, gid)
+        _write_file_nofollow(
+            job_file, f"{text}\n", mode=0o755, uid=uid, gid=gid, dir_fd=dir_fd
+        )
         # Return just a call to this file to execute it
         return job_file.as_posix()
 
@@ -929,9 +1404,27 @@ def _submit_job(
     if is_container_job:
         logger.debug("Applying container SBATCH lines because is_container_job=True")
 
+        for field in (
+            "container_image_uri",
+            "container_mounts",
+            "container_envvars",
+            "container_workdir",
+        ):
+            val = kwargs.get(field)
+            if val is not None and (
+                not isinstance(val, str)
+                or any(ch.isspace() or ch == "\x00" for ch in val)
+            ):
+                logger.error("Invalid container field %s: %r", field, val)
+                return (None, None, "", f"Invalid {field}")
+
         if "container_image_uri" in kwargs:
-            token = subprocess.check_output(["gcloud", "auth", "print-access-token"]).strip().decode("utf-8")
-            extra_sbatch += f"#SBATCH --container-image=docker://oauth2accesstoken:{token}@{kwargs['container_image_uri']}\n"
+            # Never embed controller service-account tokens into submit.sh.
+            # Compute nodes authenticate to Artifact Registry at pull time via
+            # Enroot's dynamic credentials using the minimal compute SA.
+            extra_sbatch += (
+                f"#SBATCH --container-image=docker://{kwargs['container_image_uri']}\n"
+            )
 
         if "container_mounts" in kwargs:
             extra_sbatch += f"#SBATCH --container-mounts={kwargs['container_mounts']}\n"
@@ -973,21 +1466,25 @@ def _submit_job(
     if kwargs.get("result_data", ""):
         upload_results += _get_upload_command(job_dir, kwargs["result_data"])
 
-    run_script = _make_run_script(job_dir, uid, gid, run_script)
-    if not run_script:
-        return (None, None, run_script, "Job not in recognized format")
-
     script = job_dir / "submit.sh"
-    with script.open("w") as fileh:
-        # Convert numbers into strings for sbatch
-        u_name = pwd.getpwuid(uid).pw_name
-        u_grname = grp.getgrgid(gid).gr_name
-        spack_setup_line = ""
-        if not is_container_job:
-            spack_setup_line = f". {spack_path}/share/spack/setup-env.sh"
+    try:
+        with _open_confined_dir_fd(
+            job_dir.parent.parent, ("jobs", _validate_app_id(job_id))
+        ) as job_dir_fd:
+            run_script = _make_run_script(
+                job_dir, uid, gid, run_script, dir_fd=job_dir_fd
+            )
+            if not run_script:
+                return (None, None, run_script, "Job not in recognized format")
 
-        fileh.write(
-            f"""#!/bin/bash
+            # Convert numbers into strings for sbatch
+            u_name = pwd.getpwuid(uid).pw_name
+            u_grname = grp.getgrgid(gid).gr_name
+            spack_setup_line = ""
+            if not is_container_job:
+                spack_setup_line = f". {spack_path}/share/spack/setup-env.sh"
+
+            script_content = f"""#!/bin/bash
 #SBATCH --partition={partition}
 #SBATCH --get-user-env
 #SBATCH --uid={u_name}
@@ -1016,17 +1513,22 @@ result=$?
 
 exit $result
 """
-        )
-    # Submit job
+            _write_file_nofollow(
+                script,
+                script_content,
+                mode=0o644,
+                uid=uid,
+                gid=gid,
+                dir_fd=job_dir_fd,
+            )
+    except (OSError, ValueError) as err:
+        logger.error("Failed to write submit script %s: %s", script, err)
+        return (None, None, "", str(err))
+    # Submit job over stdin with explicit CLI --uid/--gid so script #SBATCH
+    # lines can never override the authenticated user and sbatch never re-opens
+    # submit.sh by path as root.
     try:
-        proc = subprocess.run(
-            ["sbatch", script.as_posix()],
-            cwd=job_dir,
-            check=True,
-            encoding="utf-8",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        proc = _submit_unprivileged_sbatch(script_content, job_dir, uid, gid)
         if "Submitted batch job" in proc.stdout:
             jobid = int(proc.stdout.split()[-1])
             return (jobid, script, outfile, errfile)
@@ -1036,6 +1538,9 @@ exit $result
     except subprocess.CalledProcessError as err:
         logger.error("sbatch exception", exc_info=err)
         return (None, script, err.stdout, err.stderr)
+    except OSError as err:
+        logger.error("sbatch execution failed: %s", err)
+        return (None, script, "", str(err))
 
 
 @cb_in_thread
@@ -1064,6 +1569,15 @@ def cb_run_job(message, **kwargs):
 
     logger.info("Starting job %s:%s", jobid, message)
 
+    try:
+        jobid_str = _validate_app_id(jobid)
+    except ValueError as err:
+        logger.error("Rejected invalid RUN_JOB job_id %r: %s", jobid, err)
+        response["status"] = "e"
+        response["message"] = str(err)
+        send_message("ACK", response)
+        return
+
     if int(message["login_uid"]) == 0:
         (username, uid, gid, homedir) = ("root", 0, 0, "/home/root_jobs")
     else:
@@ -1077,15 +1591,41 @@ def cb_run_job(message, **kwargs):
             )
             response["status"] = "e"
             response["message"] = (
-                f"User {username} (uid={uid}) is not allowed to submit jobs "
-                "to this cluster"
+                f"User (login_uid={message['login_uid']}) is not allowed to "
+                "submit jobs to this cluster; grant roles/compute.osLogin or "
+                "roles/compute.osAdminLogin on the cluster project."
             )
+            try:
+                _upload_log_blobs(
+                    {f"jobs/{jobid_str}/stderr": response["message"]}
+                )
+            except Exception as upload_err:
+                logger.error(
+                    "Failed to upload error log for job %s",
+                    jobid_str,
+                    exc_info=upload_err,
+                )
             send_message("ACK", response)
             return
 
-    job_dir = Path(homedir) / "jobs" / str(jobid)
-    job_dir.mkdir(parents=True, exist_ok=True)
-    os.chown(job_dir, uid, gid)
+    try:
+        job_dir = _prepare_job_dir(homedir, jobid_str, uid, gid)
+    except (ValueError, OSError) as err:
+        logger.error(
+            "Failed to prepare job directory for job %s: %s", jobid_str, err
+        )
+        response["status"] = "e"
+        response["message"] = str(err)
+        try:
+            _upload_log_blobs({f"jobs/{jobid_str}/stderr": response["message"]})
+        except Exception as upload_err:
+            logger.error(
+                "Failed to upload error log for job %s",
+                jobid_str,
+                exc_info=upload_err,
+            )
+        send_message("ACK", response)
+        return
 
     (slurm_jobid, script_path, outfile, errfile) = _submit_job(
         uid=uid, gid=gid, job_dir=job_dir, **message
@@ -1093,13 +1633,23 @@ def cb_run_job(message, **kwargs):
     if not slurm_jobid:
         # There was an error - stdout, stderr in outfile, errfile
         logger.error("Failed to run batch submission")
-        _upload_log_blobs(
-            {
-                f"jobs/{jobid}/{script_path.name}": script_path.read_text(),
-                f"jobs/{jobid}/stdout": outfile,
-                f"jobs/{jobid}/stderr": errfile,
-            }
-        )
+        blobs = {
+            f"jobs/{jobid_str}/stdout": outfile,
+            f"jobs/{jobid_str}/stderr": errfile,
+        }
+        if script_path is not None:
+            try:
+                with _open_confined_dir_fd(
+                    Path(homedir), ("jobs", jobid_str)
+                ) as job_fd:
+                    blobs[f"jobs/{jobid_str}/{script_path.name}"] = (
+                        _read_file_nofollow(script_path, dir_fd=job_fd)
+                    )
+            except (OSError, ValueError) as err:
+                logger.warning(
+                    "Skipping unreadable submit script %s: %s", script_path, err
+                )
+        _upload_log_blobs(blobs)
         response["status"] = "e"
         send_message("ACK", response)
         return
@@ -1142,32 +1692,63 @@ def cb_run_job(message, **kwargs):
         logger.error("Unexpected error: %s", E)
 
     kpi = job_dir / "kpi.json"
-    if kpi.is_file():
-        with kpi.open("rb") as kpi_fh:
-            kpi_info = json.load(kpi_fh)
-            response.update(kpi_info)
-
-    logger.info("Uploading log files for %s", jobid)
     try:
-        _upload_log_files(
-            {
-                f"jobs/{jobid}/{script_path.name}": script_path.as_posix(),
-                f"jobs/{jobid}/stdout": Path(job_dir / "job.out").as_posix(),
-                f"jobs/{jobid}/stderr": Path(job_dir / "job.err").as_posix(),
-            }
-        )
+        with _open_confined_dir_fd(
+            Path(homedir), ("jobs", jobid_str)
+        ) as job_fd:
+            kpi_raw = _read_file_nofollow(kpi, dir_fd=job_fd, binary=True)
+    except FileNotFoundError:
+        kpi_raw = None
+    except (OSError, ValueError) as err:
+        logger.warning("Skipping unreadable kpi.json at %s: %s", kpi, err)
+        kpi_raw = None
+    if kpi_raw is not None:
+        try:
+            kpi_info = json.loads(kpi_raw)
+            if isinstance(kpi_info, dict):
+                unit = kpi_info.get("result_unit")
+                if isinstance(unit, str):
+                    response["result_unit"] = unit[:20]
+                val = kpi_info.get("result_value")
+                if val is not None and not isinstance(val, bool):
+                    val_f = float(val)
+                    if math.isfinite(val_f):
+                        response["result_value"] = val_f
+        except Exception as err:
+            logger.warning("Failed to parse kpi.json at %s: %s", kpi, err)
+
+    logger.info("Uploading log files for %s", jobid_str)
+    try:
+        with _open_confined_dir_fd(
+            Path(homedir), ("jobs", jobid_str)
+        ) as job_fd:
+            _upload_log_files(
+                {
+                    f"jobs/{jobid_str}/{script_path.name}": script_path.as_posix(),
+                    f"jobs/{jobid_str}/stdout": Path(job_dir / "job.out").as_posix(),
+                    f"jobs/{jobid_str}/stderr": Path(job_dir / "job.err").as_posix(),
+                },
+                dir_fd=job_fd,
+            )
     except Exception as err:
         logger.error("Failed to upload log files", exc_info=err)
 
     response["status"] = status
     send_message("ACK", response)
 
-    if kwargs.get("cleanup_choice", "n") in [
+    cleanup_choice = message.get(
+        "cleanup_choice", kwargs.get("cleanup_choice", "n")
+    )
+    if cleanup_choice in [
         "a",
         "s" if status == "c" else "e",
     ]:
-        # Need to empty the job dir before removing
-        shutil.rmtree(job_dir)
+        # Remove job dir without following any symlinks along ~/jobs/<id>
+        try:
+            with _open_confined_dir_fd(Path(homedir), ("jobs",)) as jobs_fd:
+                _rmtree_dir_fd(jobs_fd, jobid_str)
+        except (OSError, ValueError) as err:
+            logger.warning("Failed to clean up job dir %s: %s", job_dir, err)
 
 
 @cb_in_thread
@@ -1342,9 +1923,28 @@ def callback_handler(message):
     # Do it this way using isEnabledFor avoids the (possible expensive) repr
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug("Received message: %s", repr(message.data))
+    target = message.attributes.get("target")
+    if target != source_id:
+        logger.warning(
+            "Discarding message with unexpected target %r (expected %r)",
+            target,
+            source_id,
+        )
+        message.ack()
+        return
     cmd = message.attributes.get("command", None)
     if cmd in callback_map:
-        callback_map[cmd](json.loads(message.data))
+        try:
+            payload = json.loads(message.data)
+        except (ValueError, TypeError) as err:
+            logger.warning("Discarding malformed JSON payload: %s", err)
+            message.ack()
+            return
+        if not isinstance(payload, dict):
+            logger.warning("Discarding non-object JSON payload")
+            message.ack()
+            return
+        callback_map[cmd](payload)
     else:
         if cmd:
             logger.warning(

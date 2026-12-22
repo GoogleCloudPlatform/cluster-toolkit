@@ -331,9 +331,11 @@ func TestExecPlugin_CallerContextCutsOffRunningPlugin(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				t.Cleanup(cancel)
 				// Cancel once the plugin is running (it has recorded its pid).
+				// The fake creates the pid file before it writes the pid, so
+				// wait for the content, not just for the file.
 				go func() {
 					for ctx.Err() == nil {
-						if _, err := os.Stat(pidFile); err == nil {
+						if b, err := os.ReadFile(pidFile); err == nil && strings.TrimSpace(string(b)) != "" {
 							cancel()
 							return
 						}
@@ -361,7 +363,12 @@ func TestExecPlugin_CallerContextCutsOffRunningPlugin(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("hang mode did not record its pid: %v", readErr)
 			}
-			pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+			// Signal 0 to pid 0 probes this test's own process group and
+			// always succeeds, so a pid that does not parse must fail here.
+			pid, convErr := strconv.Atoi(strings.TrimSpace(string(b)))
+			if convErr != nil || pid <= 0 {
+				t.Fatalf("invalid pid %q in pid file: %v", b, convErr)
+			}
 			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 				t.Errorf("child %d still exists after ctx ended (kill 0 = %v)", pid, err)
 			}

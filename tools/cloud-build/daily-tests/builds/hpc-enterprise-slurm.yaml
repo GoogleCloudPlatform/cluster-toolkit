@@ -61,6 +61,7 @@ steps:
   - |
     set -eo pipefail
     BUILD_ID_SHORT=$$(echo "$BUILD_ID" | cut -c1-6)
+    OPTIONS_BUCKET="hpc-ctk1357"
 
     # Apply emergency priority only for HOTFIX triggers on same-repo hotfix-* PRs.
     if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then
@@ -84,6 +85,7 @@ steps:
     spec:
       suspend: true # Required for Kueue: the job must be created in suspended state for Kueue to manage it
       backoffLimit: 0
+      activeDeadlineSeconds: 14400
       template:
         metadata:
           annotations:
@@ -97,6 +99,8 @@ steps:
           - name: runner
             image: us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/test-runner:$BUILD_ID
             env:
+            - name: PROJECT_ID
+              value: "$PROJECT_ID"
             - name: BUILD_ID
               value: "$BUILD_ID"
             - name: ANSIBLE_HOST_KEY_CHECKING
@@ -107,6 +111,31 @@ steps:
               value: "${_TEST_PREFIX}"
             - name: GCLUSTER_GCS_PATH
               value: "$$GCLUSTER_GCS_PATH"
+            - name: CHECK_LUSTRE
+              value: "true"
+            - name: REQUIRED_LUSTRE_GB
+              value: "36000"
+            - name: CHECK_FILESTORE
+              value: "true"
+            - name: REQUIRED_FILESTORE_GB
+              value: "5120"
+            - name: REQUIRED_FILESTORE_TIER
+              value: "BASIC_SSD"
+            # Exclude us-central1 zones to avoid capacity/quota contention on heavy enterprise-slurm runs.
+            - name: EXCLUDE_ZONES
+              value: "us-central1-a us-central1-b us-central1-c us-central1-f"
+            - name: MACHINE_TYPE
+              value: "c2d-standard-112"
+            - name: NUM_NODES
+              value: "2"
+            - name: MIN_NODES
+              value: "2"
+            - name: INSTANCE_PREFIX
+              value: "enter"
+            - name: OPTIONS_GCS_PATH
+              value: "gs://$${OPTIONS_BUCKET}/hpcoptions.txt"
+            - name: ENABLE_SPOT_FALLBACK
+              value: "true"
             - name: TRIAGE_GCS_BUCKET
               value: "$$TRIAGE_GCS_BUCKET"
             - name: TRIAGE_PROJECT_NUMBER
@@ -137,18 +166,45 @@ steps:
               bash tools/cloud-build/clear_tf_state_locks.sh tools/cloud-build/daily-tests/tests/hpc-enterprise-slurm.yml "\$$DEPLOYMENT_NAME" || true
 
               RUN_CLEANUP=true
+              echo "Sourcing wait_for_available_zone.sh to determine zone."
+              source /workspace/tools/cloud-build/wait_for_available_zone.sh
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
-              BUILD_ID_FULL=$$BUILD_ID
-              BUILD_ID_SHORT=\$${BUILD_ID_FULL:0:6}
               bash tools/add_ttl_label.sh "\$$BLUEPRINT"
               python3 tools/fix_vpc_name.py "\$$BLUEPRINT" "${_TEST_PREFIX}"
+
+              python3 -c '
+              import sys, yaml
+              path = sys.argv[1]
+              with open(path) as f:
+                  data = yaml.safe_load(f)
+              exotic = {"a2-ultragpu-8g", "a2-megagpu-16g", "h3-standard-88", "c3-highcpu-176"}
+              found = set()
+              replaced = []
+              for g in data.get("deployment_groups", []):
+                  for m in g.get("modules", []):
+                      s = m.get("settings", {})
+                      mt = s.get("machine_type")
+                      if mt in exotic:
+                          found.add(mt)
+                          s["machine_type"] = "n2-standard-2"
+                          if s.get("bandwidth_tier") == "tier_1_enabled":
+                              s["bandwidth_tier"] = "gvnic_enabled"
+                          if m.get("id") in ("a2_8_nodeset", "a2_16_nodeset"):
+                              s.pop("node_conf", None)
+                          replaced.append(m.get("id"))
+              assert found == exotic, f"Missing exotic machine types {sorted(exotic - found)} in {path}"
+              with open(path, "w") as f:
+                  yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False, width=4096)
+              print("Substituted exotic nodesets:", replaced)
+              ' "\$$BLUEPRINT"
 
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/slurm-integration-test.yml \
                 --extra-vars="test_prefix=${_TEST_PREFIX}" \
                 --extra-vars="use_fixed_vpc=true" \
                 --user="$$OSLOGIN_USER" --extra-vars="project=$PROJECT_ID build=$$BUILD_ID_SHORT full_build_id=$BUILD_ID" \
                 --extra-vars="@tools/cloud-build/daily-tests/tests/hpc-enterprise-slurm.yml" \
+                --extra-vars="region=\$$REGION zone=\$$ZONE" \
                 --extra-vars="triage_gcs_bucket_override=$$TRIAGE_GCS_BUCKET" \
                 --extra-vars="triage_project_number_override=$$TRIAGE_PROJECT_NUMBER" \
                 --extra-vars="triage_invoker_sa_override=$$TRIAGE_INVOKER_SA" \

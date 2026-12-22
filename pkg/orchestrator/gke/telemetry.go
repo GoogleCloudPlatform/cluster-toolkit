@@ -23,53 +23,37 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 )
 
-// telemetrySidecarRequested reports whether ML Diagnostics runs as the native collector sidecar: always off GKE,
-// and on GKE only when the user names a collector image (otherwise GKE's managed webhook handles it).
-func (g *GKEOrchestrator) telemetrySidecarRequested(job orchestrator.JobDefinition) bool {
+// telemetrySidecarRequested reports whether ML Diagnostics runs as the native collector sidecar on GKE:
+// only when the user names a collector image via flag or GCLUSTER_TELEMETRY_IMAGE (otherwise GKE's managed webhook handles it).
+func telemetrySidecarRequested(job orchestrator.JobDefinition, getenv func(string) string) bool {
 	if !job.MLDiagnosticsEnabled {
 		return false
 	}
-	return !g.isGKE(job.ProjectID) || strings.TrimSpace(job.MLDiagnosticsImage) != "" || ambientTelemetryImage(job) != ""
+	return strings.TrimSpace(job.MLDiagnosticsImage) != "" || k8s.AmbientTelemetryImage(job, getenv) != ""
 }
 
 // telemetrySidecarTrigger names what selected sidecar mode, so a shell-wide GCLUSTER_TELEMETRY_IMAGE that trips the
 // TPU-only check on a CPU/GPU job is visible in the error.
-func (g *GKEOrchestrator) telemetrySidecarTrigger(job orchestrator.JobDefinition) string {
-	switch {
-	case strings.TrimSpace(job.MLDiagnosticsImage) != "":
+func telemetrySidecarTrigger(job orchestrator.JobDefinition) string {
+	if strings.TrimSpace(job.MLDiagnosticsImage) != "" {
 		return "--ml-diagnostics-image"
-	case ambientTelemetryImage(job) != "":
-		return k8s.TelemetryImageEnvVar
-	default:
-		return "the non-GKE target"
 	}
+	return k8s.TelemetryImageEnvVar
 }
 
-// validateTelemetryFlags is the pure (no cluster access) preflight for the ML Diagnostics options.
-func (g *GKEOrchestrator) validateTelemetryFlags(job orchestrator.JobDefinition) error {
-	if !job.MLDiagnosticsEnabled {
-		if strings.TrimSpace(job.MLDiagnosticsImage) != "" || job.MLDiagnosticsImageSpecified || job.MLDiagnosticsTelemetryPort != 0 {
-			return fmt.Errorf("--ml-diagnostics-image and --ml-diagnostics-telemetry-port require --enable-ml-diagnostics")
-		}
-		return nil
-	}
-	if job.MLDiagnosticsTelemetryPort == 0 {
-		return nil
-	}
-	if err := k8s.ValidateTelemetryPort(job.MLDiagnosticsTelemetryPort); err != nil {
+// validateTelemetryFlags is the pure (no cluster access) preflight for the ML Diagnostics options on GKE.
+func validateTelemetryFlags(job orchestrator.JobDefinition, getenv func(string) string) error {
+	if err := k8s.ValidateK8sTelemetryFlags(job); err != nil {
 		return err
 	}
-	if !g.telemetrySidecarRequested(job) {
+	if job.MLDiagnosticsEnabled && job.MLDiagnosticsTelemetryPort != 0 && !telemetrySidecarRequested(job, getenv) {
 		return fmt.Errorf("--ml-diagnostics-telemetry-port is only supported when injecting the ML Diagnostics collector sidecar; pass --ml-diagnostics-image or set %s (or omit --ml-diagnostics-telemetry-port to use the GKE managed webhook)", k8s.TelemetryImageEnvVar)
 	}
 	return nil
 }
 
-// nonTPUTelemetryHint returns the remediation hint when native sidecar mode is triggered on a non-TPU workload.
-func (g *GKEOrchestrator) nonTPUTelemetryHint(job orchestrator.JobDefinition) string {
-	if !g.isGKE(job.ProjectID) {
-		return "omit --enable-ml-diagnostics for non-TPU workloads"
-	}
+// nonTPUTelemetryHint returns the remediation hint when native sidecar mode is triggered on a non-TPU workload on GKE.
+func nonTPUTelemetryHint(job orchestrator.JobDefinition) string {
 	if strings.TrimSpace(job.MLDiagnosticsImage) != "" {
 		return "omit --ml-diagnostics-image to use the GKE managed webhook (or omit --enable-ml-diagnostics)"
 	}
@@ -77,27 +61,21 @@ func (g *GKEOrchestrator) nonTPUTelemetryHint(job orchestrator.JobDefinition) st
 }
 
 // resolveTelemetryCollector returns the native sidecar image and metrics port for job, or an empty image when
-// GKE's managed webhook provides ML Diagnostics. Off GKE, an unnamed image is discovered from the TPU node image cache.
-func (g *GKEOrchestrator) resolveTelemetryCollector(job orchestrator.JobDefinition, isTPU bool) (string, int, error) {
-	if err := g.validateTelemetryFlags(job); err != nil {
+// GKE's managed webhook provides ML Diagnostics.
+func resolveTelemetryCollector(job orchestrator.JobDefinition, isTPU bool, getenv func(string) string) (string, int, error) {
+	if err := validateTelemetryFlags(job, getenv); err != nil {
 		return "", 0, err
 	}
-	if !g.telemetrySidecarRequested(job) {
+	if !telemetrySidecarRequested(job, getenv) {
 		return "", 0, nil
 	}
 	if !isTPU {
-		return "", 0, fmt.Errorf("ML Diagnostics collector sidecar injection (selected by %s) is only supported for TPU workloads (got compute-type=%q, machine-type=%q); %s", g.telemetrySidecarTrigger(job), job.ComputeType, job.MachineType, g.nonTPUTelemetryHint(job))
+		return "", 0, fmt.Errorf("ML Diagnostics collector sidecar injection (selected by %s) is only supported for TPU workloads (got compute-type=%q, machine-type=%q); %s", telemetrySidecarTrigger(job), job.ComputeType, job.MachineType, nonTPUTelemetryHint(job))
 	}
 	img := strings.TrimSpace(job.MLDiagnosticsImage)
 	if img == "" {
-		if img = ambientTelemetryImage(job); img != "" {
+		if img = k8s.AmbientTelemetryImage(job, getenv); img != "" {
 			logging.Info("Using ML Diagnostics collector image from %s: %s", k8s.TelemetryImageEnvVar, img)
-		}
-	}
-	if img == "" {
-		var err error
-		if img, err = k8s.DiscoverTelemetryImage(g.client.UsableKubeClient(), job.MachineType); err != nil {
-			return "", 0, err
 		}
 	}
 	return img, k8s.EffectiveTelemetryPort(img, job.MLDiagnosticsTelemetryPort), nil
