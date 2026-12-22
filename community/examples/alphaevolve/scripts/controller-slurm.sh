@@ -482,12 +482,12 @@ cleanup_apptainer_scratch
 write_container_env_file
 
 echo "Launching containerized AlphaEvolve controller via Apptainer (REST URL: ${_SLURM_REST_URL})..."
-apptainer exec --cleanenv --no-home \
-	--env HOME=/run/alphaevolve-home \
+apptainer exec --cleanenv --contain \
+	--home "${CONTROLLER_HOME_DIR}:/run/alphaevolve-home" \
+	--pwd /run/alphaevolve-home \
 	--env MPLCONFIGDIR=/run/alphaevolve-home \
 	--env-file "${ENV_FILE}" \
 	--bind "${_MOUNT_PATH}:${_MOUNT_PATH}" \
-	--bind "${CONTROLLER_HOME_DIR}:/run/alphaevolve-home:rw" \
 	--bind "${TOKEN_DIR}:/run/alphaevolve:ro" \
 	"${CONTROLLER_SIF_PATH}" \
 	/opt/venv/bin/python -m alpha_evolve.runner --mode controller "${SOURCE_DIR}" &
