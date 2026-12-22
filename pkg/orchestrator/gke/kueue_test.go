@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1207,15 +1208,30 @@ func TestCheckDynamicSlicingBlocksKueue_ReportsObservedReason(t *testing.T) {
 	})
 }
 
-func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
+func forbidPromptYesNo(t *testing.T) {
+	t.Helper()
 	origPrompt := shell.PromptYesNo
 	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
 	shell.PromptYesNo = func(string) bool {
 		t.Fatal("PromptYesNo must not be called in non-interactive mode")
 		return false
 	}
+}
 
+func assertAppliedResourceCounts(t *testing.T, applied []k8stest.AppliedObject, want map[string]int) {
+	t.Helper()
+	got := map[string]int{}
+	for _, a := range applied {
+		got[a.GVR.Resource]++
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("applied resource counts = %v, want %v", got, want)
+	}
+}
+
+func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
 	t.Run("no_clusterqueues_auto_creates_default_queues", func(t *testing.T) {
+		forbidPromptYesNo(t)
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
@@ -1236,6 +1252,7 @@ func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
 	})
 
 	t.Run("only_default_clusterqueue_auto_creates_localqueue_only", func(t *testing.T) {
+		forbidPromptYesNo(t)
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
@@ -1243,6 +1260,9 @@ func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
 			Namespace:  "ml-ns",
 			GetCounts:  map[string]int{},
 			ListCounts: map[string]int{},
+			ListErrs: map[string]error{
+				"resourceflavors": apierrors.NewForbidden(k8s.KueueGVR("v1beta2", "resourceflavors").GroupResource(), "", errors.New("forbidden")),
+			},
 			Objects: map[string][]unstructured.Unstructured{
 				"clusterqueues": {testClusterQueueObject(k8s.DefaultClusterQueue, "cpu", "memory")},
 			},
@@ -1250,20 +1270,13 @@ func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
 		orc := newTestGKEOrchestrator(&k8stest.FuncExecutor{})
 		orc.client.KubeClient = kc
 		orc.client.IsInteractiveFunc = func() bool { return false }
-		orc.capacity = map[string]flavorCapacity{"flavor-default": {CPUs: 16}}
 
 		if err := orc.ensureLocalQueueExists(k8s.DefaultLocalQueue, "ml-ns", false, false); err != nil {
 			t.Fatalf("ensureLocalQueueExists(non-interactive, only default ClusterQueue) = %v, want nil", err)
 		}
-		appliedCounts := map[string]int{}
-		for _, a := range kc.Applied {
-			appliedCounts[a.GVR.Resource]++
-		}
-		if appliedCounts["clusterqueues"] != 0 {
-			t.Errorf("expected existing default ClusterQueue to be skipped, applied=%v", appliedCounts)
-		}
-		if appliedCounts["localqueues"] != 1 {
-			t.Errorf("expected 1 LocalQueue applied in ml-ns, applied=%v", appliedCounts)
+		assertAppliedResourceCounts(t, kc.Applied, map[string]int{"localqueues": 1})
+		if kc.ListCounts["resourceflavors"] != 0 {
+			t.Errorf("expected resourceflavors not to be listed when default ClusterQueue already exists, got %d", kc.ListCounts["resourceflavors"])
 		}
 	})
 
@@ -1271,17 +1284,57 @@ func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
 		name          string
 		localQueue    string
 		explicitQueue bool
+		setup         func(*GKEOrchestrator)
 		objects       map[string][]unstructured.Unstructured
 		listErrs      map[string]error
 		wantSubstrs   []string
 	}{
+		{
+			name:       "dynamic_slicing_slice_controller_no_clusterqueues_fails_fast",
+			localQueue: k8s.DefaultLocalQueue,
+			setup: func(o *GKEOrchestrator) {
+				o.clusterDesc.AddonsConfig = &gkeAddonsConfig{
+					SliceControllerConfig: &gkeEnabledConfig{Enabled: true},
+				}
+			},
+			wantSubstrs: []string{
+				`no LocalQueues exist in namespace "ml-ns"`,
+				"Dynamic-Slicing",
+				"sliceControllerConfig.enabled",
+				"Create the Dynamic-Slicing ClusterQueue",
+				k8s.DisableKueueEnvVar + "=1",
+			},
+		},
+		{
+			name:       "dynamic_slicing_provision_only_no_clusterqueues_fails_fast",
+			localQueue: k8s.DefaultLocalQueue,
+			setup: func(o *GKEOrchestrator) {
+				o.clusterDesc.NodePools = []gkeJobNodePool{{
+					Name:            "np-ds",
+					PlacementPolicy: &gkePlacementPolicy{AcceleratorTopologyMode: "PROVISION_ONLY"},
+				}}
+			},
+			wantSubstrs: []string{
+				`no LocalQueues exist in namespace "ml-ns"`,
+				"Dynamic-Slicing",
+				"PROVISION_ONLY",
+				"Create the Dynamic-Slicing ClusterQueue",
+				k8s.DisableKueueEnvVar + "=1",
+			},
+		},
 		{
 			name:       "admin_clusterqueue_fails_fast",
 			localQueue: k8s.DefaultLocalQueue,
 			objects: map[string][]unstructured.Unstructured{
 				"clusterqueues": {testClusterQueueObject("cluster-queue", "cpu", "memory")},
 			},
-			wantSubstrs: []string{"cluster-queue", "stdin and stdout must both be terminals", "--queue <name>", k8s.DisableKueueEnvVar + "=1"},
+			wantSubstrs: []string{
+				`no LocalQueues exist in namespace "ml-ns"`,
+				"cluster-queue",
+				"stdin and stdout must both be terminals",
+				"--gke-namespace <ns> (and --queue <name>)",
+				k8s.DisableKueueEnvVar + "=1",
+			},
 		},
 		{
 			name:       "default_plus_admin_clusterqueue_fails_fast",
@@ -1292,7 +1345,13 @@ func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
 					testClusterQueueObject("team-a-cq", "cpu"),
 				},
 			},
-			wantSubstrs: []string{"default, team-a-cq", "stdin and stdout must both be terminals", "--queue <name>", k8s.DisableKueueEnvVar + "=1"},
+			wantSubstrs: []string{
+				`no LocalQueues exist in namespace "ml-ns"`,
+				"default, team-a-cq",
+				"stdin and stdout must both be terminals",
+				"--gke-namespace <ns> (and --queue <name>)",
+				k8s.DisableKueueEnvVar + "=1",
+			},
 		},
 		{
 			name:       "list_clusterqueues_forbidden_fails_closed",
@@ -1300,7 +1359,13 @@ func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
 			listErrs: map[string]error{
 				"clusterqueues": apierrors.NewForbidden(k8s.KueueGVR("v1beta2", "clusterqueues").GroupResource(), "", errors.New("forbidden")),
 			},
-			wantSubstrs: []string{"403 Forbidden", "stdin and stdout must both be terminals", "--queue <name>", k8s.DisableKueueEnvVar + "=1"},
+			wantSubstrs: []string{
+				`no LocalQueues exist in namespace "ml-ns"`,
+				"403 Forbidden",
+				"stdin and stdout must both be terminals",
+				"--gke-namespace <ns> (and --queue <name>)",
+				k8s.DisableKueueEnvVar + "=1",
+			},
 		},
 		{
 			name:       "list_clusterqueues_api_error_fails_closed",
@@ -1308,7 +1373,7 @@ func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
 			listErrs: map[string]error{
 				"clusterqueues": apierrors.NewInternalError(errors.New("apiserver unavailable")),
 			},
-			wantSubstrs: []string{"failed to inspect ClusterQueues", "apiserver unavailable"},
+			wantSubstrs: []string{`no LocalQueues exist in namespace "ml-ns"`, "failed to inspect ClusterQueues", "apiserver unavailable"},
 		},
 		{
 			name:          "explicit_missing_queue_includes_available_queues",
@@ -1321,6 +1386,7 @@ func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			forbidPromptYesNo(t)
 			kc := &k8stest.MockKubeClient{
 				Namespace: "ml-ns",
 				Objects:   tc.objects,
@@ -1329,6 +1395,9 @@ func TestEnsureLocalQueueExists_NonInteractive(t *testing.T) {
 			orc := newTestGKEOrchestrator(&k8stest.FuncExecutor{})
 			orc.client.KubeClient = kc
 			orc.client.IsInteractiveFunc = func() bool { return false }
+			if tc.setup != nil {
+				tc.setup(orc)
+			}
 
 			err := orc.ensureLocalQueueExists(tc.localQueue, "ml-ns", false, tc.explicitQueue)
 			if err == nil {

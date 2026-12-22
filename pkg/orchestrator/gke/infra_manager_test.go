@@ -2028,19 +2028,6 @@ func TestResolveClusterAddons_OutdatedKueueDeclinedBeforeJobSetInstallAndCRDPres
 }
 
 func TestResolveClusterAddons_NonInteractiveOutdatedKueueFailsFast(t *testing.T) {
-	origPrompt := shell.PromptYesNo
-	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
-	shell.PromptYesNo = func(string) bool {
-		t.Fatal("PromptYesNo must not be called in non-interactive mode")
-		return false
-	}
-	origPromptNo := shell.PromptYesNoDefaultNo
-	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
-	shell.PromptYesNoDefaultNo = func(string) bool {
-		t.Fatal("PromptYesNoDefaultNo must not be called in non-interactive mode")
-		return false
-	}
-
 	for _, tc := range []struct {
 		name           string
 		buildKubeState func() *k8stest.MockKubeClient
@@ -2067,6 +2054,13 @@ func TestResolveClusterAddons_NonInteractiveOutdatedKueueFailsFast(t *testing.T)
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			forbidPromptYesNo(t)
+			origPromptNo := shell.PromptYesNoDefaultNo
+			t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
+			shell.PromptYesNoDefaultNo = func(string) bool {
+				t.Fatal("PromptYesNoDefaultNo must not be called in non-interactive mode")
+				return false
+			}
 			canIYes := slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "yes"}}, 10)
 			mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 				"kubectl auth can-i": canIYes,

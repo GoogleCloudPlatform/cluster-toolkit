@@ -92,19 +92,22 @@ func (g *GKEOrchestrator) ensureLocalQueueNonInteractive(localQueue, ns string, 
 	clusterQueues, err := g.client.ListClusterQueues()
 	if err != nil {
 		if k8s.IsForbiddenError(err) {
-			return fmt.Errorf("LocalQueue %q does not exist in namespace %q and cluster permissions are restricted when checking existing ClusterQueues (403 Forbidden) in non-interactive mode (stdin and stdout must both be terminals). Ask your cluster administrator to create a LocalQueue in namespace %q, specify an existing queue with --queue <name>, or set %s=1 to submit without Kueue (the job is then not queued and Kueue quotas are not enforced)", localQueue, ns, ns, k8s.DisableKueueEnvVar)
+			return fmt.Errorf("no LocalQueues exist in namespace %q and cluster permissions are restricted when checking existing ClusterQueues (403 Forbidden) in non-interactive mode (stdin and stdout must both be terminals). Ask your cluster administrator to create a LocalQueue in namespace %q, switch to a namespace with an existing LocalQueue via --gke-namespace <ns> (and --queue <name>), or set %s=1 to submit without Kueue (the job is then not queued and Kueue quotas are not enforced)", ns, ns, k8s.DisableKueueEnvVar)
 		}
-		return fmt.Errorf("LocalQueue %q does not exist in namespace %q and failed to inspect ClusterQueues in non-interactive mode: %w", localQueue, ns, err)
+		return fmt.Errorf("no LocalQueues exist in namespace %q and failed to inspect ClusterQueues in non-interactive mode: %w", ns, err)
 	}
 	if canAutoCreateDefaultQueues(clusterQueues) {
 		if len(clusterQueues) == 0 {
+			if detected, reason := g.checkDynamicSlicingViaGKE(); detected {
+				return fmt.Errorf("no LocalQueues exist in namespace %q and no ClusterQueues were found, but automatic default ClusterQueue creation is blocked because the cluster is set up for Dynamic-Slicing (%s) and requires custom topology and admission check configuration. Create the Dynamic-Slicing ClusterQueue and a LocalQueue in namespace %q manually, or set %s=1 to submit without Kueue (the job is then not queued and Kueue quotas are not enforced)", ns, reason, ns, k8s.DisableKueueEnvVar)
+			}
 			logging.Info("No ClusterQueues found; automatically creating default ClusterQueue and LocalQueue '%s' in namespace '%s' (non-interactive mode).", localQueue, ns)
 		} else {
 			logging.Info("Only default ClusterQueue '%s' found; automatically creating LocalQueue '%s' in namespace '%s' (non-interactive mode).", k8s.DefaultClusterQueue, localQueue, ns)
 		}
 		return g.createDefaultQueues(localQueue, ns)
 	}
-	return fmt.Errorf("LocalQueue %q does not exist in namespace %q and existing ClusterQueues (%s) were found, so default queues cannot be created automatically in non-interactive mode (stdin and stdout must both be terminals). Specify an existing queue with --queue <name>, create a LocalQueue in namespace %q manually, or set %s=1 to submit without Kueue (the job is then not queued and Kueue quotas are not enforced)", localQueue, ns, strings.Join(clusterQueues, ", "), ns, k8s.DisableKueueEnvVar)
+	return fmt.Errorf("no LocalQueues exist in namespace %q and existing ClusterQueues (%s) were found, so default queues cannot be created automatically in non-interactive mode (stdin and stdout must both be terminals). Create a LocalQueue in namespace %q targeting one of those ClusterQueues, switch to a namespace with an existing LocalQueue via --gke-namespace <ns> (and --queue <name>), or set %s=1 to submit without Kueue (the job is then not queued and Kueue quotas are not enforced)", ns, strings.Join(clusterQueues, ", "), ns, k8s.DisableKueueEnvVar)
 }
 
 // ensureLocalQueueExists verifies that the specified LocalQueue exists in the namespace, prompting to create it if missing.
@@ -135,14 +138,8 @@ func (g *GKEOrchestrator) ensureLocalQueueExists(localQueue, ns string, discover
 	return g.createDefaultQueues(localQueue, ns)
 }
 
-// createDefaultQueues creates a LocalQueue in the target namespace and a corresponding ClusterQueue (DefaultClusterQueue).
+// createDefaultQueues creates a LocalQueue in the target namespace and, if absent, a corresponding ClusterQueue (DefaultClusterQueue) and ResourceFlavors.
 func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
-	logging.Info("Creating default ClusterQueue and LocalQueue...")
-
-	if err := g.ensureResourceFlavors(); err != nil {
-		return err
-	}
-
 	cqName := k8s.DefaultClusterQueue
 	cqExists, err := g.client.CheckClusterQueueExists(cqName)
 	if err != nil {
@@ -153,6 +150,10 @@ func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 	}
 
 	if !cqExists {
+		logging.Info("Creating default ClusterQueue and LocalQueue...")
+		if err := g.ensureResourceFlavors(); err != nil {
+			return err
+		}
 		// Render and apply ClusterQueue only if it does not already exist
 		clusterQueueBytes, err := g.renderClusterQueue(cqName)
 		if err != nil {
@@ -162,7 +163,7 @@ func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 			return k8s.WrapKueueApplyError("clusterqueue", k8s.KueueAPIVersion, err)
 		}
 	} else {
-		logging.Info("ClusterQueue '%s' already exists. Skipping ClusterQueue creation.", cqName)
+		logging.Info("ClusterQueue '%s' already exists. Skipping ClusterQueue and ResourceFlavor creation.", cqName)
 	}
 
 	// Render and apply LocalQueue
