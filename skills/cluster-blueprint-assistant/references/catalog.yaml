@@ -4619,7 +4619,7 @@ blueprints:
   - id: controller_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
     use: [controller_nodeset]
-    settings: [exclusive, partition_name, suspend_time]
+    settings: [exclusive, partition_name, resume_timeout, suspend_time]
   - id: eval_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     use: [network, eval_startup, eval_source_fs, eval_data_fs, eval_candidates_fs, eval_logs_fs, eval_meta_fs]
@@ -4627,7 +4627,7 @@ blueprints:
   - id: eval_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
     use: [eval_nodeset]
-    settings: [exclusive, partition_name, suspend_time]
+    settings: [exclusive, partition_name, resume_timeout, suspend_time]
   - id: slurm_login
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
     use: [network, login_startup]

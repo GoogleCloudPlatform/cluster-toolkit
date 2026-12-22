@@ -239,6 +239,8 @@ fi
 
 TOKEN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ae_ctrl_run.XXXXXX")"
 chmod 700 "${TOKEN_DIR}"
+CONTROLLER_HOME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ae_ctrl_home.XXXXXX")"
+chmod 700 "${CONTROLLER_HOME_DIR}"
 JWT_HOST_FILE="${TOKEN_DIR}/slurm.jwt"
 ENV_FILE="${TOKEN_DIR}/controller.env"
 REFRESHER_PID=""
@@ -261,7 +263,7 @@ cleanup() {
 	fi
 	[[ -n "${_STAGE_TMP_SIF:-}" ]] && rm -f "${_STAGE_TMP_SIF}"
 	cleanup_apptainer_scratch
-	rm -rf "${TOKEN_DIR}"
+	rm -rf "${CONTROLLER_HOME_DIR}" "${TOKEN_DIR}"
 }
 trap cleanup EXIT
 
@@ -433,11 +435,15 @@ stage_sif_image() {
 		fi
 		mv -f "${tmp_sif}" "${sif_path}" || return 1
 		_STAGE_TMP_SIF=""
-		for old_sif in "${cache_dir}/${_USER_EXPERIMENT_NAME}-${role}-"*.sif; do
-			[[ -f "${old_sif}" && "${old_sif}" != "${sif_path}" ]] || continue
-			[[ "${old_sif##*/}" =~ ^${_USER_EXPERIMENT_NAME}-${role}-[0-9a-f]{16}\.sif$ ]] || continue
-			rm -f "${old_sif}"
-		done
+		# Keep previous evaluator SIFs when in-flight jobs from a prior run still
+		# have active markers referencing them via _EVALUATOR_SIF_PATH.
+		if [[ "${role}" != "evaluator" ]] || ! compgen -G "${_MOUNT_PATH}/${_USER_EXPERIMENT_NAME}/.ae_slurm_meta/*.json" >/dev/null; then
+			for old_sif in "${cache_dir}/${_USER_EXPERIMENT_NAME}-${role}-"*.sif; do
+				[[ -f "${old_sif}" && "${old_sif}" != "${sif_path}" ]] || continue
+				[[ "${old_sif##*/}" =~ ^${_USER_EXPERIMENT_NAME}-${role}-[0-9a-f]{16}\.sif$ ]] || continue
+				rm -f "${old_sif}"
+			done
+		fi
 	else
 		echo "Reusing cached ${role} SIF image: ${sif_path}" >&2
 	fi
@@ -477,9 +483,11 @@ write_container_env_file
 
 echo "Launching containerized AlphaEvolve controller via Apptainer (REST URL: ${_SLURM_REST_URL})..."
 apptainer exec --cleanenv --no-home \
-	--env MPLCONFIGDIR=/tmp \
+	--env HOME=/run/alphaevolve-home \
+	--env MPLCONFIGDIR=/run/alphaevolve-home \
 	--env-file "${ENV_FILE}" \
 	--bind "${_MOUNT_PATH}:${_MOUNT_PATH}" \
+	--bind "${CONTROLLER_HOME_DIR}:/run/alphaevolve-home:rw" \
 	--bind "${TOKEN_DIR}:/run/alphaevolve:ro" \
 	"${CONTROLLER_SIF_PATH}" \
 	/opt/venv/bin/python -m alpha_evolve.runner --mode controller "${SOURCE_DIR}" &

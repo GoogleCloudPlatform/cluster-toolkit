@@ -43,9 +43,11 @@ vars:
   colab_machine_type: n2-standard-4
   colab_mount_path: "/data" # GCS mount path inside the Colab Enterprise runtime
   runtime_user_email: ## SET USER EMAIL (e.g. your-email@example.com) HERE ##
-  # Labels applied to the Colab Enterprise runtime template (note: changing
-  # colab_labels on an existing deployment replaces the Colab runtime VM;
-  # override to {} in a deployment file to avoid replacement on Day-2 updates).
+  # Labels applied to the Colab Enterprise runtime template. Note: changing
+  # colab_labels relative to what an existing deployment already has replaces
+  # the Colab runtime VM (ForceNew). Only override to {} if upgrading an older
+  # workspace originally deployed before these labels existed; passing {} on a
+  # workspace that already has them removes them and forces a replacement.
   colab_labels:
     goog-packaged-solution: alphaevolve
     goog-ec-src: alphaevolve-notebook

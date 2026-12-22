@@ -69,13 +69,10 @@ if command -v dnf >/dev/null 2>&1; then
 			dnf install -y --disablerepo="*" "${RPM_DIR}"/*.rpm
 	}
 	if ! install_rpms_from_cache; then
-		if [[ -f "${RPM_DIR}/.done" ]]; then
-			dnf install -y epel-release
-			dnf install -y apptainer
-		else
+		if [[ ! -f "${RPM_DIR}/.done" ]] && command -v flock >/dev/null 2>&1; then
 			exec 9>"${RPM_DIR}/.lock"
-			if command -v flock >/dev/null 2>&1 && flock -w 300 9; then
-				if ! install_rpms_from_cache; then
+			if flock -w 300 9; then
+				if [[ ! -f "${RPM_DIR}/.done" ]] || ! compgen -G "${RPM_DIR}/*.rpm" >/dev/null; then
 					dnf install -y epel-release dnf-plugins-core
 					TMP_DIR="$(mktemp -d /var/tmp/ae_rpms.XXXXXX)"
 					chmod 0700 "${TMP_DIR}"
@@ -83,15 +80,16 @@ if command -v dnf >/dev/null 2>&1; then
 						compgen -G "${TMP_DIR}/*.rpm" >/dev/null &&
 						dnf install -y --disablerepo="*" "${TMP_DIR}"/*.rpm; then
 						stage_pkg_cache "${TMP_DIR}" rpm "${RPM_DIR}"
-					else
-						dnf install -y apptainer
 					fi
 				fi
-			else
-				dnf install -y epel-release
-				dnf install -y apptainer
 			fi
 			exec 9>&-
+		fi
+		if ! command -v apptainer >/dev/null 2>&1; then
+			install_rpms_from_cache || {
+				dnf install -y epel-release
+				dnf install -y apptainer
+			}
 		fi
 	fi
 elif command -v apt-get >/dev/null 2>&1; then
@@ -110,13 +108,10 @@ elif command -v apt-get >/dev/null 2>&1; then
 			apt-get "${APT_OPTS[@]}" install -y -qq --no-download "${DEB_DIR}"/*.deb
 	}
 	if ! install_debs_from_cache; then
-		if [[ -f "${DEB_DIR}/.done" ]]; then
-			enable_apptainer_ppa
-			apt-get "${APT_OPTS[@]}" install -y -qq apptainer
-		else
+		if [[ ! -f "${DEB_DIR}/.done" ]] && command -v flock >/dev/null 2>&1; then
 			exec 9>"${DEB_DIR}/.lock"
-			if command -v flock >/dev/null 2>&1 && flock -w 300 9; then
-				if ! install_debs_from_cache; then
+			if flock -w 300 9; then
+				if [[ ! -f "${DEB_DIR}/.done" ]] || ! compgen -G "${DEB_DIR}/*.deb" >/dev/null; then
 					TMP_DIR="$(mktemp -d /var/tmp/ae_debs.XXXXXX)"
 					chmod 0755 "${TMP_DIR}"
 					mkdir -m 0755 "${TMP_DIR}/partial"
@@ -126,15 +121,16 @@ elif command -v apt-get >/dev/null 2>&1; then
 						compgen -G "${TMP_DIR}/*.deb" >/dev/null &&
 						apt-get "${APT_OPTS[@]}" install -y -qq --no-download "${TMP_DIR}"/*.deb; then
 						stage_pkg_cache "${TMP_DIR}" deb "${DEB_DIR}"
-					else
-						apt-get "${APT_OPTS[@]}" install -y -qq apptainer
 					fi
 				fi
-			else
-				enable_apptainer_ppa
-				apt-get "${APT_OPTS[@]}" install -y -qq apptainer
 			fi
 			exec 9>&-
+		fi
+		if ! command -v apptainer >/dev/null 2>&1; then
+			install_debs_from_cache || {
+				enable_apptainer_ppa
+				apt-get "${APT_OPTS[@]}" install -y -qq apptainer
+			}
 		fi
 	fi
 else

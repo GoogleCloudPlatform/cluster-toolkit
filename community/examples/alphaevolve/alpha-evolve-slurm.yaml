@@ -502,6 +502,7 @@ deployment_groups:
       partition_name: aectrl
       exclusive: false
       suspend_time: 300
+      resume_timeout: 1000
 
   - id: eval_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
@@ -536,6 +537,7 @@ deployment_groups:
       partition_name: $(vars.slurm_partition)
       exclusive: $(vars.eval_partition_exclusive)
       suspend_time: $(vars.eval_partition_suspend_time)
+      resume_timeout: 1000
 
   - id: slurm_login
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
