@@ -156,14 +156,23 @@ def resolve_changed_skills_detailed(
         return ChangedSkills(core=(), community=(), global_trigger=False)
     mb = _git_q(["merge-base", ref, "HEAD"])
     mb_sha = mb.stdout.splitlines()[0].strip() if (mb.returncode == 0 and mb.stdout.strip()) else ""
-    diff = _git_q(
-        ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", mb_sha, "HEAD"]
-        if mb_sha
-        else ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", ref, "HEAD"]
+    diff = subprocess.run(
+        [
+            "git", "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "-z",
+            mb_sha or ref, "HEAD",
+        ],
+        cwd=root, capture_output=True, check=False,
     )
     if diff.returncode != 0:
         return None
-    changed = [ln.strip().replace("\\", "/") for ln in diff.stdout.splitlines() if ln.strip()]
+    changed: List[str] = []
+    for raw_p in diff.stdout.split(b"\x00"):
+        if not raw_p:
+            continue
+        try:
+            changed.append(raw_p.decode("utf-8"))
+        except UnicodeDecodeError:
+            return None
     if not changed:
         return ChangedSkills(core=(), community=(), global_trigger=False)
     ignored_exact = {

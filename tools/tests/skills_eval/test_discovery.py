@@ -188,8 +188,14 @@ class TestDiscovery(unittest.TestCase):
         self.assertIn('[ "${EVAL_CASES}" = "all" ] && [ "${SKILL_SCOPE}" != "community" ]', cb_yaml)
         self.assertIn('_SKILL_SCOPE: "core"', cb_yaml)
         self.assertIn('git fetch --unshallow --no-tags origin "$${HEAD_SHA}"', cb_yaml)
-        self.assertIn('git remote set-url origin', cb_yaml)
-        self.assertIn('git update-ref -d "refs/remotes/origin/$${TARGET_BASE}"', cb_yaml)
+        self.assertIn('|| git fetch --unshallow --no-tags origin', cb_yaml)
+        self.assertIn('git remote set-url origin "$${CANONICAL_REPO}"', cb_yaml)
+        self.assertIn('refs/ctk-canonical/base', cb_yaml)
+        self.assertIn('TARGET_BASE="${TARGET_BASE#origin/}"', cb_yaml)
+        self.assertLess(
+            cb_yaml.index('git fetch --unshallow --no-tags origin "$${HEAD_SHA}"'),
+            cb_yaml.index('git remote set-url origin "$${CANONICAL_REPO}"'),
+        )
         self.assertIn('elif [ "${SKILL_SCOPE}" != "core" ]; then', cb_yaml)
         triggers = dict(
             re.findall(
@@ -209,7 +215,11 @@ class TestDiscovery(unittest.TestCase):
         self.assertTrue("skills-eval-runner@" in tf_text and "roles/serviceusage.serviceUsageConsumer" in tf_text and "roles/storage.objectUser" in tf_text and "roles/storage.legacyBucketReader" in tf_text)
         wf_data = yaml.safe_load(Path(REPO_ROOT, ".github", "workflows", "skills-lint.yml").read_text(encoding="utf-8"))
         wf_on = wf_data.get("on") or wf_data.get(True)
-        non_cb = {p for p in tf_included if not p.startswith("tools/cloud-build/")} | {"community/skills", "community/skills/**"}
+        non_cb = {p for p in tf_included if not p.startswith("tools/cloud-build/")} | {
+            "community/skills",
+            "community/skills/**",
+            "tools/tests/fixtures/semantic_audit_adversarial/**",
+        }
         self.assertTrue(non_cb.issubset(set(wf_on["pull_request"]["paths"])) and non_cb.issubset(set(wf_on["push"]["paths"])))
         pc_data = yaml.safe_load(Path(REPO_ROOT, ".pre-commit-config.yaml").read_text(encoding="utf-8"))
         pc_hooks = {h["id"]: h for r in pc_data["repos"] for h in r["hooks"]}
@@ -390,6 +400,34 @@ class TestDiscovery(unittest.TestCase):
             self.assertTrue(p_orph.returncode == 1 and "Missing SKILL.md" in p_orph.stdout, p_orph.stdout)
             p_orph_all = _rcli("--repo-root", gr, "--all", "--lint-only")
             self.assertTrue(p_orph_all.returncode == 1 and "Missing SKILL.md" in p_orph_all.stdout, p_orph_all.stdout)
+
+            # Adversarial POSIX filenames (backslash, newline, trailing space) cannot bypass --changed-from.
+            if os.name == "posix":
+                for branch_tag, rel_bad in (
+                    ("comm-backslash", "community/skills/rogue\\v1/SKILL.md"),
+                    ("comm-newline", "community/skills/rogue\npwn/SKILL.md"),
+                    ("comm-trail-space", "community/skills/rogue "),
+                    ("core-backslash-orphan", "skills/rogue\\v1/payload.py"),
+                ):
+                    _g("checkout", "-B", branch_tag, "main")
+                    self._write(os.path.join(gr, *rel_bad.split("/")), "---\nname: x\ndescription: d\n---\n")
+                    _g("add", "-A")
+                    _g("commit", "-m", branch_tag)
+                    det = resolve_changed_skills_detailed("main", repo_root=gr)
+                    self.assertTrue(bool(det and (det.core or det.community)), f"{branch_tag} returned {det}")
+                    p_audit = _rcli("--repo-root", gr, "--changed-from", "main", "--semantic-audit-only", "--project", "test-proj")
+                    self.assertEqual(p_audit.returncode, 1, f"{branch_tag}: {p_audit.stdout}{p_audit.stderr}")
+            if sys.platform.startswith("linux"):
+                _g("checkout", "-B", "comm-nonutf8", "main")
+                bad_dir = os.path.join(os.fsencode(gr), b"community", b"skills", b"evil\xff")
+                os.makedirs(bad_dir, exist_ok=True)
+                with open(os.path.join(bad_dir, b"SKILL.md"), "wb") as bf:
+                    bf.write(b"---\nname: evil\ndescription: d\n---\n")
+                _g("add", "-A")
+                _g("commit", "-m", "comm-nonutf8")
+                self.assertIsNone(resolve_changed_skills_detailed("main", repo_root=gr))
+                self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "main", "--semantic-audit-only", "--project", "test-proj").returncode, 2)
+                self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only").returncode, 2)
 
             # Deleting SKILL.md while leaving another file behind under community/skills/comm-a/ is caught as an orphan dir.
             _g("checkout", "-B", "comm-del-skillmd", "main")

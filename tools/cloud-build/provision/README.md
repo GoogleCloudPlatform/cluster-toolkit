@@ -157,11 +157,12 @@ onto the updated `pr-skills-live-eval.yaml`.
 
 - `PR-skills-safety-audit` uses an inline Terraform `build {}` block matching
   all PR branches (`branch = ".*"`). It unshallows the PR `HEAD` commit,
-  fetches trusted `tools/run_eval.py` and `tools/skills_eval/` from
-  `origin/${_TRUSTED_BRANCH}` (`develop`) via `git archive`, diffs against
-  `origin/${_BASE_BRANCH}` (defaulting to `_TRUSTED_BRANCH`), and reads PR
-  skill files strictly via `git archive HEAD` without executing PR-HEAD YAML,
-  Python, Makefile, or Go code.
+  repoints `origin` to `GoogleCloudPlatform/cluster-toolkit.git`, fetches
+  trusted `tools/run_eval.py` and `tools/skills_eval/` from `_TRUSTED_BRANCH`
+  (`develop`) into `refs/ctk-canonical/trusted` via `git archive`, diffs against
+  `_BASE_BRANCH` (defaulting to `_TRUSTED_BRANCH`), and reads PR skill files
+  strictly via `git archive HEAD` without executing PR-HEAD YAML, Python,
+  Makefile, or Go code.
 - `PR-community-skills-live-eval` is approval-gated (`approval_required = true`)
   and tests only directly modified community skills (`_SKILL_SCOPE = "community"`).
   Wait until `PR-skills-safety-audit` passes and review the PR diff (including

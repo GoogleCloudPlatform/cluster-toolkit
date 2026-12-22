@@ -173,33 +173,35 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
           echo "[ERROR] /workspace is not a git checkout; failing closed." >&2
           exit 1
         fi
-        git remote get-url origin >/dev/null 2>&1 || git remote add origin \
-          https://github.com/GoogleCloudPlatform/cluster-toolkit.git
+        CANONICAL_REPO="https://github.com/GoogleCloudPlatform/cluster-toolkit.git"
+        git remote get-url origin >/dev/null 2>&1 || git remote add origin "$${CANONICAL_REPO}"
         TRUSTED_BRANCH="$${_TRUSTED_BRANCH:-develop}"
+        TRUSTED_BRANCH="$${TRUSTED_BRANCH#origin/}"
         TARGET_BASE="$${_BASE_BRANCH:-$${TRUSTED_BRANCH}}"
         TARGET_BASE="$${TARGET_BASE#origin/}"
         HEAD_SHA="$${COMMIT_SHA:-$(git rev-parse HEAD)}"
         if [ -f .git/shallow ]; then
-          git fetch --unshallow --no-tags origin \
-            "$${HEAD_SHA}" \
-            "+refs/heads/$${TRUSTED_BRANCH}:refs/remotes/origin/$${TRUSTED_BRANCH}"
-        else
-          git fetch --no-tags origin \
-            "+refs/heads/$${TRUSTED_BRANCH}:refs/remotes/origin/$${TRUSTED_BRANCH}"
+          git fetch --unshallow --no-tags origin "$${HEAD_SHA}"
         fi
+        git remote set-url origin "$${CANONICAL_REPO}"
+        git for-each-ref --format='delete %(refname)' refs/ctk-canonical | git update-ref --stdin
+        git fetch --no-tags origin \
+          "+refs/heads/$${TRUSTED_BRANCH}:refs/ctk-canonical/trusted"
+        BASE_REF="refs/ctk-canonical/trusted"
         if [ "$${TARGET_BASE}" != "$${TRUSTED_BRANCH}" ]; then
           git fetch --no-tags origin \
-            "+refs/heads/$${TARGET_BASE}:refs/remotes/origin/$${TARGET_BASE}"
+            "+refs/heads/$${TARGET_BASE}:refs/ctk-canonical/base"
+          BASE_REF="refs/ctk-canonical/base"
         fi
         rm -rf /tmp/trusted-audit
         mkdir -p /tmp/trusted-audit
-        git archive --format=tar "origin/$${TRUSTED_BRANCH}" \
+        git archive --format=tar "refs/ctk-canonical/trusted" \
           -- tools/run_eval.py tools/skills_eval \
           | tar -xf - -C /tmp/trusted-audit
         cd /tmp/trusted-audit
         PYTHONPATH=/tmp/trusted-audit python3 -u /tmp/trusted-audit/tools/run_eval.py \
           --repo-root /workspace \
-          --changed-from "origin/$${TARGET_BASE}" \
+          --changed-from "$${BASE_REF}" \
           --semantic-audit-only \
           --project "$PROJECT_ID" \
           --concurrency "$${_AUDIT_CONCURRENCY:-4}" \

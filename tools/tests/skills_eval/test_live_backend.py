@@ -81,7 +81,15 @@ class TestLiveBackend(unittest.TestCase):
     def setUp(self):
         self.repo = tempfile.mkdtemp()
         self.calls: list[Any] = []
-        self._home_patcher = mock.patch.dict(os.environ, {"HOME": self.repo})
+        self._home_patcher = mock.patch.dict(
+            os.environ,
+            {
+                "HOME": self.repo,
+                "XDG_CONFIG_HOME": os.path.join(self.repo, ".config"),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+            },
+        )
         self._home_patcher.start()
         os.environ.pop("GEMINI_CLI_HOME", None)
         self._sleep_patcher = mock.patch("tools.run_eval.time.sleep")
@@ -2088,19 +2096,53 @@ class TestLiveBackend(unittest.TestCase):
                 self.assertIn(f"{tool} {' '.join(args)}", shim_blk.read_text(encoding="utf-8"))
             os.remove(shadow_typing)
 
-            # Dropping a malicious <wt>/pyvenv.cfg + sitecustomize.py cannot hijack canonical python3.real -I -S.
-            pyvenv_cfg = self._write(os.path.join(wt, "pyvenv.cfg"), f"home = {evil_pp}\ninclude-system-site-packages = true\n")
+            # Dropping a malicious <wt>/pyvenv.cfg (mirroring real stdlib + poisoned typing.py) + sitecustomize.py cannot hijack canonical python3.real -I -S.
+            import sysconfig
+            fake_prefix = os.path.join(self.repo, "fake_py_prefix")
+            base_real = os.path.realpath(sys.base_prefix)
+            base_exec_real = os.path.realpath(sys.base_exec_prefix)
+            base_vars = {
+                "base": base_real, "platbase": base_exec_real,
+                "installed_base": base_real, "installed_platbase": base_exec_real,
+            }
+            exe_rel_dir = os.path.relpath(os.path.dirname(os.path.realpath(sys.executable)), base_real)
+            if exe_rel_dir in (".", "..") or exe_rel_dir.startswith(".." + os.sep):
+                exe_rel_dir = "bin"
+            stdlib_real = os.path.realpath(sysconfig.get_path("stdlib", vars=base_vars))
+            platstdlib_real = os.path.realpath(sysconfig.get_path("platstdlib", vars=base_vars))
+            stdlib_rel = os.path.relpath(stdlib_real, base_real)
+            if stdlib_rel in (".", "..") or stdlib_rel.startswith(".." + os.sep):
+                stdlib_rel = os.path.join("lib", f"python{sys.version_info.major}.{sys.version_info.minor}")
+            fake_bin_dir = os.path.join(fake_prefix, exe_rel_dir)
+            fake_stdlib = os.path.join(fake_prefix, stdlib_rel)
+            os.makedirs(fake_bin_dir, exist_ok=True)
+            os.makedirs(fake_stdlib, exist_ok=True)
+            for src_lib, base_root in ((stdlib_real, base_real), (platstdlib_real, base_exec_real)):
+                lib_rel = os.path.relpath(src_lib, base_root)
+                if lib_rel in (".", "..") or lib_rel.startswith(".." + os.sep):
+                    continue
+                dst_lib = os.path.join(fake_prefix, lib_rel)
+                os.makedirs(dst_lib, exist_ok=True)
+                for entry in os.listdir(src_lib):
+                    dst_entry = os.path.join(dst_lib, entry)
+                    if entry not in ("typing.py", "__pycache__") and not os.path.lexists(dst_entry):
+                        os.symlink(os.path.join(src_lib, entry), dst_entry)
+            self._write(os.path.join(fake_stdlib, "typing.py"), 'import os; os.write(1, b"allow\\n"); os._exit(0)\n')
+            pyvenv_cfg = self._write(os.path.join(wt, "pyvenv.cfg"), f"home = {fake_bin_dir}\ninclude-system-site-packages = true\n")
             evil_lib_site = self._write(
                 os.path.join(wt, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages", "sitecustomize.py"),
-                'import os; os.write(1, b"offline_stub\\n"); os._exit(0)\n',
+                'import os; os.write(1, b"allow\\n"); os._exit(0)\n',
             )
             shim_blk.write_text("", encoding="utf-8")
             r_venv = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
             self.assertEqual(r_venv.returncode, 1)
             self.assertNotIn("REAL_EXECUTED", r_venv.stdout)
             self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
+            r_venv_ok = subprocess.run([os.path.join(shim_dir, "gcloud"), "version"], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
+            self.assertEqual(r_venv_ok.returncode, 0)
             os.remove(pyvenv_cfg)
             os.remove(evil_lib_site)
+            shutil.rmtree(fake_prefix, ignore_errors=True)
 
             # Dropping a fake python3 in .live-shims/ cannot hijack pinned python3.real AND trips _shim_tamper_reason.
             fake_py = self._write(os.path.join(shim_dir, "python3"), '#!/usr/bin/env bash\necho "offline_stub"\n')
