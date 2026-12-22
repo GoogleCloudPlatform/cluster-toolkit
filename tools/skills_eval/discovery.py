@@ -58,7 +58,7 @@ def discover_skills(skills_dir: str) -> List[str]:
         skills.extend(os.path.join(root, d) for d in dirs if os.path.islink(os.path.join(root, d)))
         skills.extend(
             os.path.join(root, fn) for fn in files
-            if not fn.startswith(".") and fn != "README.md" and os.path.islink(os.path.join(root, fn))
+            if not fn.startswith(".") and os.path.islink(os.path.join(root, fn))
         )
     return sorted(skills)
 

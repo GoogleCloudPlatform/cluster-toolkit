@@ -724,20 +724,13 @@ class LiveCLIEvaluatorBackend:
         return shim_dir
 
     def _custom_community_rel_root(self) -> Optional[str]:
-        if not self.community_dir or os.path.normpath(self.community_dir) == ".":
+        if not self.community_dir:
             return None
-        c_cand = (
-            self.community_dir
-            if (os.path.isabs(self.community_dir) or os.path.lexists(self.community_dir))
-            else os.path.join(self.repo_root, self.community_dir)
+        rel = resolve_skill_rel_path(
+            self.community_dir, repo_root=self.repo_root, community_dir=self.community_dir, preserve_custom_dir=True
         )
-        c_abs, r_real = os.path.realpath(c_cand), os.path.realpath(self.repo_root)
-        if os.path.normcase(os.path.splitdrive(c_abs)[0]) != os.path.normcase(os.path.splitdrive(r_real)[0]):
-            return None
-        rel = os.path.relpath(c_abs, r_real).replace("\\", "/").strip("/")
-        if not rel or rel.lower() in (".", "skills", "community/skills") or rel.startswith(".."):
-            return None
-        return rel
+        low = rel.lower()
+        return None if (low in ("skills", "community/skills") or low.startswith(("skills/", "community/skills/"))) else rel
 
     def _resolve_skill_rel_dir(self, skill_name: str, skill_path: Optional[str] = None) -> str:
         sp = skill_path or self.skill_path

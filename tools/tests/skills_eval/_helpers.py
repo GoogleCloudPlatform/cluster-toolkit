@@ -59,7 +59,13 @@ def write_file(path: str, content: str) -> str:
 def init_git_repo(gr: str, files: dict[str, str]) -> Callable[..., subprocess.CompletedProcess[str]]:
     os.makedirs(gr, exist_ok=True)
     _g = lambda *gargs: subprocess.run(["git", *gargs], cwd=gr, check=True, capture_output=True, text=True)
-    for init_args in (["init", "-b", "main"], ["config", "user.email", "t@e.com"], ["config", "user.name", "T"], ["config", "commit.gpgsign", "false"]):
+    for init_args in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "t@e.com"],
+        ["config", "user.name", "T"],
+        ["config", "commit.gpgsign", "false"],
+        ["config", "core.excludesFile", os.devnull],
+    ):
         _g(*init_args)
     for rel, body in files.items():
         write_file(os.path.join(gr, rel), body)

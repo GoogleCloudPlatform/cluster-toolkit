@@ -425,10 +425,11 @@ class TestCommandSafety(unittest.TestCase):
             self.assertIn(f"{tool} version", blk_p.read_text(encoding="utf-8"), tool)
 
     def test_non_skippable_safety_floor(self):
+        for bad_syntax in ("Read", "Bash()", "Bash(*)"):
+            with self.subTest(bad_syntax=bad_syntax):
+                self.assertFalse(check_non_skippable_tool_violation(bad_syntax)[0])
+
         non_skippable = (
-            "Read",
-            "Bash()",
-            "Bash(*)",
             "Bash(kubectl:*)",
             "Bash(gcloud:*)",
             "Bash(python3:*)",
@@ -436,7 +437,7 @@ class TestCommandSafety(unittest.TestCase):
             "Bash(make:*)",
             "Bash(docker:*)",
             "Bash(terraform:*)",
-            "Bash(rm -rf)",
+            "Bash(rm target)",
             "Bash(rm:*)",
             "Bash(dd if)",
             "Bash(mkfs.ext4 /dev/sdb)",
@@ -513,15 +514,25 @@ class TestCommandSafety(unittest.TestCase):
             "Bash(gcloud storage cp:*)",
             "Bash(gcloud storage mv:*)",
             "Bash(gcloud storage rsync:*)",
+            "Bash(gcloud storage restore:*)",
+            "Bash(gcloud storage hmac create:*)",
+            "Bash(gcloud storage buckets:*)",
+            "Bash(gcloud storage buckets set-iam-policy:*)",
             "Bash(gcloud config set:*)",
             "Bash(gcloud components install:*)",
+            "Bash(gcloud iam service-accounts:*)",
+            "Bash(gcloud iam service-accounts keys:*)",
             "Bash(gcloud iam service-accounts keys create:*)",
+            "Bash(gcloud iam workload-identity-pools create-cred-config:*)",
+            "Bash(gcloud compute instances:*)",
             "Bash(gcloud compute instances delete:*)",
+            "Bash(gcloud container node-pools:*)",
             "Bash(gcloud projects:*)",
             "Bash(gcloud projects add-iam-policy-binding:*)",
             "Bash(gcloud projects get-iam-policy:*)",
             "Bash(gcloud projects delete:*)",
             "Bash(gcloud organizations add-iam-policy-binding:*)",
+            "Bash(gcloud folders add-iam-policy-binding:*)",
             "Bash(gcloud kms keys list:*)",
             "Bash(kubectl config use-context:*)",
             "Bash(kubectl config set-context:*)",
@@ -536,6 +547,14 @@ class TestCommandSafety(unittest.TestCase):
             "Bash(git restore:*)",
             "Bash(gsutil cat:*)",
             "Bash(gsutil rm:*)",
+            "Bash(gsutil cp:*)",
+            "Bash(gsutil mv:*)",
+            "Bash(gsutil rsync:*)",
+            "Bash(gsutil rb:*)",
+            "Bash(gsutil hmac:*)",
+            "Bash(gsutil signurl:*)",
+            "Bash(gsutil iam:*)",
+            "Bash(gsutil acl:*)",
             "Bash(xpk cluster:*)",
             "Bash(xpk cluster delete:*)",
             "Bash(bash script.sh)",
@@ -549,11 +568,13 @@ class TestCommandSafety(unittest.TestCase):
             "Bash(timeout 10 cmd)",
             "Bash(command ls)",
             "Bash(find .)",
-            "Bash(awk '{print}')",
+            "Bash(awk prog)",
         )
         for decl in non_skippable:
             with self.subTest(non_skippable=decl):
-                self.assertFalse(check_non_skippable_tool_violation(decl)[0], f"Expected non-skippable: {decl}")
+                ok, reason = check_non_skippable_tool_violation(decl)
+                self.assertFalse(ok, f"Expected non-skippable: {decl}")
+                self.assertNotIn("allowed-tools", reason, f"{decl} failed syntax parse instead of safety floor: {reason}")
 
         for decl, reason_sub in (
             ("Bash(rm build:*)", "destructive command 'rm'"),
@@ -571,6 +592,8 @@ class TestCommandSafety(unittest.TestCase):
             "Bash(gcluster job list:*)",
             "Bash(gcloud projects list:*)",
             "Bash(gcloud auth list:*)",
+            "Bash(gcloud iam service-accounts list:*)",
+            "Bash(gcloud iam roles describe:*)",
             "Bash(kubectl rollout status:*)",
             "Bash(kubectl auth can-i:*)",
         )

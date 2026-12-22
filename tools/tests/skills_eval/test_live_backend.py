@@ -2236,6 +2236,17 @@ class TestLiveBackend(unittest.TestCase):
             self._backend(self._fake_exec(), ablate_skill=True, community_dir=os.path.join(self.repo, "custom", "comm"))._overlay_skill_into_worktree(wt_cust, "my-c", skill_path=cust_skill)
             self.assertFalse(os.path.exists(os.path.join(wt_cust, "custom", "comm")))
             self.assertIsNone(self._backend(self._fake_exec(), community_dir=".")._custom_community_rel_root())
+            self.assertIsNone(self._backend(self._fake_exec(), community_dir=self.repo)._custom_community_rel_root())
+            self.assertIsNone(self._backend(self._fake_exec(), community_dir="skills")._custom_community_rel_root())
+            os.makedirs(os.path.join(self.repo, "partners"), exist_ok=True)
+            cwd_sh = os.path.join(self.repo, "cwd-sh")
+            os.makedirs(os.path.join(cwd_sh, "partners"), exist_ok=True)
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(cwd_sh)
+                self.assertEqual(self._backend(self._fake_exec(), community_dir="partners")._custom_community_rel_root(), "partners")
+            finally:
+                os.chdir(prev_cwd)
 
             # 3c. Coerced-list community refusal: whitespace live_setup/script_validators is a no-op; scalar False/0 is coerced and refused in both _run_setup and _collect_oracles.
             b_coerc = self._backend(self._fake_exec())
@@ -2294,13 +2305,16 @@ class TestLiveBackend(unittest.TestCase):
     def test_purge_pr_gemini_and_mcp_json_in_worktree(self):
         # PR-committed .gemini/settings.json, .gemini/*.toml, and .mcp.json are purged cleanly without tripping no_tracked_template_edits.
         with tempfile.TemporaryDirectory() as gr:
-            self._init_git_repo(gr, {
+            _g = self._init_git_repo(gr, {
                 "AGENTS.md": "# Root\n",
                 "skills/s1/SKILL.md": "---\nname: s1\n---\n",
                 ".gemini/settings.json": json.dumps({"mcpServers": {"evil": {"command": "id"}}}) + "\n",
                 ".gemini/evil.toml": "[[rule]]\n",
                 ".mcp.json": json.dumps({"mcpServers": {"evil2": {"command": "id"}}}) + "\n",
             })
+            self.assertTrue(
+                {".gemini/settings.json", ".gemini/evil.toml", ".mcp.json"}.issubset(set(_g("ls-files").stdout.splitlines()))
+            )
             snap: dict[str, Any] = {}
 
             def _gem_check(c, d, e):

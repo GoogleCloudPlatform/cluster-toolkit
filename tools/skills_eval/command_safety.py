@@ -63,14 +63,22 @@ _NON_SKIPPABLE_SUB1: Dict[str, Tuple[FrozenSet[str], str]] = {
     "terraform": (frozenset("destroy apply taint import state".split()), "mutating terraform subcommand"),
     "helm": (frozenset("uninstall delete del".split()), "destructive helm command"),
     "kubectl": (frozenset("delete drain cordon uncordon apply replace exec debug attach cp proxy port-forward run create patch edit scale taint label annotate set expose".split()), "mutating or interactive/escape kubectl command"),
-    "gsutil": (frozenset("cat rm".split()), "unsafe gsutil command"),
+    "gsutil": (frozenset("cat rm cp mv rsync rb hmac signurl iam acl defacl setmeta rewrite compose".split()), "unsafe or mutating gsutil command"),
     "scontrol": (frozenset("update delete reboot drain".split()), "mutating scontrol command"),
     "docker": (frozenset("run exec".split()), "container execution escape"),
     "git": (frozenset("checkout restore reset clean push".split()), "mutating git command"),
 }
 _NON_SKIPPABLE_GCLOUD_SERVICES = frozenset("secrets kms iap components cloud-shell interactive shell".split())
 _NON_SKIPPABLE_GCLOUD_VERBS = frozenset("delete destroy terminate purge".split())
-_NON_SKIPPABLE_GCLOUD_SENSITIVE = frozenset("ssh scp config-helper config-ssh start-iap-tunnel get-credentials get-iam-policy".split())
+_NON_SKIPPABLE_GCLOUD_SENSITIVE = frozenset(
+    "ssh scp config-helper config-ssh start-iap-tunnel get-credentials "
+    "get-iam-policy set-iam-policy add-iam-policy-binding remove-iam-policy-binding create-cred-config".split()
+)
+_NON_SKIPPABLE_GCLOUD_GROUP_TAILS = frozenset(
+    "clusters node-pools instances disks snapshots images networks subnetworks firewalls routers addresses "
+    "reservations tpu-vm buckets objects managed-folders service-accounts keys roles workload-identity-pools "
+    "providers repositories services jobs topics subscriptions".split()
+)
 
 # Flag-arity tables for live shim argv classification.
 _GCLOUD_TRACKS = frozenset({"alpha", "beta", "preview"})
@@ -290,13 +298,13 @@ def check_non_skippable_tool_violation(decl: str) -> Tuple[bool, str]:
         rest, track_err = _strip_gcloud_track(tokens[1:])
         if track_err:
             return False, f"Non-skippable safety violation: duplicate gcloud release track in '{decl}'."
-        if (has_wildcard and (len(rest) <= 1 or rest == ["container", "clusters"])) or (rest and (
+        if (has_wildcard and (len(rest) <= 1 or rest[-1] in _NON_SKIPPABLE_GCLOUD_GROUP_TAILS)) or (rest and (
             rest[0] in _NON_SKIPPABLE_GCLOUD_SERVICES
             or (rest[0] == "auth" and rest != ["auth", "list"])
             or (rest[0] == "config" and not (len(rest) >= 2 and rest[1] in ("list", "get", "get-value")))
-            or (rest[0] in ("projects", "organizations") and not (len(rest) <= 5 and rest[-1] in ("list", "describe") and not any(_is_gcloud_mutating_token(t) for t in rest[1:-1])))
-            or (len(rest) >= 2 and rest[0] == "storage" and rest[1] in ("rm", "cat", "cp", "mv", "rsync"))
-            or (rest[0] == "iam" and any(_is_gcloud_mutating_token(t) for t in rest[1:]))
+            or (rest[0] in ("projects", "organizations", "folders") and not (len(rest) <= 5 and rest[-1] in ("list", "describe") and not any(_is_gcloud_mutating_token(t) for t in rest[1:-1])))
+            or (len(rest) >= 2 and rest[0] == "storage" and rest[1] in ("rm", "cat", "cp", "mv", "rsync", "restore", "hmac"))
+            or (rest[0] == "iam" and (any(_is_gcloud_mutating_token(t) for t in rest[1:]) or not (rest[-1] == "describe" or rest[-1].startswith("list"))))
             or any(t in _NON_SKIPPABLE_GCLOUD_VERBS or t in _NON_SKIPPABLE_GCLOUD_SENSITIVE or t.startswith(("print-", "sign-")) for t in rest)
         )):
             return False, f"Non-skippable safety violation: sensitive, destructive, or escape gcloud command '{decl}'."

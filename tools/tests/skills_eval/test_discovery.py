@@ -183,6 +183,8 @@ class TestDiscovery(unittest.TestCase):
         cb_yaml = Path(REPO_ROOT, "tools", "cloud-build", "pr-skills-live-eval.yaml").read_text(encoding="utf-8")
         cb_data = yaml.safe_load(cb_yaml)
         self.assertNotIn("_BASE_BRANCH", cb_data.get("substitutions") or {})
+        prep_step = next(s for s in cb_data["steps"] if s["id"] == "git-prepare-workspace")
+        self.assertTrue({"_BASE_BRANCH=$_BASE_BRANCH", "COMMIT_SHA=$COMMIT_SHA", "_COMPARE_REF=$_COMPARE_REF"}.issubset(set(prep_step.get("env") or [])))
         self.assertIn('[ "${EVAL_CASES}" = "all" ] && [ "${SKILL_SCOPE}" != "community" ]', cb_yaml)
         self.assertIn('_SKILL_SCOPE: "core"', cb_yaml)
         self.assertIn('git fetch --unshallow --no-tags origin "$${HEAD_SHA}"', cb_yaml)
@@ -306,8 +308,10 @@ class TestDiscovery(unittest.TestCase):
             self.assertEqual(_rcli("--repo-root", gr, "--all", "--community-only", "--lint-only").returncode, 1)
 
             # --changed-from with community included fails closed on unresolvable git ref (both --community-only and default).
-            self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "nonexistent-ref-xyz", "--community-only", "--lint-only").returncode, 2)
-            self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "nonexistent-ref-xyz", "--lint-only").returncode, 2)
+            p_bad_comm = _rcli("--repo-root", gr, "--changed-from", "nonexistent-ref-xyz", "--community-only", "--lint-only")
+            p_bad_def = _rcli("--repo-root", gr, "--changed-from", "nonexistent-ref-xyz", "--lint-only")
+            self.assertEqual((p_bad_comm.returncode, p_bad_def.returncode), (2, 2))
+            self.assertTrue("git fetch" in p_bad_def.stderr and "--core-only" in p_bad_def.stderr, p_bad_def.stderr)
 
             # HEAD == base_ref returns empty ChangedSkills (exit 0, not exit 2).
             _g("checkout", "main")
@@ -394,12 +398,17 @@ class TestDiscovery(unittest.TestCase):
             p_rel_rr = _rcli("--repo-root", gr, "--skill", "skills/core-a", "--lint-only", cwd=REPO_ROOT)
             self.assertTrue(p_rel_rr.returncode == 0 and "core-a (Lint)" in p_rel_rr.stdout, p_rel_rr.stdout)
 
-            # Internal symlink inside a discovered skill's references/ is NOT returned as a standalone skill by discover_skills.
+            # Internal symlink inside a discovered skill's references/ is NOT returned as a standalone skill by discover_skills,
+            # while a symlinked skills/README.md IS caught by discover_skills (matching --changed-from).
             _g("checkout", "-B", "core-internal-sym", "main")
             ref_target = self._write(os.path.join(gr, "skills", "core-a", "references", "guide.md"), "# Guide\n")
             os.symlink(ref_target, os.path.join(gr, "skills", "core-a", "references", "alias.md"))
             self.assertEqual([os.path.basename(p) for p in discover_skills(os.path.join(gr, "skills"))], ["core-a"])
             os.remove(os.path.join(gr, "skills", "core-a", "references", "alias.md"))
+            sym_readme = os.path.join(gr, "skills", "README.md")
+            os.symlink("../AGENTS.md", sym_readme)
+            self.assertIn(sym_readme, discover_skills(os.path.join(gr, "skills")))
+            os.remove(sym_readme)
 
             # Mutually exclusive flags exit 2; duplicate name across roots fails lint.
             self.assertEqual(_rcli("--repo-root", gr, "--all", "--core-only", "--community-only").returncode, 2)

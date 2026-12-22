@@ -21,8 +21,11 @@
 steps:
 - id: git-prepare-workspace
   name: gcr.io/cloud-builders/git
-  automapSubstitutions: true
   entrypoint: bash
+  env:
+  - '_BASE_BRANCH=$_BASE_BRANCH'
+  - 'COMMIT_SHA=$COMMIT_SHA'
+  - '_COMPARE_REF=$_COMPARE_REF'
   args:
   - -ceu
   - |

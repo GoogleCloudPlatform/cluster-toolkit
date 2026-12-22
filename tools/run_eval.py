@@ -193,18 +193,24 @@ def main() -> None:
     def _resolve_root_dir(raw_dir: str, default_rel: str) -> str:
         if raw_dir == default_rel:
             return os.path.join(repo_root, *default_rel.split("/"))
-        if os.path.isabs(raw_dir) or os.path.normpath(raw_dir) == ".":
+        if os.path.isabs(raw_dir):
             return raw_dir
+        norm_d = os.path.normpath(raw_dir)
+        if norm_d in (".", "..") or norm_d.startswith(".." + os.sep) or raw_dir.startswith(("./", ".\\", "../", "..\\")):
+            return os.path.abspath(raw_dir)
         cand = os.path.join(repo_root, raw_dir)
         if args.repo_root and (os.path.lexists(cand) or not os.path.lexists(raw_dir)):
             return cand
-        return cand if (not os.path.lexists(raw_dir) and os.path.lexists(cand)) else raw_dir
+        return cand if (not os.path.lexists(raw_dir) and os.path.lexists(cand)) else os.path.abspath(raw_dir)
 
     eff_skills_dir = _resolve_root_dir(args.skills_dir, "skills")
     eff_community_dir = _resolve_root_dir(args.community_dir, "community/skills")
     if args.init_eval is not None:
+        init_arg = args.init_eval
+        if init_arg and not args.repo_root and not os.path.isabs(init_arg) and os.path.lexists(init_arg):
+            init_arg = os.path.abspath(init_arg)
         try:
-            print(f"[INFO] Created starter EVAL.yaml at {scaffold_eval_yaml(args.init_eval, repo_root=repo_root, community_dir=eff_community_dir)}")
+            print(f"[INFO] Created starter EVAL.yaml at {scaffold_eval_yaml(init_arg, repo_root=repo_root, community_dir=eff_community_dir)}")
         except Exception as e:  # noqa: BLE001
             _die(str(e))
         sys.exit(0)
@@ -223,9 +229,9 @@ def main() -> None:
             for base in bases:
                 cand = os.path.join(base, t) if base else t
                 if os.path.lexists(cand):
-                    return cand
+                    return cand if base else os.path.abspath(cand)
             if is_cwd_rel:
-                return t
+                return os.path.abspath(t)
         cands = [os.path.join(d, t) for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok and os.path.lexists(os.path.join(d, t))]
         if len(cands) > 1:
             _die(f"Ambiguous skill name '{t}' exists in multiple roots: {', '.join(cands)}. Pass an explicit path.")
@@ -234,7 +240,7 @@ def main() -> None:
         if has_sep:
             return os.path.join(repo_root, t)
         if not (args.core_only or args.community_only or args.repo_root) and (os.path.islink(os.path.normpath(t)) or os.path.lexists(os.path.join(t, "SKILL.md"))):
-            return t
+            return os.path.abspath(t)
         return os.path.join(eff_community_dir if args.community_only else eff_skills_dir, t)
 
     if args.skill:
@@ -247,7 +253,10 @@ def main() -> None:
         )
         if changed is None:
             if include_community:
-                _die(f"Could not resolve git diff for --changed-from '{args.changed_from}' (community skills require a resolvable diff).")
+                _die(
+                    f"Could not resolve git diff for --changed-from '{args.changed_from}'. "
+                    "Fetch the base ref first (e.g. 'git fetch origin <branch>') or pass --core-only."
+                )
             raw_skills = discover_all_skills(eff_skills_dir, eff_community_dir, include_core=include_core, include_community=False)
         elif len(changed) == 0:
             if args.check_needs_gcluster:
@@ -275,6 +284,14 @@ def main() -> None:
         (bool(args.live and not args.check_needs_gcluster and not args.project), "--live requires --project <gcp-project-id>."),
         (not (args.skill or args.all or args.changed_from), "No skill target specified. Use --skill, --all, or --changed-from."),
         (not skills, f"No skills found in {', '.join(d for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok)}."),
+        (
+            bool(args.skill and args.core_only and any(is_community_skill_path(s, repo_root=repo_root, community_dir=eff_community_dir) for s in skills)),
+            "--core-only cannot be combined with community --skill target(s).",
+        ),
+        (
+            bool(args.skill and args.community_only and any(not is_community_skill_path(s, repo_root=repo_root, community_dir=eff_community_dir) for s in skills)),
+            "--community-only cannot be combined with non-community --skill target(s).",
+        ),
         (bool(args.eval_file and len(skills) != 1), "--eval-file requires a single --skill target."),
     ):
         if cond:

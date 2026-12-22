@@ -139,36 +139,51 @@ def _norm_parent_realpath(path: str) -> str:
     return os.path.join(os.path.realpath(parent), os.path.basename(ap)) if parent and parent != ap else os.path.realpath(ap)
 
 
+def _resolve_against_root(path: str, eff_root: str, prefer_root: bool) -> str:
+    norm = os.path.normpath(path)
+    if os.path.isabs(norm):
+        return os.path.abspath(norm)
+    is_cwd_rel = os.path.basename(norm) in ("", ".", "..") or norm.startswith(".." + os.sep) or path.startswith(("./", ".\\"))
+    repo_cand = os.path.join(eff_root, norm) if eff_root else ""
+    if repo_cand and not is_cwd_rel and ((prefer_root and os.path.lexists(repo_cand)) or not os.path.lexists(norm)):
+        return os.path.abspath(repo_cand)
+    return os.path.abspath(norm) if (is_cwd_rel or os.path.lexists(norm)) else ""
+
+
 def resolve_skill_rel_path(
     skill_path: str, repo_root: Optional[str] = None, community_dir: Optional[str] = None, *, preserve_custom_dir: bool = False
 ) -> str:
     """Return normalized POSIX relative skill path ('skills/<name>' or 'community/skills/<name>')."""
     norm = os.path.normpath(skill_path)
+    is_cwd_sp = os.path.basename(norm) in ("", ".", "..") or norm.startswith(".." + os.sep) or skill_path.startswith(("./", ".\\"))
     cwd_exists = not os.path.isabs(norm) and os.path.lexists(norm)
-    eff_root = os.path.abspath(repo_root) if repo_root else (REPO_ROOT if (os.path.isabs(norm) or cwd_exists) else "")
-    sp_abs = os.path.abspath(norm) if (os.path.isabs(norm) or cwd_exists) else (os.path.abspath(os.path.join(eff_root, norm)) if eff_root else "")
+    eff_root = os.path.abspath(repo_root) if repo_root else (REPO_ROOT if (os.path.isabs(norm) or cwd_exists or is_cwd_sp) else "")
+    sp_abs = _resolve_against_root(skill_path, eff_root, bool(repo_root))
     name = os.path.basename(sp_abs) if (sp_abs and norm in (".", "..")) else os.path.basename(norm)
     sp_norm = _norm_parent_realpath(sp_abs) if sp_abs else ""
-    if community_dir and sp_norm and os.path.normpath(community_dir) != ".":
-        c_abs = os.path.abspath(community_dir if (os.path.isabs(community_dir) or os.path.lexists(community_dir)) else (os.path.join(eff_root, community_dir) if eff_root else community_dir))
+    r_real = os.path.realpath(eff_root) if eff_root else ""
+    s_real = os.path.realpath(os.path.join(eff_root, "skills")) if eff_root else ""
+    if community_dir and sp_norm:
+        c_abs = _resolve_against_root(community_dir, eff_root, bool(repo_root)) or os.path.abspath(community_dir)
         c_norm, c_real = _norm_parent_realpath(c_abs), os.path.realpath(c_abs)
-        cand_prefix = sp_norm[: len(c_real)]
-        same_ci = False
-        if cand_prefix.lower() == c_real.lower() and (len(sp_norm) == len(c_real) or sp_norm[len(c_real)] == os.sep):
-            try:
-                same_ci = os.path.samefile(cand_prefix, c_real)
-            except OSError:
-                same_ci = False
-        if sp_norm in (c_real, c_norm) or sp_norm.startswith(c_real + os.sep) or same_ci:
-            suffix = "" if sp_norm in (c_real, c_norm) else sp_norm[len(c_real) :].lstrip(os.sep).replace("\\", "/")
-            base_prefix = "community/skills"
-            if preserve_custom_dir and eff_root:
-                r_real = os.path.realpath(eff_root)
-                if os.path.normcase(os.path.splitdrive(c_real)[0]) == os.path.normcase(os.path.splitdrive(r_real)[0]):
-                    c_rel = os.path.relpath(c_real, r_real).replace("\\", "/").strip("/")
-                    if c_rel and c_rel.lower() not in (".", "skills", "community/skills") and not c_rel.startswith(".."):
-                        base_prefix = c_rel
-            return f"{base_prefix}/{suffix}" if suffix else base_prefix
+        is_root_or_core = bool(r_real and (c_real in (r_real, s_real) or r_real.startswith(c_real.rstrip(os.sep) + os.sep)))
+        if not is_root_or_core:
+            cand_prefix = sp_norm[: len(c_real)]
+            same_ci = False
+            if cand_prefix.lower() == c_real.lower() and (len(sp_norm) == len(c_real) or sp_norm[len(c_real)] == os.sep):
+                try:
+                    same_ci = os.path.samefile(cand_prefix, c_real)
+                except OSError:
+                    same_ci = False
+            if sp_norm in (c_real, c_norm) or sp_norm.startswith(c_real + os.sep) or same_ci:
+                suffix = "" if sp_norm in (c_real, c_norm) else sp_norm[len(c_real) :].lstrip(os.sep).replace("\\", "/")
+                base_prefix = "community/skills"
+                if preserve_custom_dir and r_real:
+                    if os.path.normcase(os.path.splitdrive(c_real)[0]) == os.path.normcase(os.path.splitdrive(r_real)[0]):
+                        c_rel = os.path.relpath(c_real, r_real).replace("\\", "/").strip("/")
+                        if c_rel and c_rel.lower() not in (".", "skills", "community/skills") and not c_rel.startswith(".."):
+                            base_prefix = c_rel
+                return f"{base_prefix}/{suffix}" if suffix else base_prefix
     parts = [p for p in Path(sp_norm or norm).parts if p not in (os.sep, "", ".")]
     if eff_root and sp_norm:
         root_real = os.path.realpath(eff_root)
@@ -561,6 +576,7 @@ def lint_skill(skill_path: str, eval_file: Optional[str] = None, repo_root: Opti
         ),
         ("mode" in md and mode is not None and mode != "gated", f"Invalid metadata.mode '{mode}'; only 'gated' is supported."),
         ("domain" in md and domain is not None and (not isinstance(domain, str) or not NAME_REGEX.match(domain)), f"Invalid metadata.domain '{domain}'; must be a lowercase slug matching '{NAME_REGEX.pattern}'."),
+        (is_comm and "author" in meta, "Frontmatter field 'author' must be nested under 'metadata.author' in community skills."),
         (is_comm and (not isinstance(author, str) or not author.strip()), "Community skills must specify a non-empty string 'metadata.author'."),
         (is_comm and isinstance(author, str) and bool(_COMMUNITY_AUTHOR_BLOCKED_RE.search(author.strip())), f"Community skill metadata.author '{str(author).strip()}' cannot impersonate Google, GCP, or Cluster Toolkit. Use your personal or organization handle."),
         (not is_comm and "author" in md and author is not None and (not isinstance(author, str) or not author.strip()), "Frontmatter 'metadata.author' must be a non-empty string."),
@@ -600,7 +616,7 @@ def scaffold_eval_yaml(
     is_cwd_rel = is_dot or norm.startswith(".." + os.sep) or sp.startswith(("./", ".\\"))
     cand = os.path.join(repo_root, sp) if (repo_root and not os.path.isabs(sp) and not is_cwd_rel) else ""
     cand_is_skill = bool(cand and (os.path.islink(os.path.normpath(cand)) or os.path.lexists(os.path.join(cand, "SKILL.md"))))
-    eff_path = os.path.abspath(norm) if is_dot else (cand if (cand_is_skill or (cand and not os.path.lexists(sp) and os.path.lexists(cand))) else sp)
+    eff_path = os.path.abspath(norm) if is_dot else (cand if (cand_is_skill or (cand and not os.path.lexists(sp) and os.path.lexists(cand))) else (os.path.abspath(norm) if os.path.lexists(norm) else sp))
     if os.path.islink(os.path.normpath(eff_path)):
         raise ValueError(f"Refusing to write through symlink skill directory at {eff_path}.")
     if not os.path.isdir(eff_path):

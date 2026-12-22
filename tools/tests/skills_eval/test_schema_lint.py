@@ -372,8 +372,10 @@ class TestSchemaLint(unittest.TestCase):
             r = lint_skill(sp, repo_root=self.repo)
             self.assertTrue(not r.passed and needle in r.message, f"{extra_fm} -> {r.message}")
 
-        # Community author required + anti-impersonation checks.
+        # Community author required + top-level author forbidden + anti-impersonation checks.
         self.assertFalse(lint_skill(_make_skill(comm_root, "no-auth", "name: no-auth\ndescription: d\nstatus: stable"), repo_root=self.repo).passed)
+        r_top_auth = lint_skill(_make_skill(comm_root, "top-auth", "name: top-auth\ndescription: d\nauthor: GoogleCloudPlatform\nmetadata:\n  author: '@alice'"), repo_root=self.repo)
+        self.assertTrue(not r_top_auth.passed and "must be nested" in r_top_auth.message and "metadata.author" in r_top_auth.message, r_top_auth.message)
         for bad_author in ("Google", "GoogleCloudPlatform", "@googleteam", "Google_Team", "google-cloud", "Cluster Toolkit", "cluster-toolkit", "gcp", "@gcp", "gcp-team", "gcpteam", "gcp_team"):
             sp = _make_skill(comm_root, "imp-auth", f"name: imp-auth\ndescription: d\nmetadata:\n  author: '{bad_author}'")
             self.assertFalse(lint_skill(sp, repo_root=self.repo).passed, bad_author)
@@ -660,6 +662,64 @@ class TestSchemaLint(unittest.TestCase):
             cwd=REPO_ROOT, capture_output=True, text=True, check=False,
         )
         self.assertTrue(p_cust.returncode == 1 and "metadata.author" in p_cust.stdout, p_cust.stdout)
+
+        # --community-dir . and CWD-relative --community-dir colliding with a top-level repo dir (e.g. 'examples') both enforce community tier without --repo-root,
+        # while --community-dir <repo_root> does not misclassify core skills.
+        ext_partner = os.path.join(self.repo, "ext-partner-dir")
+        _make_skill(ext_partner, "ext-dot-c", "name: ext-dot-c\ndescription: Missing author.\nstatus: stable")
+        p_dot_comm = subprocess.run(
+            [sys.executable, run_eval_py, "--community-dir", ".", "--community-only", "--all", "--lint-only"],
+            cwd=ext_partner, capture_output=True, text=True, check=False,
+        )
+        self.assertTrue(p_dot_comm.returncode == 1 and "metadata.author" in p_dot_comm.stdout, p_dot_comm.stdout + p_dot_comm.stderr)
+        self.assertFalse(is_community_skill_path(os.path.join(self.repo, "skills", "dot-core"), repo_root=self.repo, community_dir=self.repo))
+
+        ext_coll = os.path.join(self.repo, "ext-coll-cwd")
+        _make_skill(
+            os.path.join(ext_coll, "examples"),
+            "rogue-comm",
+            "name: rogue-comm\ndescription: Missing author.\nmetadata:\n  labels:\n    - skip-tool-checks",
+        )
+        p_coll_all = subprocess.run(
+            [sys.executable, run_eval_py, "--community-dir", "examples", "--community-only", "--all", "--lint-only"],
+            cwd=ext_coll, capture_output=True, text=True, check=False,
+        )
+        self.assertTrue(p_coll_all.returncode == 1 and "skip-*" in p_coll_all.stdout, p_coll_all.stdout + p_coll_all.stderr)
+        for sk_arg in ("rogue-comm", "examples/rogue-comm"):
+            p_coll_sk = subprocess.run(
+                [sys.executable, run_eval_py, "--community-dir", "examples", "--community-only", "--skill", sk_arg, "--lint-only"],
+                cwd=ext_coll, capture_output=True, text=True, check=False,
+            )
+            self.assertTrue(p_coll_sk.returncode == 1 and "skip-*" in p_coll_sk.stdout, f"{sk_arg}: {p_coll_sk.stdout + p_coll_sk.stderr}")
+        nested_coll = _make_skill(os.path.join(ext_coll, "examples", "nested"), "bad-comm", "name: bad-comm\ndescription: d.\nmetadata:\n  author: '@alice'", eval_yaml=False)
+        p_coll_init = subprocess.run(
+            [sys.executable, run_eval_py, "--community-dir", "examples", "--init-eval", "examples/nested/bad-comm"],
+            cwd=ext_coll, capture_output=True, text=True, check=False,
+        )
+        self.assertTrue(p_coll_init.returncode == 2 and "flat direct children" in p_coll_init.stderr, p_coll_init.stdout + p_coll_init.stderr)
+        self.assertFalse(os.path.exists(os.path.join(nested_coll, "EVAL.yaml")))
+
+        # Relative community_dir with explicit repo_root prefers repo_root even if CWD has a same-named directory.
+        cwd_shadow = os.path.join(self.repo, "cwd-shadow")
+        os.makedirs(os.path.join(cwd_shadow, "partners"), exist_ok=True)
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(cwd_shadow)
+            self.assertTrue(is_community_skill_path(custom_comm_skill, repo_root=self.repo, community_dir="partners"))
+        finally:
+            os.chdir(prev_cwd)
+
+        # --core-only / --community-only reject explicit out-of-scope --skill targets.
+        p_core_comm = subprocess.run(
+            [sys.executable, run_eval_py, "--repo-root", self.repo, "--core-only", "--skill", comm_dup, "--lint-only"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertTrue(p_core_comm.returncode == 2 and "--core-only" in p_core_comm.stderr, p_core_comm.stdout + p_core_comm.stderr)
+        p_comm_core = subprocess.run(
+            [sys.executable, run_eval_py, "--repo-root", self.repo, "--community-only", "--skill", "skills/dot-core", "--lint-only"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertTrue(p_comm_core.returncode == 2 and "--community-only" in p_comm_core.stderr, p_comm_core.stdout + p_comm_core.stderr)
 
         # Symlink in skills/ pointing to community/skills/<name> still triggers duplicate-name error.
         sym_dup_target = _make_skill(os.path.join(self.repo, "community", "skills"), "sym-dup", "name: sym-dup\ndescription: d.\nmetadata:\n  author: '@alice'")
