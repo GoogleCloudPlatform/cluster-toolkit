@@ -2438,39 +2438,74 @@ func TestMissingPermissions_ViaCheckAccess(t *testing.T) {
 		orc := newMockedTestClient(mockExec)
 		kc := &k8stest.MockKubeClient{}
 		orc.KubeClient = kc
-		if got := orc.missingPermissions(addonInstallPermissionChecks); len(got) != 0 {
-			t.Errorf("missingPermissions() = %v, want empty", got)
+		got, err := orc.missingPermissions(addonInstallPermissionChecks)
+		if err != nil || len(got) != 0 {
+			t.Errorf("missingPermissions() = (%v, %v), want (nil, nil)", got, err)
 		}
 		if len(kc.AccessChecks) != len(addonInstallPermissionChecks) || len(mockExec.Calls) != 0 {
 			t.Errorf("checks=%d calls=%v, want %d checks and 0 kubectl calls", len(kc.AccessChecks), mockExec.Calls, len(addonInstallPermissionChecks))
 		}
 	})
 
-	t.Run("CheckAccess error fails closed for that check", func(t *testing.T) {
-		orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
-		orc.KubeClient = &k8stest.MockKubeClient{
-			CheckAccessFunc: func(_ context.Context, _, group, resource, _ string) (bool, error) {
-				if group == "" && resource == "namespaces" {
-					return false, errors.New("apiserver timeout")
-				}
-				return true, nil
+	t.Run("CheckAccess error fails fast without running remaining checks", func(t *testing.T) {
+		boom := errors.New("apiserver timeout")
+		kc := &k8stest.MockKubeClient{
+			CheckAccessFunc: func(context.Context, string, string, string, string) (bool, error) {
+				return false, boom
 			},
 		}
-		got := orc.missingPermissions(addonInstallPermissionChecks)
-		want := []string{"'create namespaces'"}
-		if !slices.Equal(got, want) {
-			t.Errorf("missingPermissions(error) = %v, want %v", got, want)
+		orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		orc.KubeClient = kc
+		got, err := orc.missingPermissions(addonInstallPermissionChecks)
+		if !errors.Is(err, boom) || !strings.Contains(err.Error(), "'create namespaces'") {
+			t.Errorf("missingPermissions(error) err = %v, want wrapped %v for 'create namespaces'", err, boom)
+		}
+		if len(got) != 0 || len(kc.AccessChecks) != 1 {
+			t.Errorf("missingPermissions(error) got=%v checks=%d, want empty and 1 check", got, len(kc.AccessChecks))
 		}
 	})
 
-	t.Run("uninitialized KubeClient fails closed for all checks", func(t *testing.T) {
+	t.Run("uninitialized KubeClient fails fast", func(t *testing.T) {
+		initErr := errors.New("unreadable kubeconfig")
 		orc := newTestClient(func(o *Client) {
 			o.KubeContext = "broken-ctx"
-			o.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, errors.New("unreadable kubeconfig") }
+			o.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, initErr }
 		})
-		got := orc.missingPermissions(addonInstallPermissionChecks)
-		if len(got) != len(addonInstallPermissionChecks) {
-			t.Errorf("missingPermissions(initErr) returned %d items (%v), want all %d checks", len(got), got, len(addonInstallPermissionChecks))
+		got, err := orc.missingPermissions(addonInstallPermissionChecks)
+		if !errors.Is(err, initErr) || len(got) != 0 {
+			t.Errorf("missingPermissions(initErr) = (%v, %v), want (nil, wrapped %v)", got, err, initErr)
 		}
+	})
+}
+
+func TestCheckJobSetInstallPermissions_VerificationErrorFailsFast(t *testing.T) {
+	t.Parallel()
+	t.Run("CheckAccess error", func(t *testing.T) {
+		boom := errors.New("apiserver timeout")
+		kc := &k8stest.MockKubeClient{
+			CheckAccessFunc: func(context.Context, string, string, string, string) (bool, error) {
+				return false, boom
+			},
+		}
+		orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		orc.KubeClient = kc
+		err := orc.checkJobSetInstallPermissions()
+		if !errors.Is(err, boom) || len(kc.AccessChecks) != 1 {
+			t.Fatalf("err=%v checks=%d, want wrapped %v after 1 check", err, len(kc.AccessChecks), boom)
+		}
+		assertContainsAll(t, err.Error(), []string{"failed to verify RBAC permissions to install JobSet", "'create namespaces'"}, []string{"missing RBAC permissions"})
+	})
+
+	t.Run("KubeClient init error", func(t *testing.T) {
+		initErr := errors.New("unreadable kubeconfig")
+		orc := newTestClient(func(o *Client) {
+			o.KubeContext = "broken-ctx"
+			o.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, initErr }
+		})
+		err := orc.checkJobSetInstallPermissions()
+		if !errors.Is(err, initErr) {
+			t.Fatalf("err=%v, want wrapped %v", err, initErr)
+		}
+		assertContainsAll(t, err.Error(), []string{"failed to verify RBAC permissions to install JobSet"}, []string{"missing RBAC permissions"})
 	})
 }

@@ -43,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 func testLocalQueueObject(namespace, name, clusterQueue string) unstructured.Unstructured {
@@ -790,6 +791,37 @@ func TestCheckKueueInstallPermissions_MissingPermission(t *testing.T) {
 	if !strings.Contains(err.Error(), "missing required RBAC permissions: ['create namespaces', 'create clusterroles.rbac.authorization.k8s.io']") {
 		t.Errorf("checkKueuePermissions error = %v; want aggregated missing permissions list", err)
 	}
+}
+
+func TestCheckKueueInstallPermissions_VerificationErrorFailsFast(t *testing.T) {
+	t.Parallel()
+	t.Run("CheckAccess error", func(t *testing.T) {
+		boom := errors.New("apiserver timeout")
+		kc := &k8stest.MockKubeClient{
+			CheckAccessFunc: func(context.Context, string, string, string, string) (bool, error) {
+				return false, boom
+			},
+		}
+		orc := newTestClient(func(o *Client) { o.KubeClient = kc })
+		err := orc.checkKueuePermissions("re-install", "v0.15.2")
+		if !errors.Is(err, boom) || len(kc.AccessChecks) != 1 {
+			t.Fatalf("err=%v checks=%d, want wrapped %v after 1 check", err, len(kc.AccessChecks), boom)
+		}
+		assertContainsAll(t, err.Error(), []string{"failed to verify RBAC permissions to re-install Kueue", "'create namespaces'"}, []string{"missing required RBAC permissions"})
+	})
+
+	t.Run("KubeClient init error", func(t *testing.T) {
+		initErr := errors.New("unreadable kubeconfig")
+		orc := newTestClient(func(o *Client) {
+			o.KubeContext = "broken-ctx"
+			o.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, initErr }
+		})
+		err := orc.checkKueuePermissions("install", "v0.15.2")
+		if !errors.Is(err, initErr) {
+			t.Fatalf("err=%v, want wrapped %v", err, initErr)
+		}
+		assertContainsAll(t, err.Error(), []string{"failed to verify RBAC permissions to install Kueue"}, []string{"missing required RBAC permissions"})
+	})
 }
 
 func TestCheckKueueEndpoints_EndpointSlice(t *testing.T) {
