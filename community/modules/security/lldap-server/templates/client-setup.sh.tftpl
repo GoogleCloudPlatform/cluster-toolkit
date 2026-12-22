@@ -31,11 +31,29 @@ CA_FILE=/etc/sssd/lldap-ca.crt
 SSSD_CONF=/etc/sssd/sssd.conf
 SSHD_DROPIN=/etc/ssh/sshd_config.d/00-lldap.conf
 SSHD_MARKER="# Managed by lldap-client-setup"
+# Last /etc/nsswitch.conf this script left in a good state (see merge_nsswitch).
+NSS_SAVED=/var/lib/lldap-client/nsswitch.conf.good
 
 log() { echo "lldap-client-setup: $*"; }
 die() {
 	echo "lldap-client-setup: ERROR: $*" >&2
 	exit 1
+}
+
+# retry ATTEMPTS DELAY COMMAND...
+retry() {
+	local attempts=$1 delay=$2 i
+	shift 2
+	for ((i = 1; i <= attempts; i++)); do
+		if "$@"; then
+			return 0
+		fi
+		log "attempt $i/$attempts failed: $*"
+		if [ "$i" -lt "$attempts" ]; then
+			sleep "$delay"
+		fi
+	done
+	return 1
 }
 
 # --- OS check ---------------------------------------------------------------
@@ -53,7 +71,21 @@ log "configuring SSSD on $PRETTY_NAME"
 
 workdir=$(mktemp -d)
 chmod 0700 "$workdir"
-trap 'rm -rf "$workdir"' EXIT
+nss_before="$workdir/nsswitch.before"
+# true while authselect may have rewritten nsswitch.conf and the sources have
+# not been merged back yet: on exit, put the earlier file back so OS Login
+# and Slurm lookups keep working.
+nss_pending=false
+cleanup() {
+	if [ "$nss_pending" = true ] && [ -s "$nss_before" ]; then
+		cat "$nss_before" >"$(readlink -f /etc/nsswitch.conf)" &&
+			echo "lldap-client-setup: restored /etc/nsswitch.conf after an interrupted run" >&2
+	fi
+	rm -rf "$workdir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # --- Secrets ----------------------------------------------------------------
 # fetch_secret SECRET OUTFILE: exit 0 on success, 3 if the secret has no version
@@ -96,34 +128,44 @@ bind_password=$(cat "$workdir/bind")
 if [ "$family" = rhel ]; then
 	if ! rpm -q sssd sssd-ldap oddjob-mkhomedir authselect >/dev/null 2>&1; then
 		log "installing sssd packages"
-		dnf install -y sssd sssd-ldap oddjob-mkhomedir authselect
+		retry 5 15 dnf install -y sssd sssd-ldap oddjob-mkhomedir authselect ||
+			die "could not install the sssd packages with dnf"
 	fi
 else
 	pkgs=(sssd sssd-ldap libnss-sss libpam-sss ca-certificates)
 	if ! dpkg -s "$${pkgs[@]}" >/dev/null 2>&1; then
 		log "installing sssd packages"
 		export DEBIAN_FRONTEND=noninteractive
-		apt-get -o DPkg::Lock::Timeout=300 update
-		apt-get -o DPkg::Lock::Timeout=300 install -y "$${pkgs[@]}"
+		retry 5 15 apt-get -o DPkg::Lock::Timeout=300 update ||
+			die "apt-get update failed"
+		retry 5 15 apt-get -o DPkg::Lock::Timeout=300 install -y "$${pkgs[@]}" ||
+			die "could not install the sssd packages with apt-get"
 	fi
 fi
 
 # --- nsswitch ---------------------------------------------------------------
 # Keep every source already on the passwd and group lines (slurm from Slurm's
 # setup_nss_slurm, cache_oslogin/oslogin from the guest agent) and add sss.
-nss_before="$workdir/nsswitch.before"
+# The sources come from the file as it is now and, if an earlier run was
+# killed after authselect rewrote it, from the last good copy in $NSS_SAVED.
 cat /etc/nsswitch.conf >"$nss_before"
 
 merge_nsswitch() {
-	python3 - "$nss_before" <<'PYEOF'
+	local saved=()
+	if [ -s "$NSS_SAVED" ]; then
+		saved=("$NSS_SAVED")
+	fi
+	python3 - "$nss_before" "$${saved[@]}" <<'PYEOF'
 import os, re, sys
 
 LINE = re.compile(r"^(\s*)(passwd|group)(\s*:\s*)([^#\n]*?)(\s*(#.*)?)$")
+# A source name, or a whole "[...]" action, which may contain spaces.
+TOKEN = re.compile(r"\[[^\]]*\]|\S+")
 
 def units(spec):
     # "files [SUCCESS=merge] sss" -> [("files", "files [SUCCESS=merge]"), ("sss", "sss")]
     out = []
-    for tok in spec.split():
+    for tok in TOKEN.findall(spec):
         if tok.startswith("[") and out:
             out[-1] = (out[-1][0], out[-1][1] + " " + tok)
         else:
@@ -139,6 +181,11 @@ def sources(text):
     return found
 
 before = sources(open(sys.argv[1]).read())
+for path in sys.argv[2:]:
+    # Sources only in the saved copy go after those of the current file.
+    for db, extra in sources(open(path).read()).items():
+        have = {u[0] for u in before.setdefault(db, [])}
+        before[db] += [u for u in extra if u[0] not in have]
 target = os.path.realpath("/etc/nsswitch.conf")
 lines = open(target).read().splitlines()
 seen = set()
@@ -285,8 +332,16 @@ if [ "$family" = rhel ]; then
 			done
 		fi
 		log "selecting authselect profile: $(printf '%s ' "$profile" "$${features[@]}")with-mkhomedir"
-		# authselect rewrites nsswitch.conf; merge_nsswitch restores the sources.
+		# authselect rewrites nsswitch.conf and drops oslogin and slurm: merge
+		# the sources back at once, before anything else can fail or time out.
+		if [ ! -s "$NSS_SAVED" ]; then
+			install -d -m 0700 "$(dirname "$NSS_SAVED")"
+			install -m 0644 "$nss_before" "$NSS_SAVED"
+		fi
+		nss_pending=true
 		authselect select "$profile" "$${features[@]}" with-mkhomedir --force
+		merge_nsswitch || die "could not restore the /etc/nsswitch.conf sources after authselect"
+		nss_pending=false
 	fi
 	for f in /etc/pam.d/system-auth /etc/pam.d/password-auth; do
 		grep -Eq "^account[[:space:]]+$${PAM_SSS_NEW_RE}[[:space:]]+pam_sss\.so" "$f" ||
@@ -307,7 +362,7 @@ if [ "$family" = rhel ]; then
 else
 	make_pam_config /usr/share/pam-configs/sss /usr/share/pam-configs/lldap-sss
 	make_mkhomedir_config /usr/share/pam-configs/mkhomedir /usr/share/pam-configs/lldap-mkhomedir
-	pam-auth-update --disable sss mkhomedir --enable lldap-sss lldap-mkhomedir
+	DEBIAN_FRONTEND=noninteractive pam-auth-update --disable sss mkhomedir --enable lldap-sss lldap-mkhomedir
 	session=/etc/pam.d/common-session
 	if [ "$(grep -c 'pam_mkhomedir\.so' "$session")" -ne 1 ] ||
 		! grep -Eq '^session[[:space:]]+optional[[:space:]]+pam_mkhomedir\.so umask=0077' "$session"; then
@@ -320,6 +375,8 @@ else
 	fi
 fi
 merge_nsswitch || die "could not update /etc/nsswitch.conf"
+install -d -m 0700 "$(dirname "$NSS_SAVED")"
+install -m 0644 "$(readlink -f /etc/nsswitch.conf)" "$NSS_SAVED"
 
 # --- CA certificate ---------------------------------------------------------
 install -d -m 0755 /etc/sssd

@@ -22,11 +22,20 @@ remote_node: "{{ deployment_name }}-remote-node-0"
 machine_type: tpu7x-standard-4t
 num_slices: 1
 tpu_topology: 2x2x1
+ml_diagnostics_daemon_supported_regions:
+- asia-south1
+- europe-west1
+- us-central1
+- us-east1
+- us-east4
+- us-east5
+- us-west1
+enable_ml_diagnostics_daemon: "{{ (region | default('', true)) in ml_diagnostics_daemon_supported_regions }}"
 cli_deployment_vars:
   region: "{{ region }}"
   zone: "{{ zone }}"
   num_slices: "{{ num_slices }}"
-  machine_type: "{{ machine_type }}"
+  compute_machine_type: "{{ machine_type }}"
   tpu_topology: "{{ tpu_topology }}"
   authorized_cidr: "{{ build_ip.stdout }}/32"
   user_namespace: ai-workloads
@@ -48,7 +57,6 @@ instance_type: "tpu7x"
 scheduler: "gke"
 chs_nodepools: "gke-tpu-7x-pool"
 chs_suites:
-- lite
 - standard
 post_deploy_tests:
 - test-validation/test-gke-tpu.yml

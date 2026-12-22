@@ -21,16 +21,40 @@ output "runners" {
     destination = "lldap-client-setup.sh"
     content     = local.client_script
   }]
+
+  # Nodes that run the client script need these. The VM is left out so that
+  # metadata updates (users, groups) do not make the scripts unknown at plan.
+  depends_on = [
+    google_secret_manager_secret_iam_member.client_ca,
+    google_secret_manager_secret_iam_member.client_bind,
+    google_compute_firewall.ldaps,
+  ]
 }
 
 output "startup_script" {
   description = "The LDAP client setup script as a string, for the `startup_script` input of the Slurm v6 login and nodeset modules."
   value       = local.client_script
+
+  # Nodes that run the client script need these. The VM is left out so that
+  # metadata updates (users, groups) do not make the scripts unknown at plan.
+  depends_on = [
+    google_secret_manager_secret_iam_member.client_ca,
+    google_secret_manager_secret_iam_member.client_bind,
+    google_compute_firewall.ldaps,
+  ]
 }
 
 output "controller_startup_script" {
   description = "The LDAP client setup script as a string, for the `controller_startup_script` input of the Slurm v6 controller module."
   value       = local.client_script
+
+  # Nodes that run the client script need these. The VM is left out so that
+  # metadata updates (users, groups) do not make the scripts unknown at plan.
+  depends_on = [
+    google_secret_manager_secret_iam_member.client_ca,
+    google_secret_manager_secret_iam_member.client_bind,
+    google_compute_firewall.ldaps,
+  ]
 }
 
 output "ldap_uri" {

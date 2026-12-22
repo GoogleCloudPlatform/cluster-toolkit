@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,7 +13,7 @@
 # limitations under the License.
 
 ARG NEMOFW_VERSION=24.12
-ARG NCCL_GIB_VERSION=v1.1.2
+ARG NCCL_GIB_VERSION=v1.1.4
 
 # Stage 1: Use the nccl-plugin-gib container as an installer
 FROM us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-plugin-gib:${NCCL_GIB_VERSION} AS nccl-gib

@@ -24,5 +24,6 @@
     ansible.builtin.file:
       path: "{{ jax_compilation_cache_path }}"
       state: directory
-      mode: '0777'
+      # Shared folder for trusted users; use per-user folders for isolation.
+      mode: '1777'
     when: jax_compilation_cache_path != ""

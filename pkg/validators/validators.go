@@ -79,6 +79,7 @@ func handleClientError(e error) error {
 
 const (
 	testApisEnabledName               = "test_apis_enabled"
+	testMLDiagnosticsApisName         = "test_ml_diagnostics_apis"
 	testProjectExistsName             = "test_project_exists"
 	testRegionExistsName              = "test_region_exists"
 	testZoneExistsName                = "test_zone_exists"
@@ -88,11 +89,13 @@ const (
 	testMachineTypeInZone             = "test_machine_type_in_zone"
 	testReservationExistsName         = "test_reservation_exists"
 	testDiskTypeInZone                = "test_disk_type_in_zone"
+	testMLDiagnosticsRegionName       = "test_ml_diagnostics_region"
 )
 
 func implementations() map[string]func(config.Blueprint, config.Dict) error {
 	return map[string]func(config.Blueprint, config.Dict) error{
 		testApisEnabledName:               testApisEnabled,
+		testMLDiagnosticsApisName:         testMLDiagnosticsApis,
 		testProjectExistsName:             testProjectExists,
 		testRegionExistsName:              testRegionExists,
 		testZoneExistsName:                testZoneExists,
@@ -103,6 +106,7 @@ func implementations() map[string]func(config.Blueprint, config.Dict) error {
 		testMachineTypeInZone:             testMachineTypeInZoneAvailability,
 		testReservationExistsName:         testReservationExists,
 		testDiskTypeInZone:                testDiskTypeInZoneAvailability,
+		testMLDiagnosticsRegionName:       testMLDiagnosticsRegion,
 	}
 }
 
@@ -164,6 +168,7 @@ func Execute(bp config.Blueprint) error {
 
 // validateBlueprintWithMetadata runs metadata-based validations.
 func validateBlueprintWithMetadata(bp config.Blueprint) error {
+	errs := config.Errors{}
 	for _, group := range bp.Groups {
 		for j, mod := range group.Modules {
 			if mod.Kind != config.TerraformKind {
@@ -189,12 +194,12 @@ func validateBlueprintWithMetadata(bp config.Blueprint) error {
 						logging.Error("WARNING: validation failed for module %q: %v", mod.ID, err)
 						continue
 					}
-					return err
+					_ = errs.Add(err)
 				}
 			}
 		}
 	}
-	return nil
+	return errs.OrNil()
 }
 
 func checkInputs(inputs config.Dict, required []string) error {
@@ -218,14 +223,21 @@ func checkInputs(inputs config.Dict, required []string) error {
 	return nil
 }
 
-// Helper function to sure that all input values are strings.
+// Helper function to ensure that all input values are known non-null strings.
 func inputsAsStrings(inputs config.Dict) (map[string]string, error) {
 	ms := map[string]string{}
 	for k, v := range inputs.Items() {
-		if v.Type() != cty.String {
-			return nil, fmt.Errorf("validator inputs must be strings, %s is a %s", k, v.Type())
+		if v == cty.NilVal {
+			return nil, fmt.Errorf("validator input %s must be a known non-null string", k)
 		}
-		ms[k] = v.AsString()
+		u, _ := v.Unmark()
+		if u.Type() != cty.String {
+			return nil, fmt.Errorf("validator inputs must be strings, %s is a %s", k, u.Type().FriendlyName())
+		}
+		if u.IsNull() || !u.IsKnown() {
+			return nil, fmt.Errorf("validator input %s must be a known non-null string", k)
+		}
+		ms[k] = u.AsString()
 	}
 	return ms, nil
 }
@@ -246,6 +258,10 @@ func defaults(bp config.Blueprint) []config.Validator {
 		{Validator: testModuleNotUsedName},
 		{Validator: testDeploymentVariableNotUsedName}}
 
+	// Run purely local region checks before test_project_exists so a missing
+	// project or credentials cannot short-circuit offline region notices.
+	defaults = append(defaults, defaultMLDiagnosticsRegionValidators(bp)...)
+
 	// always add the project ID validator before subsequent validators that can
 	// only succeed if credentials can access the project. If the project ID
 	// validator fails, all remaining validators are not executed.
@@ -259,6 +275,7 @@ func defaults(bp config.Blueprint) []config.Validator {
 			Inputs:    inputs,
 		})
 	}
+	defaults = append(defaults, defaultMLDiagnosticsAPIValidators(bp)...)
 
 	if projectIDExists && regionExists {
 		defaults = append(defaults, config.Validator{
@@ -290,22 +307,8 @@ func defaults(bp config.Blueprint) []config.Validator {
 				"zone":       zoneRef,
 			}),
 		})
-		for _, varName := range bp.Vars.Keys() {
-			if resKeyRegex.MatchString(varName) {
-				resRef := config.GlobalRef(varName).AsValue()
-
-				// Automatically add a reservation check for every detected reservation variable
-				defaults = append(defaults, config.Validator{
-					Validator: testReservationExistsName,
-					Inputs: config.NewDict(map[string]cty.Value{
-						"project_id":       projectRef,
-						"zone":             zoneRef,
-						"reservation_name": resRef,
-					}),
-				})
-			}
-		}
 	}
+	defaults = append(defaults, defaultReservationValidators(bp)...)
 
 	if projectIDExists && regionExists && zoneExists {
 		defaults = append(defaults, config.Validator{

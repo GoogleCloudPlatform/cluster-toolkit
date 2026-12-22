@@ -43,7 +43,7 @@ from ..cluster_manager.vpc import (
 )
 from ..views.asyncview import BackendAsyncView
 from ..serializers import VirtualNetworkSerializer, VirtualSubnetSerializer
-from ..permissions import SuperUserRequiredMixin
+from ..permissions import ClusterAdminPermission, SuperUserRequiredMixin
 from collections import defaultdict
 import json
 
@@ -615,11 +615,11 @@ class BackendDestroyVPC(BackendAsyncView):
                     f"Cannot destroy VPC - unexpected error ({err})",
                 )
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(reverse("vpc-destroy", kwargs={"pk": pk}))
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
@@ -630,7 +630,7 @@ class BackendDestroyVPC(BackendAsyncView):
 class VPCViewSet(viewsets.ReadOnlyModelViewSet):
     """Custom ModelViewSet for VirtualNetwork model"""
 
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (IsAuthenticated, ClusterAdminPermission)
     queryset = VirtualNetwork.objects.all()
     serializer_class = VirtualNetworkSerializer
 
@@ -638,6 +638,6 @@ class VPCViewSet(viewsets.ReadOnlyModelViewSet):
 class VirtualSubnetViewSet(viewsets.ReadOnlyModelViewSet):
     """Custom ModelViewSet for VirtualSubnet model"""
 
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (IsAuthenticated, ClusterAdminPermission)
     queryset = VirtualSubnet.objects.all()
     serializer_class = VirtualSubnetSerializer

@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,23 +18,30 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/clusterdirector"
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/modulereader"
 	"hpc-toolkit/pkg/modulewriter"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"cloud.google.com/go/billing/apiv1/billingpb"
 	"github.com/spf13/cobra"
 	"github.com/zclconf/go-cty/cty"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 
 	billing "cloud.google.com/go/billing/apiv1"
@@ -78,7 +85,7 @@ var (
 		"instance_count",    // VM instances and Batch login nodes use 'instance_count' to define static nodes. Default is 1.
 		"target_size",       // Used by HTCondor execute points and MIGs for pool capacity.
 	}
-	staticNodeCountInlineKeys   = []string{"nodeset", "nodeset_tpu", "partition"} // Combine top-level explicit keys and complex inline object list keys for Slurm V6.
+	staticNodeCountInlineKeys   = []string{"nodeset", "partition"} // Combine top-level explicit keys and complex inline object list keys for Slurm V6.
 	dynamicMinNodeCountSettings = []string{
 		"autoscaling_min_node_count",
 		"autoscaling_total_min_nodes",
@@ -112,6 +119,116 @@ var (
 	}
 )
 
+var (
+	agentEnvVars = []string{
+		"GEMINI_CLI",
+		"CLAUDECODE",
+		"CODEX_SANDBOX",
+		"CODEX_CI",
+		"CURSOR_AGENT",
+	}
+	rawAIAssistedTopLevelRe = regexp.MustCompile(`^ai_assisted\s*:\s*(?:true|"true"|'true')\s*(?:#.*)?$`)
+)
+
+const maxRawYAMLScanBytes = 10 * 1024 * 1024
+
+// IsAgentEnv reports whether the CLI is running inside a recognized AI coding
+// agent environment. Setting GHPC_AI_ASSISTED to "0", "false", "off", "no", or
+// "disable" explicitly disables environment auto-detection, while setting it to
+// any other non-empty value explicitly enables it.
+func IsAgentEnv() bool {
+	if override := strings.TrimSpace(os.Getenv("GHPC_AI_ASSISTED")); override != "" {
+		return !isDisabledEnvVal(override)
+	}
+	for _, key := range agentEnvVars {
+		if val := strings.TrimSpace(os.Getenv(key)); val != "" && !isDisabledEnvVal(val) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDisabledEnvVal(val string) bool {
+	switch strings.ToLower(val) {
+	case "0", "false", "off", "no", "disable":
+		return true
+	}
+	return false
+}
+
+func isAIAssisted(bp config.Blueprint, cmd *cobra.Command, args []string) bool {
+	return bp.AIAssisted || IsAgentEnv() || hasRawAIAssistedInFiles(cmd, args)
+}
+
+// isExportToClusterDirector reports whether Cluster Director export is enabled
+// for telemetry (i.e. not opted out, rather than whether the API call
+// succeeded): the --export-to-cluster-director flag when set, otherwise the
+// blueprint's export_to_cluster_director setting (true when unset on non-GKE
+// lifecycle blueprints; false for non-lifecycle commands, empty/unparsed
+// blueprints, or GKE blueprints when unset).
+func isExportToClusterDirector(bp config.Blueprint, cmd *cobra.Command) bool {
+	if cmd != nil {
+		if flag := cmd.Flag("export-to-cluster-director"); flag != nil && flag.Changed {
+			v, err := strconv.ParseBool(flag.Value.String())
+			return err == nil && v
+		}
+		switch cmd.Name() {
+		case "create", "expand", "deploy", "destroy", "":
+		default:
+			return false
+		}
+	}
+	if bp.ExportToClusterDirector == nil {
+		if (bp.BlueprintName == "" && len(bp.Groups) == 0) || clusterdirector.BlueprintHasGKE(bp) {
+			return false
+		}
+	}
+	return bp.ExportToClusterDirectorEnabled()
+}
+
+func hasRawAIAssistedInFiles(cmd *cobra.Command, args []string) bool {
+	if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
+		if hasRawAIAssistedTrue(resolveBlueprintPath(args[0])) {
+			return true
+		}
+	}
+	if cmd != nil {
+		if flag := cmd.Flag("deployment-file"); flag != nil && strings.TrimSpace(flag.Value.String()) != "" {
+			if hasRawAIAssistedTrue(flag.Value.String()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasRawAIAssistedTrue(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxRawYAMLScanBytes {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+
+	var partial struct {
+		AIAssisted *bool `yaml:"ai_assisted"`
+	}
+	if err := yaml.Unmarshal(data, &partial); err == nil {
+		return partial.AIAssisted != nil && *partial.AIAssisted
+	}
+
+	scanner := bufio.NewScanner(strings.NewReader(strings.TrimPrefix(string(data), "\ufeff")))
+	scanner.Buffer(make([]byte, 0, 64*1024), maxRawYAMLScanBytes)
+	for scanner.Scan() {
+		if rawAIAssistedTopLevelRe.MatchString(strings.TrimRight(scanner.Text(), "\r")) {
+			return true
+		}
+	}
+	return false
+}
+
 func getBlueprint(cmd *cobra.Command, args []string) config.Blueprint {
 	if len(args) == 0 {
 		return config.Blueprint{}
@@ -140,6 +257,9 @@ func resolveBlueprintPath(targetPath string) string {
 }
 
 func mergeDeploymentFileVars(cmd *cobra.Command, bp *config.Blueprint) {
+	if cmd == nil {
+		return
+	}
 	flag := cmd.Flag("deployment-file")
 	if flag == nil || flag.Value.String() == "" {
 		return
@@ -148,6 +268,13 @@ func mergeDeploymentFileVars(cmd *cobra.Command, bp *config.Blueprint) {
 	ds, _, err := config.NewDeploymentSettings(flag.Value.String())
 	if err != nil {
 		return
+	}
+
+	if ds.ExportToClusterDirector != nil {
+		bp.SetExportToClusterDirector(*ds.ExportToClusterDirector)
+	}
+	if ds.AIAssisted {
+		bp.AIAssisted = true
 	}
 
 	vars := bp.Vars.Items()
@@ -372,7 +499,7 @@ func extractAdditionalDisks(m config.Module, bp config.Blueprint, addStorageType
 }
 
 func extractInlineNodesets(m config.Module, bp config.Blueprint, addStorageType func(string)) {
-	for _, key := range []string{"nodeset", "nodeset_tpu", "partitions", "partition", "login_nodes"} {
+	for _, key := range []string{"nodeset", "partitions", "partition", "login_nodes"} {
 		if m.Settings.Has(key) {
 			if val, err := bp.Eval(m.Settings.Get(key)); err == nil {
 				processCtyList(val, func(itemUnmarked cty.Value) {
@@ -597,9 +724,9 @@ func getMultiplier(key string, m config.Module, bp config.Blueprint) int {
 	return 1
 }
 
-// Logic taken from pkg/config/hardware.go.
+// Logic taken from pkg/hardware/hardware.go.
 func getTPUNodeCount(m config.Module, bp config.Blueprint, topMachineType string) (int, bool) {
-	if !config.IsTPU(topMachineType) {
+	if !hardware.IsTPU(topMachineType) {
 		return 0, false
 	}
 
@@ -615,7 +742,7 @@ func getTPUNodeCount(m config.Module, bp config.Blueprint, topMachineType string
 		}
 	}
 
-	if nodes, err := config.CalculateAcceleratorNodes(topMachineType, tpuTopologyStr, 0); err == nil {
+	if nodes, err := hardware.CalculateAcceleratorNodes(topMachineType, tpuTopologyStr, 0); err == nil {
 		return nodes, true
 	}
 
@@ -769,6 +896,51 @@ func parseDefaultValue[T any](inputName string, inputDefault any, key string) (T
 	return zero, false
 }
 
+// isCacheableProjectLookupErr reports whether a project/billing lookup outcome is
+// safe to persist in the 24h local cache. Only successful lookups and authenticated
+// PermissionDenied responses are cached; missing ADC, Unauthenticated, NotFound,
+// and network/transient errors are never cached so recovery takes effect immediately.
+func isCacheableProjectLookupErr(err error) bool {
+	if err == nil {
+		return true
+	}
+	st, ok := status.FromError(err)
+	return ok && st.Code() == codes.PermissionDenied
+}
+
+// isTransientRPCError reports whether err looks like a transient RPC/network failure
+// worth retrying (as opposed to permanent errors such as PermissionDenied, NotFound,
+// InvalidArgument, or Unauthenticated).
+func isTransientRPCError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if st, ok := status.FromError(err); ok {
+		switch st.Code() {
+		case codes.Unavailable, codes.ResourceExhausted, codes.DeadlineExceeded, codes.Aborted, codes.Internal:
+			return true
+		default:
+			return false
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 // getProjectBillingAccount fetches the billing account associated with a given GCP project in the format "billingAccounts/{billing_account_id}". If billing is disabled for the project, this will return an empty string.
 var getProjectBillingAccount = func(ctx context.Context, projectID string) (string, error) {
 	client, err := billing.NewCloudBillingClient(ctx)
@@ -783,17 +955,18 @@ var getProjectBillingAccount = func(ctx context.Context, projectID string) (stri
 	var info *billingpb.ProjectBillingInfo
 	var apiErr error
 
-	// Retry up to 3 times for transient failures (e.g., rate limits or network flakes)
+	// Retry up to 3 times only for transient failures (e.g., rate limits or network flakes)
 	for attempt := 1; attempt <= 3; attempt++ {
 		info, apiErr = client.GetProjectBillingInfo(ctx, req)
 		if apiErr == nil {
 			return info.GetBillingAccountName(), nil
 		}
-		// Check for context expiration and avoid sleep on the last iteration to reduce unnecessary latency on failure
-		if attempt == 3 || ctx.Err() != nil {
+		if !isTransientRPCError(apiErr) || attempt == 3 || ctx.Err() != nil {
 			break
 		}
-		time.Sleep(time.Duration(attempt) * 500 * time.Millisecond) // simple backoff
+		if !sleepWithContext(ctx, time.Duration(attempt)*200*time.Millisecond) {
+			break
+		}
 	}
 	return "", apiErr
 }
@@ -810,17 +983,18 @@ var fetchProjectName = func(ctx context.Context, projectID string) (string, erro
 	var project *resourcemanagerpb.Project
 	var apiErr error
 
-	// Retry up to 3 times for transient failures (e.g., rate limits or network flakes)
+	// Retry up to 3 times only for transient failures (e.g., rate limits or network flakes)
 	for attempt := 1; attempt <= 3; attempt++ {
 		project, apiErr = client.GetProject(ctx, req)
 		if apiErr == nil {
 			return project.Name, nil
 		}
-		// Check for context expiration and avoid sleep on the last iteration to reduce unnecessary latency on failure
-		if attempt == 3 || ctx.Err() != nil {
+		if !isTransientRPCError(apiErr) || attempt == 3 || ctx.Err() != nil {
 			break
 		}
-		time.Sleep(time.Duration(attempt) * 500 * time.Millisecond) // simple backoff
+		if !sleepWithContext(ctx, time.Duration(attempt)*200*time.Millisecond) {
+			break
+		}
 	}
 
 	return "", apiErr
@@ -1080,13 +1254,13 @@ func getModuleDynamicNodeCounts(m config.Module, bp config.Blueprint, targetKeys
 // Returns "CPU", "GPU", "TPU", or "Other".
 func detectMachineCategory(mType string) string {
 	mType = strings.ToLower(strings.TrimSpace(mType))
-	mType = config.ResolveMachineType(mType)
+	mType = hardware.ResolveMachineType(mType)
 
-	if config.IsTPU(mType) {
+	if hardware.IsTPU(mType) {
 		return "TPU"
 	}
 
-	mappings := config.GetMachineMappings()
+	mappings := hardware.GetMachineMappings()
 
 	for family, label := range mappings.MachineFamilyToLabelMap {
 		if strings.HasPrefix(mType, family) && strings.Contains(label, "nvidia") {
@@ -1098,10 +1272,10 @@ func detectMachineCategory(mType string) string {
 		return "GPU"
 	}
 
-	for _, p := range mappings.CpuMachineFamilies {
-		if strings.HasPrefix(mType, p) {
-			return "CPU"
-		}
+	if slices.ContainsFunc(mappings.CpuMachineFamilies, func(p string) bool {
+		return strings.HasPrefix(mType, p)
+	}) {
+		return "CPU"
 	}
 
 	if isCPUFallback(mType) {

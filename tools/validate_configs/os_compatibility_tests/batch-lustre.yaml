@@ -21,9 +21,12 @@ vars:
   deployment_name: test
   region: us-central1
   zone: us-central1-a
+  # instance_image:
+  #   family: ubuntu-2404-lts-amd64
+  #   project: ubuntu-os-cloud
   instance_image:
-    family: hpc-rocky-linux-8
-    project: rocky-linux-cloud
+    family: aci-cpu-rocky-linux-9-amd64
+    project: advanced-compute-images
 
 deployment_groups:
 - group: primary
@@ -36,36 +39,24 @@ deployment_groups:
   - id: network1
     source: modules/network/vpc
 
+  - id: private_service_access
+    source: modules/network/private-service-access
+    use: [network1]
+
   ###########
   # Storage #
   ###########
 
-  # This file system has an associated license cost.
-  # https://console.developers.google.com/marketplace/product/ddnstorage/exascaler-cloud
   - id: lustre
-    source: community/modules/file-system/DDN-EXAScaler
+    source: modules/file-system/managed-lustre
     use:
     - network1
+    - private_service_access
     settings:
+      name: test-lustre
       local_mount: /lustre
-      mgs:
-        nic_type: "GVNIC"
-        node_type: n2-standard-2
-        node_count: 1
-        node_cpu: "Intel Cascade Lake"
-        public_ip: true
-      mds:
-        nic_type: "GVNIC"
-        node_type: n2-standard-2
-        node_count: 1
-        node_cpu: "Intel Cascade Lake"
-        public_ip: true
-      oss:
-        nic_type: "GVNIC"
-        node_type: n2-standard-2
-        node_count: 3
-        node_cpu: "Intel Cascade Lake"
-        public_ip: true
+      remote_mount: lustrefs
+      size_gib: 36000
 
   ###############
   # Cloud Batch #

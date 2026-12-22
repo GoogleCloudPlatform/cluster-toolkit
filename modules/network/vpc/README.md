@@ -17,21 +17,23 @@ Toolkit][cft]. We recommend following the [documentation for the network
 module][cft-network] and [submodules][cft-network-submodules] for more details.
 In particular, the detailed structure of input variables can be found for:
 
-* [var.firewall\_rules](https://github.com/terraform-google-modules/terraform-google-network/tree/v5.1.0/modules/firewall-rules#inputs)
-* [var.secondary\_ranges](https://github.com/terraform-google-modules/terraform-google-network/tree/v5.1.0/modules/subnets#inputs)
+* [var.firewall\_rules](https://github.com/terraform-google-modules/terraform-google-network/tree/v18.3.0/modules/firewall-rules#inputs)
+* [var.secondary\_ranges](https://github.com/terraform-google-modules/terraform-google-network/tree/v18.3.0/modules/subnets#inputs)
 
 [vpc]: https://cloud.google.com/vpc
 [router]: https://github.com/terraform-google-modules/terraform-google-cloud-router
 [nat]: https://github.com/terraform-google-modules/terraform-google-cloud-nat
 [iap]: https://cloud.google.com/iap
 [cft]: https://cloud.google.com/foundation-toolkit
-[cft-network]: https://github.com/terraform-google-modules/terraform-google-network/tree/v5.1.0
-[cft-network-submodules]: https://github.com/terraform-google-modules/terraform-google-network/tree/v5.1.0/modules
+[cft-network]: https://github.com/terraform-google-modules/terraform-google-network/tree/v18.3.0
+[cft-network-submodules]: https://github.com/terraform-google-modules/terraform-google-network/tree/v18.3.0/modules
 
-Additionally, [Google Private Access][gpa] is enabled by default on all
-subnetworks unless it is explicitly disabled. This setting ensures that all VMs
-can use Google services such as [Cloud Storage][gcs] even if they do not have
-public IP addresses or Cloud NAT is disabled.
+Additionally, [Google Private Access][gpa] is enabled by default on the
+default primary subnetwork (when `var.subnetworks` is not overridden). When
+providing custom entries in `var.subnetworks`, set `subnet_private_access: true`
+explicitly on each subnetwork entry that requires Private Google Access so VMs
+can use Google services such as [Cloud Storage][gcs] without public IP
+addresses or Cloud NAT.
 
 [gpa]: https://cloud.google.com/vpc/docs/private-google-access
 [gcs]: https://cloud.google.com/storage
@@ -49,12 +51,12 @@ This creates a new VPC network named `cluster-net`.
 
 ### Deprecation warning
 
-The variables listed below have been deprecated and will be removed in a future
-release. Until they are removed,You may continue to use them in Toolkit
-blueprints with the same functionality as documented in the [Toolkit 1.0
-release][vpc1.0].
+The variables listed below are deprecated and rejected by variable validation
+(`var.<name> == null`). Blueprints must migrate to `var.subnetworks` and
+`var.default_primary_subnetwork_size` as documented below (see [Toolkit 1.0
+release][vpc1.0] for legacy definitions).
 
-* Deprecated variables
+* Deprecated variables (no longer accepted)
   * `var.primary_subnetwork`
   * `var.additional_subnetworks`
   * `var.subnetwork_size`
@@ -114,7 +116,7 @@ compact set of subnetworks possible.
 > recalculated for each subnetwork. We advise appending new subnetworks to the end
 > of `var.subnetworks`.
 
-[cftsubnets]: https://github.com/terraform-google-modules/terraform-google-network/tree/v5.1.0/modules/subnets
+[cftsubnets]: https://github.com/terraform-google-modules/terraform-google-network/tree/v18.3.0/modules/subnets
 
 ### SSH Access
 
@@ -135,7 +137,7 @@ To allow regular SSH access from a known IP address you can add the following
         ranges: [<your-ip-address>/32]
         allow:
         - protocol: tcp
-          ports: [22]
+          ports: ["22"]
 ```
 
 > **Note**: You must populate the above example with the source IP address from
@@ -206,7 +208,7 @@ limitations under the License.
 | <a name="input_enable_ipv6_ula"></a> [enable\_ipv6\_ula](#input\_enable\_ipv6\_ula) | Enable IPv6 ULA, this is a permanent change and cannot be undone! | `bool` | `false` | no |
 | <a name="input_extra_iap_ports"></a> [extra\_iap\_ports](#input\_extra\_iap\_ports) | A list of TCP ports for which to create firewall rules that enable IAP for TCP forwarding (use dedicated enable\_iap variables for standard ports) | `list(string)` | `[]` | no |
 | <a name="input_firewall_log_config"></a> [firewall\_log\_config](#input\_firewall\_log\_config) | Firewall log configuration for Toolkit firewall rules (var.enable\_iap\_ssh\_ingress and others) | `string` | `"DISABLE_LOGGING"` | no |
-| <a name="input_firewall_rules"></a> [firewall\_rules](#input\_firewall\_rules) | List of firewall rules | `any` | `[]` | no |
+| <a name="input_firewall_rules"></a> [firewall\_rules](#input\_firewall\_rules) | List of firewall rules | <pre>list(object({<br/>    name                    = string<br/>    description             = optional(string, null)<br/>    direction               = optional(string, "INGRESS")<br/>    disabled                = optional(bool, null)<br/>    priority                = optional(number, null)<br/>    ranges                  = optional(list(string), [])<br/>    source_tags             = optional(list(string))<br/>    source_service_accounts = optional(list(string))<br/>    target_tags             = optional(list(string))<br/>    target_service_accounts = optional(list(string))<br/>    allow = optional(list(object({<br/>      protocol = string<br/>      ports    = optional(list(string))<br/>    })), [])<br/>    deny = optional(list(object({<br/>      protocol = string<br/>      ports    = optional(list(string))<br/>    })), [])<br/>    log_config = optional(object({<br/>      metadata = string<br/>    }))<br/>  }))</pre> | `[]` | no |
 | <a name="input_internal_ipv6_range"></a> [internal\_ipv6\_range](#input\_internal\_ipv6\_range) | When enabling IPv6 ULA, optionally specify a /48 from fd20::/20 (default null) | `string` | `null` | no |
 | <a name="input_ips_per_nat"></a> [ips\_per\_nat](#input\_ips\_per\_nat) | The number of static IP addresses to allocate for each regional Cloud NAT when nat\_ip\_allocate\_option is MANUAL\_ONLY (set to 0 to disable NAT unless nat\_ip\_allocate\_option is AUTO\_ONLY). Refer this documentation for more details: https://cloud.google.com/nat/docs/ports-and-addresses#port-reservation-examples | `number` | `2` | no |
 | <a name="input_labels"></a> [labels](#input\_labels) | Labels to add to network resources that support labels. Key-value pairs of strings. | `map(string)` | `{}` | no |

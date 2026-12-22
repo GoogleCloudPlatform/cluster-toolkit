@@ -335,6 +335,28 @@ variable "disable_default_mounts" {
   default     = false
 }
 
+variable "nfs_export_clients" {
+  description = <<-EOD
+    CIDR ranges that NFS exports from the controller are limited to. Typically
+    the controller, login and nodeset subnetwork ranges plus any extra ranges.
+    If empty, the controller limits exports to its own subnetwork.
+    EOD
+  type        = list(string)
+  default     = []
+  nullable    = false
+}
+
+variable "nfs_export_root_squash" {
+  description = <<-EOD
+    If true, export cluster-internal controller mounts (such as /home and
+    /opt/apps) with root_squash. Root on clients then cannot write as root, which
+    breaks tasks like creating home directories on first login.
+    EOD
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "network_storage" {
   description = <<EOD
 Storage to mounted on all instances.
@@ -368,32 +390,46 @@ variable "nodeset_dyn" {
   default     = []
 }
 
-variable "nodeset_tpu" {
-  description = "Cluster nodenets (TPU), as a list."
-  type        = list(any)
-  default     = []
-}
-
 variable "cloud_parameters" {
   description = "cloud.conf options. Default behavior defined in scripts/conf.py"
   type = object({
-    no_comma_params         = optional(bool, false)
-    private_data            = optional(list(string))
-    scheduler_parameters    = optional(list(string))
-    resume_rate             = optional(number)
-    resume_timeout          = optional(number)
-    suspend_rate            = optional(number)
-    suspend_timeout         = optional(number)
-    slurmd_timeout          = optional(number)
-    unkillable_step_timeout = optional(number)
-    topology_plugin         = optional(string)
-    topology_param          = optional(string)
-    tree_width              = optional(number)
-    prolog_flags            = optional(string)
-    switch_type             = optional(string)
+    no_comma_params          = optional(bool, false)
+    private_data             = optional(list(string))
+    scheduler_parameters     = optional(list(string))
+    resume_rate              = optional(number)
+    resume_timeout           = optional(number)
+    suspend_rate             = optional(number)
+    suspend_timeout          = optional(number)
+    slurmd_timeout           = optional(number)
+    unkillable_step_timeout  = optional(number)
+    topology_plugin          = optional(string)
+    topology_param           = optional(string)
+    tree_width               = optional(number)
+    prolog_flags             = optional(string)
+    switch_type              = optional(string)
+    skip_nodeset_lines       = optional(bool, false)
+    topology_region_switches = optional(bool, false)
+    max_array_size           = optional(number)
+    max_job_count            = optional(number)
+    min_job_age              = optional(number)
   })
   default  = {}
   nullable = false
+
+  validation {
+    condition     = var.cloud_parameters.max_array_size == null || (floor(var.cloud_parameters.max_array_size) == var.cloud_parameters.max_array_size && var.cloud_parameters.max_array_size >= 0 && var.cloud_parameters.max_array_size <= 4000001)
+    error_message = "In cloud_parameters, max_array_size must be an integer between 0 and 4000001 (Slurm's maximum MaxArraySize)."
+  }
+
+  validation {
+    condition     = var.cloud_parameters.max_job_count == null || (floor(var.cloud_parameters.max_job_count) == var.cloud_parameters.max_job_count && var.cloud_parameters.max_job_count >= 1)
+    error_message = "In cloud_parameters, max_job_count must be a positive integer."
+  }
+
+  validation {
+    condition     = var.cloud_parameters.min_job_age == null || (floor(var.cloud_parameters.min_job_age) == var.cloud_parameters.min_job_age && var.cloud_parameters.min_job_age >= 2)
+    error_message = "In cloud_parameters, min_job_age must be an integer >= 2 seconds (Slurm's minimum MinJobAge)."
+  }
 }
 
 variable "experimental" {

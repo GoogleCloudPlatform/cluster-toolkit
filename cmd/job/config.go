@@ -78,6 +78,7 @@ If run without any arguments, it automatically opens your default system text ed
 		if err := saveContext(ctx); err != nil {
 			return err
 		}
+		reportTelemetryProjectID(ctx.ProjectID)
 		cmd.Printf("Updated default for '%s' to '%s'\n", key, val)
 		return nil
 	},
@@ -176,7 +177,7 @@ func validateAndApplyConfig(tempFileName, targetFile string) error {
 		return fmt.Errorf("failed to read temp file: %w", err)
 	}
 
-	var tempConfig Context
+	var tempConfig cliContext
 	trimmedData := strings.TrimSpace(string(tempFileData))
 	if trimmedData == "" {
 		tempFileData = []byte("{}")
@@ -192,12 +193,14 @@ func validateAndApplyConfig(tempFileName, targetFile string) error {
 		}
 	}
 
-	if err := os.WriteFile(targetFile, tempFileData, 0644); err != nil {
+	if err := os.WriteFile(targetFile, tempFileData, 0600); err != nil {
 		return fmt.Errorf("failed to save config file: %w", err)
 	}
+	_ = os.Chmod(targetFile, 0600)
+	reportTelemetryProjectID(tempConfig.ProjectID)
 
 	if tempConfig.ProjectID == "" || tempConfig.ClusterName == "" || tempConfig.Location == "" {
-		fmt.Println("Note: Some configuration fields were left empty. You will need to provide them via command-line flags when submitting jobs.")
+		fmt.Println("Note: Some configuration fields were left empty. You will need to provide them via command-line flags when targeting GKE clusters.")
 	}
 	return nil
 }
@@ -207,13 +210,13 @@ func openInSystemEditor() error {
 		return fmt.Errorf("cannot open editor in a non-interactive terminal")
 	}
 
-	configFile, err := contextFilePath()
+	configFile, err := gclusterStateFilePath(contextFileName)
 	if err != nil {
 		return err
 	}
 
 	if _, err := os.Stat(configFile); os.IsNotExist(err) {
-		if err := saveContext(Context{}); err != nil {
+		if err := saveContext(cliContext{}); err != nil {
 			return err
 		}
 	}
@@ -251,7 +254,8 @@ var configShowCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		configFile, err := contextFilePath()
+		reportTelemetryProjectID(ctx.ProjectID)
+		configFile, err := gclusterStateFilePath(contextFileName)
 		if err != nil {
 			return err
 		}
@@ -266,7 +270,49 @@ var configShowCmd = &cobra.Command{
 	},
 }
 
+var configUnsetCmd = &cobra.Command{
+	Use:   "unset <key>",
+	Short: "Clear a saved default ('project', 'cluster', 'location', or 'all')",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		key := strings.ToLower(strings.TrimSpace(args[0]))
+		switch key {
+		case "project", "cluster", "location":
+		case "all":
+			if err := saveContext(cliContext{}); err != nil {
+				return err
+			}
+			reportTelemetryProjectID("")
+			cmd.Println("Cleared all saved defaults")
+			return nil
+		default:
+			return fmt.Errorf("unknown configuration key '%s', available configuration keys are: 'project', 'cluster', 'location', 'all'", key)
+		}
+
+		ctx, err := loadContext()
+		if err != nil {
+			return err
+		}
+		switch key {
+		case "project":
+			ctx.ProjectID = ""
+		case "cluster":
+			ctx.ClusterName = ""
+		case "location":
+			ctx.Location = ""
+		}
+
+		if err := saveContext(ctx); err != nil {
+			return err
+		}
+		reportTelemetryProjectID(ctx.ProjectID)
+		cmd.Printf("Cleared default for '%s'\n", key)
+		return nil
+	},
+}
+
 func init() {
 	ConfigCmd.AddCommand(configSetCmd)
+	ConfigCmd.AddCommand(configUnsetCmd)
 	ConfigCmd.AddCommand(configShowCmd)
 }

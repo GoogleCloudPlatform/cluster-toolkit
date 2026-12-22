@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,10 +19,14 @@ package telemetry
 import (
 	"encoding/json"
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/shell"
 	"time"
 )
 
 func (c *Collector) Execute(exitCode int, err error) {
+	if c == nil || shell.IsKnownAirGapped() {
+		return
+	}
 	c.CollectMetrics(exitCode, err)
 	concordEvent := c.BuildConcordEvent()
 	payload := BuildPayload(concordEvent)

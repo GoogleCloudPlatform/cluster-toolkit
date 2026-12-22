@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -116,13 +116,16 @@ def _tpu_machine_type(family: str, chips: int) -> str:
 
 
 
-# Authoritative Go mappings matching pkg/config/hardware.go AcceleratorShorthandMap
+# Authoritative mappings matching pkg/hardware/machine_mappings.json (accelerator_shorthand_map)
 STATIC_ACCELERATOR_SHORTHAND_MAP: dict[str, str] = {
     # GPU mappings
     "l4-1": "g2-standard-12",
     "l4-2": "g2-standard-24",
     "l4-4": "g2-standard-48",
     "l4-8": "g2-standard-96",
+    "rtx-6000-1/8": "g4-standard-6",
+    "rtx-6000-1/4": "g4-standard-12",
+    "rtx-6000-1/2": "g4-standard-24",
     "rtx-6000-1": "g4-standard-48",
     "rtx-6000-2": "g4-standard-96",
     "rtx-6000-4": "g4-standard-192",
@@ -159,7 +162,7 @@ STATIC_ACCELERATOR_SHORTHAND_MAP: dict[str, str] = {
     "tpu7x": "tpu7x-standard-4t",
 }
 
-# 3D topologies matching pkg/config/hardware.go common3DTopologies (keyed by total chips)
+# 3D topologies matching pkg/hardware/hardware.go common3DTopologies (keyed by total chips)
 COMMON_3D_TOPOLOGIES: dict[int, str] = {
     4: "2x2x1",
     8: "2x2x2",
@@ -173,7 +176,7 @@ COMMON_3D_TOPOLOGIES: dict[int, str] = {
     2048: "8x16x16",
 }
 
-# 2D topologies matching pkg/config/hardware.go allowed2DTopologies (keyed by total chips)
+# 2D topologies matching pkg/hardware/hardware.go allowed2DTopologies (keyed by total chips)
 ALLOWED_2D_TOPOLOGIES: dict[int, str] = {
     1: "1x1",
     4: "2x2",
@@ -773,6 +776,7 @@ def parse_cluster_create(
   parser.add_argument("--mtc-toleration-key", type=str)
   parser.add_argument("--tensorboard-region", type=str)
   parser.add_argument("--tensorboard-name", type=str)
+  parser.add_argument("--pathways-gce-machine-type", type=str)
 
   boolean_flags = [
       "--on-demand",
@@ -850,16 +854,16 @@ def parse_cluster_create(
     else:
       is_tpu = resolve_is_tpu(device_type, m_type, bool(parsed.tpu_type))
       if is_tpu:
-        blueprint_vars["machine_type"] = m_type
+        blueprint_vars["compute_machine_type"] = m_type
       elif is_unified_gpu_hardware(m_type, device_type):
         warnings.append(
-            f"Omitted 'machine_type: {m_type}' from global vars because modern "
+            f"Omitted 'compute_machine_type: {m_type}' from global vars because modern "
             "unified GPU blueprints (e.g. A3 Mega/High/Ultra, A4) hardcode the "
             "machine type in the node pool settings. Merging this key into vars "
             "may cause testDeploymentVariableNotUsed errors."
         )
       else:
-        blueprint_vars["machine_type"] = m_type
+        blueprint_vars["compute_machine_type"] = m_type
       if top and top not in ("N/A", "UNKNOWN"):
         blueprint_vars["tpu_topology"] = top
       elif is_tpu:
@@ -916,7 +920,7 @@ def parse_cluster_create(
     )
 
   is_unified = is_unified_gpu_hardware(
-      blueprint_vars.get("machine_type"), device_type
+      blueprint_vars.get("compute_machine_type"), device_type
   )
 
   if is_unified:
@@ -1016,22 +1020,41 @@ def parse_cluster_create(
           " specific_reservations: []}` on the node pool module."
       )
 
+  pathways_cpu_mt = (
+      parsed.pathways_gce_machine_type.strip()
+      if parsed.pathways_gce_machine_type
+      else ""
+  )
   if is_pathways or is_flag_true(parsed.enable_pathways):
     blueprint_vars["enable_pathways_for_tpus"] = True
-    warnings.append(
-        "enable_pathways_for_tpus: true automatically provisions the dedicated"
-        " cpu-np CPU node pool with default n4-standard-64 instances."
-    )
-  elif is_tpu_hardware(blueprint_vars.get("machine_type"), device_type):
-    # Canonical TPU blueprints default this to true; without an explicit
-    # false the merge leaves an unrequested cpu-np pool in place.
-    # GPU blueprints do not declare this variable, so emitting it there
-    # would trip testDeploymentVariableNotUsed.
-    blueprint_vars["enable_pathways_for_tpus"] = False
-    warnings.append(
-        "enable_pathways_for_tpus: false emitted explicitly to override the"
-        " `true` default in canonical TPU blueprints."
-    )
+    if pathways_cpu_mt:
+      blueprint_vars["pathways_cpu_node_pool_machine_type"] = pathways_cpu_mt
+      warnings.append(
+          "enable_pathways_for_tpus: true provisions the dedicated cpu-np CPU"
+          " node pool with pathways_cpu_node_pool_machine_type:"
+          f" {pathways_cpu_mt}."
+      )
+    else:
+      warnings.append(
+          "enable_pathways_for_tpus: true automatically provisions the dedicated"
+          " cpu-np CPU node pool with default n4-standard-64 instances."
+      )
+  else:
+    if pathways_cpu_mt:
+      warnings.append(
+          "--pathways-gce-machine-type is only applicable when Pathways is"
+          " enabled (--enable-pathways or create-pathways); flag ignored."
+      )
+    if is_tpu_hardware(blueprint_vars.get("compute_machine_type"), device_type):
+      # Canonical TPU blueprints default this to true; without an explicit
+      # false the merge leaves an unrequested cpu-np pool in place.
+      # GPU blueprints do not declare this variable, so emitting it there
+      # would trip testDeploymentVariableNotUsed.
+      blueprint_vars["enable_pathways_for_tpus"] = False
+      warnings.append(
+          "enable_pathways_for_tpus: false emitted explicitly to override the"
+          " `true` default in canonical TPU blueprints."
+      )
 
   if is_flag_true(parsed.sub_slicing) or is_flag_true(parsed.super_slicing):
     # Only the gke-tpu-7x blueprints declare this variable; emitting it
@@ -1098,7 +1121,7 @@ def parse_cluster_create(
       parsed.num_nodes
       and not is_flag_true(parsed.flex)
       and not is_tpu_hardware(
-          blueprint_vars.get("machine_type"), device_type
+          blueprint_vars.get("compute_machine_type"), device_type
       )
   ):
     try:

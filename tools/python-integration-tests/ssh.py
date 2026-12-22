@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -39,7 +39,7 @@ class SSHManager:
 
     def get_available_port(self):
         sock = socket.socket()
-        sock.bind(('', 0))
+        sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
         sock.close()
         return port

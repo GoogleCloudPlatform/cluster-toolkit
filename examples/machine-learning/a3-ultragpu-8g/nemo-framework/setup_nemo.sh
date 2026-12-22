@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -19,7 +19,7 @@
 #SBATCH --exclusive
 
 : "${NEMOFW_VERSION:=24.12}"
-: "${NCCL_GIB_VERSION:=v1.1.2}"
+: "${NCCL_GIB_VERSION:=v1.1.4}"
 
 # This ensures that the docker process on the compute node can access us-docker.pkg.dev
 srun gcloud auth configure-docker us-docker.pkg.dev --quiet

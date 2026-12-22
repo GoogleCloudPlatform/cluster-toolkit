@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="328" viewBox="0 0 920 328" role="img" aria-labelledby="title desc">
+<title id="title">The gpu-health-recovery loop</title>
+<desc id="desc">Run gpu-health-recovery. On a pass (PASS_REPORT), check that no_result_count is 0, then return the instance to service. On a failure, recover as the report instructs, for example with reboot-os or report-faulty-host, then run again, adding --resume-after-recovery if the report asks for it.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#80868b"/></marker></defs>
+<rect x="320" y="28" width="280" height="44" rx="22" fill="#f8f9fa" stroke="#dadce0" stroke-width="1.5"/>
+<text x="460" y="55.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#202124">gpu-health-recovery run</text>
+<path d="M460 72 V112" stroke="#80868b" stroke-width="1.5" fill="none"/>
+<path d="M240 112 H680" stroke="#80868b" stroke-width="1.5" fill="none"/>
+<path d="M240 112 V148" stroke="#80868b" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+<path d="M680 112 V148" stroke="#80868b" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+<path d="M860 232 H890 Q898 232 898 224 V58 Q898 50 890 50 H608" stroke="#80868b" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#arrow)"/>
+<text x="753" y="38" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#5f6368"><tspan font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5">--resume-after-recovery</tspan> if applicable</text>
+<rect x="60" y="152" width="360" height="160" rx="10" fill="#ffffff" stroke="#dadce0" stroke-width="1.5"/>
+<path d="M70 152 H410 Q420 152 420 162 V166 H60 V162 Q60 152 70 152 Z" fill="#34a853"/>
+<rect x="78" y="176" width="54" height="24" rx="12" fill="#e6f4ea"/>
+<text x="105" y="192.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#137333">Pass</text>
+<text x="78" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#202124">Return to service</text>
+<text x="78" y="251" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" fill="#137333">PASS_REPORT</text>
+<text x="78" y="273" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">First check that <tspan font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12">no_result_count</tspan> is 0,</text>
+<text x="78" y="294" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">then put the workload back.</text>
+<rect x="500" y="152" width="360" height="160" rx="10" fill="#ffffff" stroke="#dadce0" stroke-width="1.5"/>
+<path d="M510 152 H850 Q860 152 860 162 V166 H500 V162 Q500 152 510 152 Z" fill="#ea4335"/>
+<rect x="518" y="176" width="54" height="24" rx="12" fill="#fce8e6"/>
+<text x="545" y="192.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#c5221f">Fail</text>
+<text x="518" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#202124">Recover as instructed</text>
+<text x="518" y="251" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">e.g. <tspan font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" fill="#c5221f">reboot-os</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" fill="#c5221f">report-faulty-host</tspan></text>
+<text x="518" y="273" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">Follow <tspan font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12">customer_message</tspan>,</text>
+<text x="518" y="294" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">then run the tool again.</text>
+</svg>

@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,107 +15,11 @@
 package config
 
 import (
-	"fmt"
-	"slices"
+	"strings"
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
 )
-
-func TestCalculateAcceleratorNodes(t *testing.T) {
-	tests := []struct {
-		name          string
-		machineType   string
-		topology      string
-		expectedNodes int
-		expectErr     bool
-	}{
-		{
-			name:          "v4 standard 4 chips per VM",
-			machineType:   "ct4p-hightpu-4t",
-			topology:      "4x4x4",
-			expectedNodes: 16, // 64 / 4
-			expectErr:     false,
-		},
-		{
-			name:          "v5p standard 4 chips per VM",
-			machineType:   "ct5p-hightpu-4t",
-			topology:      "4x4x4",
-			expectedNodes: 16, // 64 / 4
-			expectErr:     false,
-		},
-		{
-			name:          "v5litepod 8 chips per VM",
-			machineType:   "ct5lp-hightpu-8t",
-			topology:      "8x16",
-			expectedNodes: 16, // 128 / 8
-			expectErr:     false,
-		},
-		{
-			name:          "v5litepod string literal 8 chips per VM",
-			machineType:   "v5litepod-16",
-			topology:      "4x4",
-			expectedNodes: 2, // 16 / 8
-			expectErr:     false,
-		},
-		{
-			name:          "v6e 4 chips per VM",
-			machineType:   "ct6e-standard-4t",
-			topology:      "2x2",
-			expectedNodes: 1, // 4 / 4
-			expectErr:     false,
-		},
-		{
-			name:          "v7x 4 chip per VM test",
-			machineType:   "tpu7x-standard-4t",
-			topology:      "4x4x4",
-			expectedNodes: 16, // 64 / 4
-			expectErr:     false,
-		},
-		{
-			name:          "not divisible error",
-			machineType:   "ct5p-hightpu-4t",
-			topology:      "2x1x1", // 2 chips
-			expectedNodes: 0,
-			expectErr:     true,
-		},
-		{
-			name:          "invalid topology format",
-			machineType:   "ct5lp-hightpu-8t",
-			topology:      "8x16xfoo",
-			expectedNodes: 0,
-			expectErr:     true,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			nodes, err := CalculateAcceleratorNodes(tc.machineType, tc.topology, 0)
-			if tc.expectErr {
-				if err == nil {
-					t.Fatalf("expected error but got nil")
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-				if nodes != tc.expectedNodes {
-					t.Errorf("expected %d nodes, got %d", tc.expectedNodes, nodes)
-				}
-			}
-		})
-	}
-}
-
-func TestCalculateAcceleratorNodes_WithExplicitCount(t *testing.T) {
-	nodes, err := CalculateAcceleratorNodes("ct5p-hightpu-4t", "4x4x4", 8)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if nodes != 8 {
-		t.Errorf("expected 8 nodes, got %d", nodes)
-	}
-}
 
 func TestExtractTopology(t *testing.T) {
 	bp := Blueprint{}
@@ -293,374 +197,195 @@ func TestExpandHardwareSettings(t *testing.T) {
 	}
 }
 
-func TestResolveTopologyForChips(t *testing.T) {
+func TestExpandHardwareSettings_RejectsTwistedOnDeploy(t *testing.T) {
+	wpMod := Module{
+		ID: "tpu-workload-policy",
+		Settings: Dict{}.With("workload_policy", cty.ObjectVal(map[string]cty.Value{
+			"accelerator_topology": cty.StringVal("4x4x8_twisted"),
+		})),
+	}
+
 	tests := []struct {
-		name       string
-		prefix     string
-		totalChips int
-		wantShape  string
-		wantErr    bool
+		name         string
+		bp           Blueprint
+		mod          *Module
+		wantContains string
+		wantAbsent   string
 	}{
 		{
-			name:       "v4 8 cores (4 chips)",
-			prefix:     "v4",
-			totalChips: 8,
-			wantShape:  "2x2x1",
-			wantErr:    false,
+			name: "direct_tpu_topology",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("tpu_topology", cty.StringVal("4x4x8_twisted")).
+					With("static_node_count", cty.NumberIntVal(32)),
+			},
+			wantContains: "gcluster job submit --topology=4x4x8_twisted",
 		},
 		{
-			name:       "v4 16 cores (8 chips)",
-			prefix:     "v4",
-			totalChips: 16,
-			wantShape:  "2x2x2",
-			wantErr:    false,
+			name: "placement_policy_tpu_topology",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("placement_policy", cty.ObjectVal(map[string]cty.Value{
+						"tpu_topology": cty.StringVal("4x4x8_twisted"),
+					})),
+			},
+			wantContains: "cannot be configured on cluster module",
 		},
 		{
-			name:       "v5p 8 cores (4 chips)",
-			prefix:     "v5p",
-			totalChips: 8,
-			wantShape:  "2x2x1",
-			wantErr:    false,
+			name: "workload_policy_via_use",
+			bp:   Blueprint{Groups: []Group{{Modules: []Module{wpMod}}}},
+			mod: &Module{
+				ID:       "tpu-pool",
+				Use:      []ModuleID{"tpu-workload-policy"},
+				Settings: Dict{}.With("machine_type", cty.StringVal("tpu7x-standard-4t")),
+			},
+			wantContains: "cannot be configured on cluster module",
 		},
 		{
-			name:       "v5p 16 cores (8 chips)",
-			prefix:     "v5p",
-			totalChips: 16,
-			wantShape:  "2x2x2",
-			wantErr:    false,
+			name: "workload_policy_direct_on_module",
+			mod: &Module{
+				ID: "tpu-resource-policy",
+				Settings: Dict{}.With("workload_policy", cty.ObjectVal(map[string]cty.Value{
+					"accelerator_topology": cty.StringVal("4x4x8_twisted"),
+				})),
+			},
+			wantContains: "cannot be configured on module",
+			wantAbsent:   "gcluster job submit",
 		},
 		{
-			name:       "tpu7x 2048 chips",
-			prefix:     "tpu7x",
-			totalChips: 2048,
-			wantShape:  "",
-			wantErr:    true,
+			name: "placement_policy_with_sibling_module_ref",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("placement_policy", cty.ObjectVal(map[string]cty.Value{
+						"name":         ModuleRef("rp", "name").AsValue(),
+						"tpu_topology": cty.StringVal("4x4x8_twisted"),
+					})),
+			},
+			wantContains: "cannot be configured on cluster module",
 		},
 		{
-			name:       "v6e 1 chip",
-			prefix:     "v6e",
-			totalChips: 1,
-			wantShape:  "1x1",
-			wantErr:    false,
+			name: "workload_policy_with_global_ref",
+			bp: Blueprint{
+				Vars: Dict{}.With("twisted_topo", cty.StringVal("4x4x8_twisted")),
+			},
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("workload_policy", cty.ObjectVal(map[string]cty.Value{
+						"name":                 ModuleRef("rp", "name").AsValue(),
+						"accelerator_topology": GlobalRef("twisted_topo").AsValue(),
+					})),
+			},
+			wantContains: "cannot be configured on cluster module",
 		},
 		{
-			name:       "v6e 256 chips",
-			prefix:     "v6e",
-			totalChips: 256,
-			wantShape:  "16x16",
-			wantErr:    false,
+			name: "untwisted_tpu_topology_does_not_mask_twisted_placement_policy",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("tpu_topology", cty.StringVal("4x4x4")).
+					With("placement_policy", cty.ObjectVal(map[string]cty.Value{
+						"tpu_topology": cty.StringVal("4x4x8_twisted"),
+					})),
+			},
+			wantContains: "cannot be configured on cluster module",
 		},
 		{
-			name:       "tpu7x 1 chip (Fail)",
-			prefix:     "tpu7x",
-			totalChips: 1,
-			wantShape:  "",
-			wantErr:    true,
+			name: "slurm_accelerator_topology_direct",
+			mod: &Module{
+				ID: "tpu-nodeset",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("accelerator_topology", cty.StringVal("4x4x8_twisted")),
+			},
+			wantContains: "require GKE TPU 7x dynamic slicing",
+			wantAbsent:   "gcluster job submit",
 		},
 		{
-			name:       "v4 3 cores (Fail)",
-			prefix:     "v4",
-			totalChips: 3,
-			wantShape:  "",
-			wantErr:    true,
+			name: "single_chip_tpu7x_1t_returns_4chip_error",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-1t")).
+					With("tpu_topology", cty.StringVal("4x4x8_twisted")),
+			},
+			wantContains: "TPU 7x 4-chip machine types",
+			wantAbsent:   "gcluster job submit",
 		},
 		{
-			name:       "v5p 7 cores (Fail)",
-			prefix:     "v5p",
-			totalChips: 7,
-			wantShape:  "",
-			wantErr:    true,
+			name: "invalid_shape_returns_validation_error_not_broken_cli_hint",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("tpu_topology", cty.StringVal("4x4x4_twisted")),
+			},
+			wantContains: "not a supported twisted torus shape",
+			wantAbsent:   "gcluster job submit",
+		},
+		{
+			name: "wrong_machine_type_returns_tpu7x_only_error",
+			mod: &Module{
+				ID: "v6e-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("ct6e-standard-4t")).
+					With("tpu_topology", cty.StringVal("4x8_twisted")),
+			},
+			wantContains: "only supported on TPU 7x",
+			wantAbsent:   "gcluster job submit",
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resolvedMachineType := ResolveMachineType(tt.prefix)
-			got, err := ResolveTopologyForChips(fmt.Sprintf("%s-%d", tt.prefix, tt.totalChips), resolvedMachineType)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("ResolveTopologyForChips() error = %v, wantErr %v", err, tt.wantErr)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := expandHardwareSettings(tc.bp, tc.mod)
+			if err == nil || !strings.Contains(err.Error(), tc.wantContains) {
+				t.Fatalf("expandHardwareSettings() err = %v, want substring %q", err, tc.wantContains)
 			}
-			if got != tt.wantShape {
-				t.Errorf("ResolveTopologyForChips() got = %v, want %v", got, tt.wantShape)
-			}
-		})
-	}
-}
-
-func TestIsTPU(t *testing.T) {
-	tests := []struct {
-		accelType string
-		want      bool
-	}{
-		{"v4-8", true},
-		{"v5litepod-8", true},
-		{"v6e-8", true},
-		{"tpu7x", true},
-		{"ct4p-hightpu-4t", true},
-		{"ct5lp-hightpu-8t", true},
-		{"v5litepod-16", true},
-		{"l4-1", false},
-		{"nvidia-tesla-a100", false},
-		{"g2-standard-12", false},
-		{"n2-standard-2", false},
-		{"v1-standard-2", false},
-		{"v5x", false},
-	}
-	for _, tt := range tests {
-		if got := IsTPU(tt.accelType); got != tt.want {
-			t.Errorf("IsTPU(%q) = %v, want %v", tt.accelType, got, tt.want)
-		}
-	}
-}
-
-func TestMatchesTPUFamily(t *testing.T) {
-	tests := []struct {
-		name      string
-		accelType string
-		families  []string
-		want      bool
-	}{
-		{"v6e matches 2D", "v6e-8", valid2DTPUFamilies, true},
-		{"v5litepod matches 2D", "v5litepod-8", valid2DTPUFamilies, true},
-		{"v5litepod matches 2D", "v5litepod-16", valid2DTPUFamilies, true},
-		{"l4 does not match 2D", "l4-1", valid2DTPUFamilies, false},
-		{"v4 matches 3D", "v4-8", valid3DTPUFamilies, true},
-		{"v5p matches 3D", "v5p-8", valid3DTPUFamilies, true},
-		{"v6e does not match 3D", "v6e-8", valid3DTPUFamilies, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := matchesTPUFamily(tt.accelType, tt.families); got != tt.want {
-				t.Errorf("matchesTPUFamily(%q, %v) = %v, want %v", tt.accelType, tt.families, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestResolveMachineType(t *testing.T) {
-	tests := []struct {
-		accelType string
-		want      string
-	}{
-		{"v4-8", "ct4p-hightpu-4t"},
-		{"v5litepod-8", "ct5lp-hightpu-8t"},
-		{"v5e-8", "ct5lp-hightpu-8t"},
-		{"v5e-4", "ct5lp-hightpu-4t"},
-		{"l4-1", "g2-standard-12"},
-		{"unknown", "unknown"},
-		{"ct4p-hightpu-4t", "ct4p-hightpu-4t"},
-	}
-	for _, tt := range tests {
-		if got := ResolveMachineType(tt.accelType); got != tt.want {
-			t.Errorf("ResolveMachineType(%q) = %q, want %q", tt.accelType, got, tt.want)
-		}
-	}
-}
-
-func TestGetCandidatesForShorthand(t *testing.T) {
-	tests := []struct {
-		shorthand string
-		want      []string
-	}{
-		{"v5litepod", []string{"ct5lp-hightpu-1t", "ct5lp-hightpu-4t", "ct5lp-hightpu-8t"}},
-		{"v5e", []string{"ct5lp-hightpu-1t", "ct5lp-hightpu-4t", "ct5lp-hightpu-8t"}},
-		{"v5", []string{"ct5lp-hightpu-1t", "ct5lp-hightpu-4t", "ct5lp-hightpu-8t", "ct5p-hightpu-4t"}},
-		{"v4", []string{"ct4p-hightpu-4t"}},
-		{"v5p", []string{"ct5p-hightpu-4t"}},
-		{"l4", []string{"g2-standard-12", "g2-standard-24", "g2-standard-48", "g2-standard-96"}},
-		{"unknown", nil},
-	}
-	for _, tt := range tests {
-		got := GetCandidatesForShorthand(tt.shorthand)
-		if !slices.Equal(got, tt.want) {
-			t.Errorf("GetCandidatesForShorthand(%q) = %v, want %v", tt.shorthand, got, tt.want)
-		}
-	}
-}
-
-func TestValidateHardwareRequest(t *testing.T) {
-	tests := []struct {
-		name        string
-		machineType string
-		topology    string
-		wantErr     bool
-	}{
-		{"Valid TPU v4", "ct4p-hightpu-4t", "2x2x1", false},
-		{"Valid TPU v6e", "v6e-8", "2x2", false},
-		{"Invalid TPU v6e shape", "v6e-8", "3x3", true},
-		{"Valid TPU v5litepod", "v5litepod-16", "4x4", false},
-		{"Valid TPU v5e", "v5e-16", "4x4", false},
-		{"Invalid TPU v5litepod shape", "v5litepod-16", "3x3", true},
-		{"Invalid TPU v4 dimensions", "ct4p-hightpu-4t", "2x2", true}, // Needs 3D
-		{"Invalid TPU v4 shape", "ct4p-hightpu-4t", "3x3x3", true},
-		{"Unknown TPU family fails", "tpu-v7-8", "2x2x2", true},
-		{"Non-TPU skips validation", "l4-1", "invalid", false},
-		{"Valid non-standard v4 shape", "ct4p-hightpu-4t", "4x4x12", false},
-		{"Valid non-standard v5p shape", "ct5p-hightpu-4t", "4x4x12", false},
-		{"Invalid v5p shape (unsorted)", "ct5p-hightpu-4t", "4x12x4", true},
-		{"Invalid v4 shape (unsorted)", "ct4p-hightpu-4t", "4x12x4", true},
-		{"Topology exceeding max cubes", "ct4p-hightpu-4t", "16x16x32", true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateHardwareRequest(tt.machineType, tt.topology)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ValidateHardwareRequest() error = %v, wantErr %v", err, tt.wantErr)
+			if tc.wantAbsent != "" && strings.Contains(err.Error(), tc.wantAbsent) {
+				t.Errorf("expandHardwareSettings() err unexpectedly contains %q: %v", tc.wantAbsent, err)
 			}
 		})
 	}
 }
 
-func TestCheckTopologyContainment(t *testing.T) {
-	tests := []struct {
-		name      string
-		requested string
-		container string
-		accelType string
-		wantFit   bool
-		wantErr   bool
-	}{
-		{
-			name:      "Perfect fit",
-			requested: "2x2",
-			container: "2x2",
-			accelType: "v6e",
-			wantFit:   true,
-			wantErr:   false,
-		},
-		{
-			name:      "Fits inside",
-			requested: "2x2",
-			container: "4x4",
-			accelType: "v6e",
-			wantFit:   true,
-			wantErr:   false,
-		},
-		{
-			name:      "Doesn't fit (too large)",
-			requested: "4x4",
-			container: "2x2",
-			accelType: "v6e",
-			wantFit:   false,
-			wantErr:   false,
-		},
-		{
-			name:      "Different dimensions",
-			requested: "2x2x1",
-			container: "4x4",
-			accelType: "v6e",
-			wantFit:   false,
-			wantErr:   false,
-		},
-		{
-			name:      "Invalid requested topology (NaN)",
-			requested: "2xfoo",
-			container: "4x4",
-			accelType: "v6e",
-			wantFit:   false,
-			wantErr:   true,
-		},
-		{
-			name:      "Invalid container topology (NaN)",
-			requested: "2x2",
-			container: "4xbar",
-			accelType: "v6e",
-			wantFit:   false,
-			wantErr:   true,
-		},
-		{
-			name:      "V6e invalid subset shape (fits geometrically)",
-			requested: "3x3",
-			container: "4x4",
-			accelType: "v6e",
-			wantFit:   true,
-			wantErr:   false,
-		},
-		{
-			name:      "V4 invalid subset shape (fits geometrically)",
-			requested: "3x3x3",
-			container: "4x4x4",
-			accelType: "v4",
-			wantFit:   true,
-			wantErr:   false,
-		},
-		{
-			name:      "V4 valid non-standard subset shape",
-			requested: "4x4x12",
-			container: "4x4x16",
-			accelType: "v4",
-			wantFit:   true,
-			wantErr:   false,
-		},
+func TestExpandHardwareSettings_UntwistedSlurmAcceleratorTopologyNoStaticNodeCount(t *testing.T) {
+	untwistedMod := &Module{
+		ID: "tpu-nodeset",
+		Settings: Dict{}.
+			With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+			With("accelerator_topology", cty.StringVal("2x4x4")),
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := CheckTopologyContainment(tt.requested, tt.container, tt.accelType)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("CheckTopologyContainment() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got != tt.wantFit {
-				t.Errorf("CheckTopologyContainment() got = %v, want %v", got, tt.wantFit)
-			}
-		})
+	if err := expandHardwareSettings(Blueprint{}, untwistedMod); err != nil {
+		t.Fatalf("unexpected error for untwisted Slurm accelerator_topology: %v", err)
+	}
+	if untwistedMod.Settings.Has("static_node_count") {
+		t.Errorf("expandHardwareSettings should not inject static_node_count for accelerator_topology-only modules")
 	}
 }
 
-func TestIs3DTorusTPU(t *testing.T) {
-	tests := []struct {
-		name        string
-		machineType string
-		wantResult  bool
-	}{
-		{
-			name:        "v4 chip name (Torus)",
-			machineType: "ct4p-hightpu-4t",
-			wantResult:  true,
-		},
-		{
-			name:        "v5p machine name (Torus)",
-			machineType: "ct5p-hightpu-4t",
-			wantResult:  true,
-		},
-		{
-			name:        "v5e machine name (2D Mesh)",
-			machineType: "ct5l-hightpu-4t",
-			wantResult:  false,
-		},
-		{
-			name:        "v6e machine name (2D Mesh)",
-			machineType: "ct6e-standard-8t",
-			wantResult:  false,
-		},
-		{
-			name:        "tpu7x machine name (Exclude)",
-			machineType: "tpu7x-standard-16t",
-			wantResult:  false,
-		},
-		{
-			name:        "Shorthand v4-8",
-			machineType: "v4-8",
-			wantResult:  true,
-		},
-		{
-			name:        "Shorthand v5p-8",
-			machineType: "v5p-8",
-			wantResult:  true,
-		},
-		{
-			name:        "Non-TPU machine type",
-			machineType: "a2-highgpu-1g",
-			wantResult:  false,
-		},
+func TestExpandHardwareSettings_TypedNullPoliciesDoNotPanic(t *testing.T) {
+	nullPP := cty.NullVal(cty.Object(map[string]cty.Type{"tpu_topology": cty.String}))
+	nullWP := cty.NullVal(cty.Object(map[string]cty.Type{"accelerator_topology": cty.String}))
+	mod := &Module{
+		ID: "tpu-pool",
+		Settings: Dict{}.
+			With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+			With("placement_policy", nullPP).
+			With("workload_policy", nullWP),
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := Is3DTorusTPU(tt.machineType)
-			if got != tt.wantResult {
-				t.Errorf("Is3DTorusTPU(%q) = %v, want %v", tt.machineType, got, tt.wantResult)
-			}
-		})
+	if err := expandHardwareSettings(Blueprint{}, mod); err != nil {
+		t.Fatalf("expandHardwareSettings() with typed-null policies returned error: %v", err)
+	}
+	if topo, ok := ExtractTopology(Blueprint{}, mod); ok || topo != "" {
+		t.Errorf("ExtractTopology() with typed-null policies = (%q, %v), want (\"\", false)", topo, ok)
 	}
 }

@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -152,11 +152,6 @@ def test_to_hostlist(names, expected):
             util.ApiEndpoint.STORAGE,
             "beta",
             ClientOptions(api_endpoint="https://storage.googleapis.com/beta/"),
-        ),
-        (
-            util.ApiEndpoint.TPU,
-            "alpha",
-            ClientOptions(api_endpoint="https://tpu.googleapis.com/alpha/"),
         ),
     ],
 )
@@ -336,6 +331,56 @@ def test_parse_job_info(job_info, expected_job):
     assert lkp._parse_job_info(job_info) == expected_job
 
 
+@pytest.mark.parametrize(
+    "stdout,expected_jobs",
+    [
+        ("No jobs in the system\n", []),
+        (
+            "JobId=16 JobName=bash\n"
+            "   JobState=COMPLETED\n"
+            "   TimeLimit=00:05:00\n"
+            "   ReqNodeList=(null) ExcNodeList=(null)\n"
+            "   Command=bash -c \"\n"
+            "echo hello\n"
+            "\"\n"
+            "\n"
+            "   WorkDir=/home/user\n"
+            "   TresPerNode=gres/tpu:v5p:4\n"
+            "   Layout=v5p=2x2x1\n"
+            "\n"
+            "JobId=17 JobName=python\n"
+            "   JobState=RUNNING\n"
+            "   TimeLimit=01:00:00\n"
+            "   ReqNodeList=node-0 ExcNodeList=(null)\n"
+            "   Command=/tmp/job.sh\n"
+            "   WorkDir=/home/user\n"
+            "\n",
+            [
+                util.Job(
+                    id=16,
+                    duration=timedelta(minutes=5),
+                    name="bash",
+                    job_state="COMPLETED",
+                    required_nodes="(null)",
+                ),
+                util.Job(
+                    id=17,
+                    duration=timedelta(hours=1),
+                    name="python",
+                    job_state="RUNNING",
+                    required_nodes="node-0",
+                ),
+            ],
+        ),
+    ],
+)
+def test_get_jobs(mocker, stdout, expected_jobs):
+    lkp = util.Lookup(TstCfg())
+    mocker.patch.object(util, "run", return_value=Mock(stdout=stdout))
+    assert lkp.get_jobs() == expected_jobs
+
+
+
 
 @pytest.mark.parametrize(
     "node,state,want",
@@ -344,9 +389,7 @@ def test_parse_job_info(job_info, expected_job):
         ("c-d-vodoo", None, None), # dynamic nodeset
         ("c-x-44", None, None), # unknown(removed) nodeset
         ("c-n-7", None, None), # Out of bounds: c-n-[0-4] - downsized nodeset
-        ("c-t-7", None, None), # Out of bounds: c-t-[0-4] - downsized nodeset TPU
         ("c-n-2", None, RuntimeError), # something is wrong
-        ("c-t-2", None, RuntimeError), # something is wrong, but TPU
         
         # Check boundaries match [0-5)
         ("c-n-5", None, None), # out of boundaries
@@ -357,8 +400,6 @@ def test_node_state(node: str, state: Optional[NodeState], want: NodeState | Non
         slurm_cluster_name="c",
         nodeset={
             "n": TstNodeset(nodeset_name="n", node_count_static=2, node_count_dynamic_max=3)},
-        nodeset_tpu={
-            "t": TstNodeset(nodeset_name="t", node_count_static=2, node_count_dynamic_max=3)},
         nodeset_dyn={
             "d": TstNodeset(nodeset_name="d")},
     )
@@ -1659,7 +1700,6 @@ def _mk_tpu_tpl(machine_name: str):
         ("ct5p-hightpu-4t", "2x2x2", "v5p", 2),
         ("ct6e-standard-4t", "2x4", "v6e", 2),
         ("tpu7x-standard-4t", "2x2x2", "tpu7x", 2),
-        ("tpu7-standard-4t", "2x2x2", "7", 2),
         ("ct6e-standard-8t", "2x4", ValueError, None),
         ("ct6e-standard-1t", "2x4", ValueError, None),
         ("n1-standard-4", None, None, 1),
@@ -2166,3 +2206,489 @@ def test_nodeset_machine_conf_physical_core_and_socket_inversion():
     assert got_sock.sockets_per_board == 1
     assert got_sock.cores_per_socket == 16
     assert got_sock.cpus == 32
+
+
+def test_fetch_config_downloads_keep_order():
+    from mock import patch
+    def blob(text):
+        return Mock(download_as_text=Mock(return_value=text))
+    blobs = Mock(
+        hash="new",
+        core=blob("slurm_cluster_name: m22"),
+        controller_addr=None,
+        partition=[],
+        nodeset=[blob(f"nodeset_name: ns{i}") for i in range(200)],
+        nodeset_dyn=[],
+        login_group=[],
+    )
+    with patch.object(util, "_list_config_blobs", return_value=blobs), \
+         patch.object(util, "_assemble_config", side_effect=lambda **kw: kw):
+        res = util._fetch_config(old_hash="old")
+    assert res is not None
+    kw, h = res
+    assert h == "new"
+    assert kw["core"] == {"slurm_cluster_name": "m22"}
+    assert kw["nodesets"] == [{"nodeset_name": f"ns{i}"} for i in range(200)]
+
+
+def test_fetch_config_download_error_propagates():
+    from mock import patch
+    bad = Mock(download_as_text=Mock(side_effect=RuntimeError("boom")))
+    blobs = Mock(
+        hash="new",
+        core=Mock(download_as_text=Mock(return_value="slurm_cluster_name: m22")),
+        controller_addr=None,
+        partition=[],
+        nodeset=[bad],
+        nodeset_dyn=[],
+        login_group=[],
+    )
+    with patch.object(util, "_list_config_blobs", return_value=blobs), \
+         pytest.raises(RuntimeError, match="boom"):
+        util._fetch_config(old_hash="old")
+
+
+def test_yaml_load_reads_dumped_config():
+    cfg = util.NSDict({"nodeset": {"a": {"node_conf": {"Weight": 1}, "zones": ["us-east1-b"]}}, "x": None})
+    assert util._yaml_load(util.yaml.dump(cfg, Dumper=util.Dumper)) == cfg
+
+
+def test_has_block_topology_for_unreserved_static_mig_slices():
+    part = NSDict(partition_name="p", partition_nodeset=["a4x"])
+
+    # Unreserved static MIG with normalized 2D GPU topology -> block topology enabled
+    for topo in ("1x72", "2x36", "1x36"):
+        cfg = TstCfg(
+            slurm_cluster_name="c",
+            nodeset={
+                "a4x": TstNodeset(
+                    nodeset_name="a4x",
+                    provisioning_engine="MIG",
+                    accelerator_topology=topo,
+                    reservation_name="",
+                ),
+            },
+            partitions={"p": TstPartition(partition_name="p", partition_nodeset=["a4x"])},
+        )
+        assert util.Lookup(cfg).has_block_topology(part) is True, topo
+
+    # Un-normalized topology strings remain rejected even on MIG
+    for bad in ("1X72", "1x72 ", " 1x72", "1x72\n", "2x2x4", ""):
+        cfg = TstCfg(
+            slurm_cluster_name="c",
+            nodeset={
+                "a4x": TstNodeset(
+                    nodeset_name="a4x",
+                    provisioning_engine="MIG",
+                    accelerator_topology=bad,
+                    reservation_name="",
+                ),
+            },
+        )
+        assert util.Lookup(cfg).has_block_topology(part) is False, bad
+
+    # DWS Flex and TPU nodesets are excluded from A4X block topology
+    flex_cfg = TstCfg(
+        slurm_cluster_name="c",
+        nodeset={
+            "a4x": TstNodeset(
+                nodeset_name="a4x",
+                provisioning_engine="MIG",
+                accelerator_topology="1x72",
+                dws_flex=NSDict(enabled=True),
+            ),
+        },
+    )
+    assert util.Lookup(flex_cfg).has_block_topology(part) is False
+
+    tpu_cfg = TstCfg(
+        slurm_cluster_name="c",
+        nodeset={
+            "a4x": TstNodeset(
+                nodeset_name="a4x",
+                provisioning_engine="MIG",
+                accelerator_topology="2x4",
+                instance_template="tpu-tpl",
+            ),
+        },
+    )
+    lkp_tpu = util.Lookup(tpu_cfg)
+    lkp_tpu.is_tpu_nodeset = Mock(return_value=True)  # type: ignore[method-assign]
+    assert lkp_tpu.has_block_topology(part) is False
+
+    # Empty partition_nodeset never enables block topology
+    assert util.Lookup(tpu_cfg).has_block_topology(NSDict(partition_name="empty", partition_nodeset=[])) is False
+
+
+def test_get_metadata_ephemeral_port_exhaustion_does_not_poison_unreachable(mocker):
+    import errno
+    import requests as requests_lib
+
+    orig_unreachable = util._metadata_unreachable
+    try:
+        util._metadata_unreachable = False
+        mock_get = mocker.patch("util.requests_lib.get")
+
+        # 1. EADDRNOTAVAIL (Errno 99) must NOT poison _metadata_unreachable
+        port_err = requests_lib.exceptions.ConnectionError(
+            OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+        )
+        mock_get.side_effect = port_err
+        with pytest.raises(util.MetadataNotFoundError):
+            util.get_metadata("instance/name", silent=True)
+        assert util._metadata_unreachable is False
+
+        # 2. Genuine missing metadata server (e.g. ECONNREFUSED on-prem) still sets _metadata_unreachable
+        conn_refused = requests_lib.exceptions.ConnectionError(
+            OSError(errno.ECONNREFUSED, "Connection refused")
+        )
+        mock_get.side_effect = conn_refused
+        with pytest.raises(util.MetadataNotFoundError):
+            util.get_metadata("instance/name", silent=True)
+        assert util._metadata_unreachable is True
+        assert mock_get.call_count == 2
+    finally:
+        util._metadata_unreachable = orig_unreachable
+
+
+def test_retry_exception_includes_transient_5xx():
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    json_hdr = {"content-type": "application/json"}
+    err_502 = HttpError(httplib2.Response({"status": "502", **json_hdr}), b'{"error":{"message":"Bad Gateway"}}')
+    assert util.retry_exception(err_502) is True
+    err_503 = HttpError(httplib2.Response({"status": "503", **json_hdr}), b'{"error":{"message":"Backend Error"}}')
+    assert util.retry_exception(err_503) is True
+
+    # HTTP 503 stockout variants must fail fast so callers can handle capacity errors
+    for payload in (
+        b'{"error":{"code":503,"message":"Region does not currently have sufficient capacity","errors":[{"reason":"insufficientCapacity"}]}}',
+        b'{"error":{"code":503,"message":"Pool exhausted","errors":[{"reason":"resourcePoolExhausted"}]}}',
+        b'{"error":{"code":503,"message":"RESOURCE_POOL_EXHAUSTED"}}',
+        b'{"error":{"code":503,"message":"INSUFFICIENT_CAPACITY"}}',
+        b'{"error":{"code":503,"message":"The zone \'projects/p/zones/z\' does not have enough resources available to fulfill the request.","errors":[{"reason":"backendError"}]}}',
+        b'{"error":{"code":503,"message":"The regional resource pool is exhausted.","errors":[{"reason":"backendError"}]}}',
+    ):
+        err_503_stockout = HttpError(httplib2.Response({"status": "503", **json_hdr}), payload)
+        assert util.retry_exception(err_503_stockout) is False
+
+    # HTTP 429 quota/rate limit (RESOURCE_EXHAUSTED) must still retry
+    err_429 = HttpError(
+        httplib2.Response({"status": "429", **json_hdr}),
+        b'{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}',
+    )
+    assert util.retry_exception(err_429) is True
+
+    err_400 = HttpError(httplib2.Response({"status": "400", **json_hdr}), b'{"error":{"message":"Invalid value"}}')
+    assert util.retry_exception(err_400) is False
+
+    # Client errors (400/404/409) never retry even if body contains retryable tokens
+    for status in ("400", "404", "409"):
+        err_client = HttpError(
+            httplib2.Response({"status": status, **json_hdr}),
+            b'{"error":{"message":"Rate Limit Exceeded Backend Error Cannot assign requested address"}}',
+        )
+        assert util.retry_exception(err_client) is False
+
+    # Other 4xx codes are permanent too, even if the body contains transient tokens
+    for status in ("401", "403", "405", "412"):
+        err_client = HttpError(
+            httplib2.Response({"status": status, **json_hdr}),
+            b'{"error":{"message":"Backend Error Internal Error Service Unavailable"}}',
+        )
+        assert util.retry_exception(err_client) is False
+
+    # A 403 rate limit must still retry
+    err_403 = HttpError(
+        httplib2.Response({"status": "403", **json_hdr}),
+        b'{"error":{"message":"Rate Limit Exceeded","errors":[{"reason":"rateLimitExceeded"}]}}',
+    )
+    assert util.retry_exception(err_403) is True
+    assert util._is_rate_limit_exception(err_403) is True
+
+
+def test_ensure_execute_retries_ephemeral_port_exhaustion(mocker):
+    import errno
+
+    mocker.patch("util.sleep")
+    req = Mock()
+    port_err = RuntimeError("RefreshError: [Errno 99] Cannot assign requested address")
+    port_err.__cause__ = OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+    req.execute.side_effect = [port_err, {"status": "DONE"}]
+
+    assert util.ensure_execute(req) == {"status": "DONE"}
+    assert req.execute.call_count == 2
+    assert util.retry_exception(port_err) is True
+
+
+def test_ensure_execute_retries_socket_timeout_and_raises_on_exhaustion(mocker):
+    import socket
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    mock_sleep = mocker.patch("util.sleep")
+    mock_warn = mocker.patch.object(util.log, "warning")
+    mock_err = mocker.patch.object(util.log, "error")
+
+    req_503 = Mock()
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    req_503.execute.side_effect = [err_503, {"status": "DONE"}]
+    assert util.ensure_execute(req_503) == {"status": "DONE"}
+    assert mock_warn.call_count == 1
+    assert mock_err.call_count == 0
+
+    # Persistent 503 uses short transient retry budget (< 30s total sleep, 5 attempts)
+    mock_sleep.reset_mock()
+    req_503_fail = Mock()
+    req_503_fail.execute.side_effect = err_503
+    with pytest.raises(HttpError):
+        util.ensure_execute(req_503_fail)
+    assert req_503_fail.execute.call_count == 5
+    slept_503 = sum(c.args[0] for c in mock_sleep.call_args_list)
+    assert 0 < slept_503 < 30
+
+    req = Mock()
+    req.execute.side_effect = [socket.timeout("read timed out"), {"status": "DONE"}]
+    assert util.ensure_execute(req) == {"status": "DONE"}
+    assert req.execute.call_count == 2
+
+    # Persistent socket.timeout also uses short transient retry budget (< 30s total sleep)
+    mock_sleep.reset_mock()
+    req_fail = Mock()
+    req_fail.execute.side_effect = socket.timeout("persistent read timeout")
+    with pytest.raises(socket.timeout, match="persistent read timeout"):
+        util.ensure_execute(req_fail)
+    assert req_fail.execute.call_count == 5
+    slept_timeout = sum(c.args[0] for c in mock_sleep.call_args_list)
+    assert 0 < slept_timeout < 30
+
+    # Rate-limit 429 keeps the full 20-attempt backoff_delay window and raises on exhaustion
+    mock_sleep.reset_mock()
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    req_429_fail = Mock()
+    req_429_fail.execute.side_effect = err_429
+    with pytest.raises(HttpError):
+        util.ensure_execute(req_429_fail)
+    assert req_429_fail.execute.call_count == 20
+
+
+def test_batch_execute_caps_transient_retries(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    exec_calls = 0
+
+    def fake_new_batch(callback):
+        added = []
+        batch = Mock()
+        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+
+        def do_exec():
+            nonlocal exec_calls
+            exec_calls += 1
+            for rid, _ in added:
+                # Newly pulled wave-2 request fails once on wave 5 then succeeds on wave 6
+                if rid == "late-node" and exec_calls > 5:
+                    callback(rid, {"status": "DONE"}, None)
+                else:
+                    callback(rid, None, err_503)
+
+        batch.execute.side_effect = do_exec
+        return batch
+
+    lkp = Mock()
+    lkp.compute.new_batch_http_request.side_effect = fake_new_batch
+    mocker.patch("util.universe_domain", return_value=util.DEFAULT_UNIVERSE_DOMAIN)
+    mocker.patch("util.lookup", return_value=lkp)
+    mock_sleep = mocker.patch("util.sleep")
+    mocker.patch.object(util, "API_REQ_LIMIT", 1)
+    mock_warn = mocker.patch.object(util.log, "warning")
+    log_err = Mock()
+
+    req_bad = Mock()
+    req_late = Mock()
+    orig_requests = {"node-0": req_bad, "late-node": req_late}
+    done, failed = util.batch_execute(orig_requests, log_err=log_err)
+    assert orig_requests == {"node-0": req_bad, "late-node": req_late}
+    assert done == {"late-node": {"status": "DONE"}}
+    assert failed == {"node-0": (req_bad, err_503)}
+    assert exec_calls == 6  # 4 attempts (3 retries) on node-0 + 2 attempts on late-node
+    assert log_err.call_count == 1
+    assert mock_warn.call_count >= 1
+    total_slept = sum(c.args[0] for c in mock_sleep.call_args_list)
+    assert 0 < total_slept < 60
+
+    # Rate-limit 429 still uses the 100s quota window and caps at 12 retries per request
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    rl_calls = 0
+
+    def fake_new_batch_429(callback):
+        added = []
+        batch = Mock()
+        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+
+        def do_exec():
+            nonlocal rl_calls
+            rl_calls += 1
+            for rid, _ in added:
+                callback(rid, None, err_429)
+
+        batch.execute.side_effect = do_exec
+        return batch
+
+    lkp.compute.new_batch_http_request.side_effect = fake_new_batch_429
+    mock_sleep.reset_mock()
+    req_rl = Mock()
+    done_rl, failed_rl = util.batch_execute({"rl-0": req_rl}, log_err=Mock())
+    assert done_rl == {}
+    assert failed_rl == {"rl-0": (req_rl, err_429)}
+    assert rl_calls == 13
+    assert mock_sleep.call_count == 12
+    assert all(c.args[0] > 50 for c in mock_sleep.call_args_list)
+
+
+def test_batch_execute_request_with_rate_limit_then_transient_error(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    answers = [err_429, err_503, None]  # the third try succeeds
+
+    def fake_new_batch(callback):
+        added = []
+        batch = Mock()
+        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+
+        def do_exec():
+            exc = answers.pop(0)
+            for rid, _ in added:
+                callback(rid, None if exc else {"status": "DONE"}, exc)
+
+        batch.execute.side_effect = do_exec
+        return batch
+
+    lkp = Mock()
+    lkp.compute.new_batch_http_request.side_effect = fake_new_batch
+    mocker.patch("util.universe_domain", return_value=util.DEFAULT_UNIVERSE_DOMAIN)
+    mocker.patch("util.lookup", return_value=lkp)
+    mock_sleep = mocker.patch("util.sleep")
+    log_err = Mock()
+
+    done, failed = util.batch_execute({"node-0": Mock()}, log_err=log_err)
+    assert done == {"node-0": {"status": "DONE"}}
+    assert failed == {}
+    log_err.assert_not_called()
+    waits = [c.args[0] for c in mock_sleep.call_args_list]
+    assert len(waits) == 2
+    assert waits[0] > 50  # rate limit: rest of the 100 s window
+    assert waits[1] == 2.0  # transient error: short wait
+
+
+def test_ensure_execute_last_attempt_transient_error_raises_without_sleep(mocker):
+    """A transient error on the last attempt is raised at once: no retry follows it."""
+    import errno
+    import socket
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    mock_sleep = mocker.patch("util.sleep")
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    port_err = RuntimeError("RefreshError: [Errno 99] Cannot assign requested address")
+    port_err.__cause__ = OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+
+    for last in (err_503, socket.timeout("read timed out"), port_err):
+        mock_sleep.reset_mock()
+        req = Mock()
+        req.execute.side_effect = [err_429] * 19 + [last]
+        with pytest.raises(type(last)):
+            util.ensure_execute(req)
+        assert req.execute.call_count == 20
+        # 19 rate-limit waits, none after the last attempt
+        assert mock_sleep.call_count == 19
+
+
+def test_ensure_execute_does_not_retry_client_or_capacity_errors(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    mock_sleep = mocker.patch("util.sleep")
+    json_hdr = {"content-type": "application/json"}
+    errors = [
+        HttpError(httplib2.Response({"status": "404", **json_hdr}), b'{"error":{"message":"not found"}}'),
+        HttpError(httplib2.Response({"status": "409", **json_hdr}), b'{"error":{"message":"already exists"}}'),
+        HttpError(
+            httplib2.Response({"status": "503", **json_hdr}),
+            b'{"error":{"code":503,"message":"Zone does not currently have sufficient capacity","errors":[{"reason":"insufficientCapacity"}]}}',
+        ),
+    ]
+    for err in errors:
+        req = Mock()
+        req.execute.side_effect = err
+        with pytest.raises(HttpError):
+            util.ensure_execute(req)
+        assert req.execute.call_count == 1
+    mock_sleep.assert_not_called()
+
+
+def test_batch_execute_failed_batch_keeps_results_of_other_batches(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    err_403 = HttpError(httplib2.Response({"status": "403"}), b"Forbidden")
+
+    def fake_new_batch(callback):
+        added = []
+        batch = Mock()
+        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+
+        def do_exec():
+            # 1,001 requests give a batch of 1,000 and a batch of 1; the small one fails as a whole
+            if len(added) == 1:
+                raise err_403
+            for rid, _ in added:
+                callback(rid, {"status": "DONE"}, None)
+
+        batch.execute.side_effect = do_exec
+        return batch
+
+    lkp = Mock()
+    lkp.compute.new_batch_http_request.side_effect = fake_new_batch
+    mocker.patch("util.universe_domain", return_value=util.DEFAULT_UNIVERSE_DOMAIN)
+    mocker.patch("util.lookup", return_value=lkp)
+    mocker.patch("util.sleep")
+    log_err = Mock()
+
+    requests = {f"node-{i}": Mock() for i in range(1001)}
+    done, failed = util.batch_execute(requests, log_err=log_err)  # must not raise
+    assert len(requests) == 1001  # the caller's dict is untouched
+    assert set(done) == {f"node-{i}" for i in range(1000)}
+    assert failed == {"node-1000": (requests["node-1000"], err_403)}
+    assert log_err.call_count == 1
+
+
+def test_reservation_lookups_retry_via_ensure_execute(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    mocker.patch("util.sleep")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    res_req = Mock()
+    res_req.execute.side_effect = [err_503, {"name": "res-1"}]
+    fut_req = Mock()
+    fut_req.execute.side_effect = [err_503, {"name": "fut-1"}]
+
+    compute = Mock()
+    compute.reservations.return_value.get.return_value = res_req
+    compute.futureReservations.return_value.get.return_value = fut_req
+
+    lkp = util.Lookup(TstCfg())
+    mocker.patch.object(util.Lookup, "compute", new_callable=mocker.PropertyMock, return_value=compute)
+
+    assert lkp._get_reservation("p", "us-central1-a", "res-1") == {"name": "res-1"}
+    assert res_req.execute.call_count == 2
+    assert lkp._get_future_reservation("p", "us-central1-a", "fut-1") == {"name": "fut-1"}
+    assert fut_req.execute.call_count == 2

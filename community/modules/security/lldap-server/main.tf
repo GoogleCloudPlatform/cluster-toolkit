@@ -20,14 +20,20 @@ locals {
 }
 
 locals {
+  # deployment_name is a valid label value, so it may contain underscores, other
+  # lowercase letters and a leading digit. GCE names and service account IDs
+  # allow only [-a-z0-9] and must start with a letter.
+  sa_base   = replace(lower(var.deployment_name), "/[^-a-z0-9]/", "-")
+  name_base = can(regex("^[a-z]", local.sa_base)) ? local.sa_base : "d${local.sa_base}"
+
   # Truncate so that "<name>-<suffix>" stays within the 63 character GCE limit.
-  name = "${substr(var.deployment_name, 0, 40)}-lldap"
+  # "-lldap" ends in a letter, so a trailing "-" from truncation is valid here.
+  name = "${substr(local.name_base, 0, 40)}-lldap"
 
   # Service account IDs must match ^[a-z][-a-z0-9]{4,28}[a-z0-9]$. Keep up to 16
   # characters of the deployment name so the account can be traced to its
   # deployment; "-ldap-" plus the 8 hex suffix completes it.
-  sa_base   = replace(lower(var.deployment_name), "/[^-a-z0-9]/", "-")
-  sa_prefix = replace(substr(can(regex("^[a-z]", local.sa_base)) ? local.sa_base : "d${local.sa_base}", 0, 16), "/-+$/", "")
+  sa_prefix = replace(substr(local.name_base, 0, 16), "/-+$/", "")
 
   # Fixed names. Validations on var.users reserve them.
   admin_user = "admin"
@@ -43,7 +49,7 @@ locals {
   sa_member = "serviceAccount:${google_service_account.lldap.email}"
   # Keyed by list index: emails may be unknown until apply (e.g. created in the same deployment).
   # Without an explicit list, clients are Slurm nodes on the default compute service account.
-  client_service_accounts = var.client_service_accounts != null ? var.client_service_accounts : ["${data.google_project.lldap.number}-compute@developer.gserviceaccount.com"]
+  client_service_accounts = var.client_service_accounts != null ? var.client_service_accounts : [one(data.google_compute_default_service_account.default[*].email)]
   client_members          = { for i, email in local.client_service_accounts : tostring(i) => "serviceAccount:${email}" }
 
   # Users and groups as delivered to the VM. Contains no passwords.
@@ -96,8 +102,11 @@ locals {
   })
 }
 
-data "google_project" "lldap" {
-  project_id = var.project_id
+# Read through the Compute Engine API, so the module needs no Cloud Resource
+# Manager API. Only read when client_service_accounts is not set.
+data "google_compute_default_service_account" "default" {
+  count   = var.client_service_accounts == null ? 1 : 0
+  project = var.project_id
 }
 
 data "google_compute_subnetwork" "lldap" {
@@ -243,6 +252,9 @@ resource "google_storage_bucket" "backup" {
   lifecycle_rule {
     condition {
       age = var.backup_retention_days
+      # Without this the rule also matches noncurrent versions (their age
+      # counts from creation) and deletes them before the rule below applies.
+      with_state = "LIVE"
     }
     action {
       type = "Delete"
@@ -368,6 +380,7 @@ resource "google_compute_instance" "lldap" {
   depends_on = [
     google_secret_manager_secret_iam_member.vm_adder,
     google_secret_manager_secret_iam_member.vm_accessor,
+    google_secret_manager_secret_iam_member.vm_user_viewer,
     google_storage_bucket_iam_member.backup_writer,
   ]
 }

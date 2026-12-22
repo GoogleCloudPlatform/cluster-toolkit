@@ -25,6 +25,8 @@ steps:
     set -e
     cd /workspace
     PROJECT=build-project make tests
+# Required for custom service accounts and GitHub inline check logs.
+logsBucket: gs://${PROJECT_ID}-pr-checks-logs
 timeout: 1200s
 options:
   machineType: N1_HIGHCPU_8

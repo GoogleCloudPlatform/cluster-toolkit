@@ -19,6 +19,9 @@ tags:
 - m.gke-cluster
 - m.gke-node-pool
 - m.kubectl-apply
+- m.cloud-storage-bucket
+- m.gke-job-template
+- m.gke-persistent-volume
 - gke
 
 substitutions:
@@ -29,6 +32,8 @@ timeout: 86400s
 queueTtl: 86400s
 
 logsBucket: "gs://$PROJECT_NUMBER.cloudbuild-logs.googleusercontent.com"
+options:
+  substitutionOption: ALLOW_LOOSE
 steps:
 # 1. Build and push workspace container containing the current code layer
 - id: build-workspace-image
@@ -45,6 +50,9 @@ steps:
   name: gcr.io/cloud-builders/gcloud
   entrypoint: /bin/bash
   secretEnv: ['SA_EMAIL', 'GCLUSTER_GCS_PATH', 'CHS_REPO', 'TRIAGE_GCS_BUCKET', 'TRIAGE_PROJECT_NUMBER', 'TRIAGE_INVOKER_SA', 'TRIAGE_CLOUD_RUN_URL']
+  env:
+  - '_HEAD_BRANCH=$_HEAD_BRANCH'
+  - '_HEAD_REPO_URL=$_HEAD_REPO_URL'
   args:
   - -c
   - |
@@ -52,14 +60,14 @@ steps:
     BUILD_ID_SHORT=$$(echo "$BUILD_ID" | cut -c1-6)
     OPTIONS_BUCKET="hpc-ctk1357"
 
-    # Determine the priority class based on the test prefix.
-    if [ "${_TEST_PREFIX}" == "hotfix-" ]; then
+    # Apply emergency priority only for HOTFIX triggers on same-repo hotfix-* PRs.
+    if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then
       PRIORITY_LINE="priorityClassName: emergency-hotfix-priority"
     else
       PRIORITY_LINE=""
     fi
 
-    SA_UNIQUE_ID=$(gcloud iam service-accounts describe "$$SA_EMAIL" --project="$PROJECT_ID" --format="value(uniqueId)")
+    SA_UNIQUE_ID=$$(gcloud iam service-accounts describe "$$SA_EMAIL" --project="$PROJECT_ID" --format="value(uniqueId)")
     OSLOGIN_USER="sa_$${SA_UNIQUE_ID}"
 
     cat <<INNEREOF > job.yaml
@@ -101,11 +109,11 @@ steps:
             - name: TPU_RUNTIME_VERSION
               value: "v2-alpha-tpuv6e"
             - name: ACCELERATOR_TYPE
-              value: "v6e-16"
+              value: "v6e-4"
             - name: PROJECT_ID
               value: "$PROJECT_ID"
             - name: NUM_NODES
-              value: "2"
+              value: "1"
             - name: INSTANCE_PREFIX
               value: "v6esp"
             - name: BUILD_ID
@@ -114,6 +122,12 @@ steps:
               value: "gs://$${OPTIONS_BUCKET}/tpuv6eoptions.txt"
             - name: ENABLE_SPOT_FALLBACK
               value: "true"
+            - name: REQUIRED_CPU_QUOTA
+              value: "26"
+            - name: CPU_QUOTA_METRIC
+              value: "N2D_CPUS"
+            - name: EXCLUDE_ZONES
+              value: "us-east1-d"
             - name: GCLUSTER_GCS_PATH
               value: "$$GCLUSTER_GCS_PATH"
             - name: CHS_REPO
@@ -134,16 +148,20 @@ steps:
               cd /workspace
 
               DEPLOYMENT_NAME="gke-tpu-v6e-$$BUILD_ID_SHORT"
-              EXAMPLE_BP=examples/gke-tpu-v6e/gke-tpu-v6e.yaml
-              BP_NAME=\$(grep -m1 '^blueprint_name:' "\$$EXAMPLE_BP" 2>/dev/null | awk '{print \$$2}')
+              EXAMPLE_BP=examples/gke-tpu-v6e/gke-tpu-v6e-advanced.yaml
+              # Register the SIGTERM handler FIRST. bash is PID 1 here and ignores
+              # SIGTERM until a trap is installed. RUN_CLEANUP=false => just exit.
+              RUN_CLEANUP=false
+              source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
+              trap cleanup_pod EXIT
+              trap 'cleanup_pod 143' SIGTERM
+              trap 'cleanup_pod 130' SIGINT
 
               # Force clear any leaked Terraform state locks from previously preempted attempts of this test run.
               echo "Checking for and clearing leaked Terraform state locks..."
-              gcloud storage rm -r "gs://daily-tests-tf-state/\$${BP_NAME:-*}/\$$DEPLOYMENT_NAME/**.tflock" 2>/dev/null || true
+              bash tools/cloud-build/clear_tf_state_locks.sh tools/cloud-build/daily-tests/tests/gke-tpu-v6e.yml "\$$DEPLOYMENT_NAME" || true
 
               RUN_CLEANUP=true
-              source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
-              trap cleanup_pod EXIT SIGTERM SIGINT
 
               echo "Sourcing find_available_zone.sh to determine zone."
               source /workspace/tools/cloud-build/wait_for_available_zone.sh
@@ -156,16 +174,18 @@ steps:
               bash tools/get_binary.sh "${_TEST_PREFIX}"
               REGION="\$${ZONE%-*}"
 
+              # Override force_destroy from false to true for training and checkpoint storage buckets
+              sed -i -E 's/force_destroy:\s*false/force_destroy: true/g' \$$EXAMPLE_BP
               # adding vm to act as remote node
               echo '  - id: remote-node'                                                            >> \$$EXAMPLE_BP
               echo '    source: modules/compute/vm-instance'                                        >> \$$EXAMPLE_BP
               echo '    use: [gke-tpu-v6e-net-0]'                                                    >> \$$EXAMPLE_BP
               echo '    settings:'                                                                  >> \$$EXAMPLE_BP
-              echo '      machine_type: n2-standard-2'                                              >> \$$EXAMPLE_BP
+              echo '      machine_type: n2d-standard-2'                                             >> \$$EXAMPLE_BP
               echo '      name_prefix: remote-node'                                                 >> \$$EXAMPLE_BP
               echo '      add_deployment_name_before_prefix: true'                                  >> \$$EXAMPLE_BP
-              echo '      spot: $(null)'                                                            >> \$$EXAMPLE_BP
-              echo ''
+              echo '      spot: \$(null)'                                                           >> \$$EXAMPLE_BP
+              echo ''                                                                               >> \$$EXAMPLE_BP
               echo '  - id: job_template_hostname'                                                   >> \$$EXAMPLE_BP
               echo '    source: modules/compute/gke-job-template'                                    >> \$$EXAMPLE_BP
               echo '    use: [gke-tpu-v6e-pool]'                                                      >> \$$EXAMPLE_BP

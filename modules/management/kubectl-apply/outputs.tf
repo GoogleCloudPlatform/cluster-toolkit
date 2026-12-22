@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -25,5 +25,7 @@ output "k8s_prerequisites_ready" {
     module.install_asapd_lite,
     module.kubectl_apply_manifests,
     module.install_cert_manager,
+    module.install_k8s_aibom_crds,
+    module.install_k8s_aibom,
   ]
 }

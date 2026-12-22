@@ -18,15 +18,65 @@ Frontend views will talk with functions here to perform real actions.
 '''
 
 import logging
-from . import utils
 import json
-import subprocess
 import os
+import re
+import subprocess
 from django.conf import settings
 from google.api_core.exceptions import NotFound
 from google.cloud import compute_v1
+from google.oauth2 import service_account
+import yaml
+from . import image_startup
+from . import utils
 
 logger = logging.getLogger(__name__)
+
+_IMAGE_FIELD_PATTERNS = {
+    "name": (
+        re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"),
+        "lowercase letters, digits, and hyphens",
+    ),
+    "family": (
+        re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"),
+        "lowercase letters, digits, and hyphens",
+    ),
+    "source_image_family": (
+        re.compile(r"[a-z](?:[-a-z0-9]*[a-z0-9])?"),
+        "RFC 1035 format (lowercase letters, digits, and hyphens, starting with a letter)",
+    ),
+    "source_image_project": (
+        re.compile(
+            r"(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?:)?[a-z][a-z0-9-]*[a-z0-9]"
+        ),
+        "a valid GCP project ID",
+    ),
+    "cloud_region": (
+        re.compile(r"[a-z](?:[-a-z0-9]*[a-z0-9])?"),
+        "a valid GCP region",
+    ),
+    "cloud_zone": (
+        re.compile(r"[a-z](?:[-a-z0-9]*[a-z0-9])?"),
+        "a valid GCP zone",
+    ),
+}
+
+IMAGE_IDENTIFIER_FIELDS = tuple(_IMAGE_FIELD_PATTERNS)
+
+
+_escape_bp_expr = utils.escape_bp_expr
+
+
+def validate_image_identifier(field_name, value):
+    """Return an error string if a GCP image identifier field is invalid, else None."""
+    if field_name == "cloud_zone" and (value is None or value == ""):
+        return None
+    if field_name not in _IMAGE_FIELD_PATTERNS:
+        raise ValueError(f"Unknown image identifier field: {field_name}")
+    pattern, desc = _IMAGE_FIELD_PATTERNS[field_name]
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        return f"Invalid {field_name}: must be {desc}."
+    return None
 
 class ImageBackend:
     """Image configuration and management class"""
@@ -89,8 +139,7 @@ class ImageBackend:
         try:
             self.image_dir.mkdir(parents=True, exist_ok=True)
             creds = self.image.cloud_credential.detail
-            with self.credentials_file.open("w") as fp:
-                fp.write(creds)
+            utils.write_credentials_file(self.credentials_file, creds)
         except OSError as e:
             self.update_image_status("e")
             logger.error(f"Error occurred while creating the image directory: {e}")
@@ -109,65 +158,107 @@ class ImageBackend:
             blueprint_file = self.image_dir / "image.yaml"
             project_id = json.loads(self.image.cloud_credential.detail)["project_id"]
             scripts = self.image.startup_script.all()
-            runners = ""
-            for script in scripts:
-                script_path = os.path.join(settings.MEDIA_ROOT, script.content.name)
-                runners+=f"""        
-      - type: {script.type}
-        destination: {script.name}
-        source: {script_path}"""
+            # An empty list renders as `runners: []`; startup-script rejects null.
+            runners = [
+                {
+                    "type": _escape_bp_expr(script.type),
+                    "destination": _escape_bp_expr(script.name),
+                    "source": _escape_bp_expr(
+                        os.path.join(settings.MEDIA_ROOT, script.content.name)
+                    ),
+                }
+                for script in scripts
+            ]
 
-            with blueprint_file.open("w") as f:
-                f.write(
-                    f"""blueprint_name: {self.blueprint_name}
-vars:
-  project_id: {project_id}
-  deployment_name: {self.blueprint_name}
-  region: {self.image.cloud_region}
-  zone: {self.image.cloud_zone}
-  network_name: {"image-"+ str(self.image.id) + "-network"}
-  subnetwork_name: {"image" + str(self.image.id) + "-subnetwork"}
-  image_name: {"image-" + self.image.name}
-  image_family: {"image-" + self.image.family}
+            blueprint = {
+                "blueprint_name": self.blueprint_name,
+                "terraform_backend_defaults": {
+                    "type": "gcs",
+                    "configuration": {
+                        "bucket": _escape_bp_expr(
+                            utils.get_terraform_state_bucket()
+                        ),
+                        "prefix": _escape_bp_expr(
+                            utils.terraform_state_prefix("image", self.image.id)
+                        ),
+                    },
+                },
+                "vars": {
+                    "project_id": _escape_bp_expr(project_id),
+                    "deployment_name": self.blueprint_name,
+                    "region": _escape_bp_expr(self.image.cloud_region),
+                    "zone": _escape_bp_expr(self.image.cloud_zone),
+                    "network_name": f"image-{self.image.id}-network",
+                    "subnetwork_name": f"image{self.image.id}-subnetwork",
+                    "image_name": _escape_bp_expr(f"image-{self.image.name}"),
+                    "image_family": _escape_bp_expr(f"image-{self.image.family}"),
+                },
+                "deployment_groups": [
+                    {
+                        "group": "builder-env",
+                        "modules": [
+                            {
+                                "id": "network1",
+                                "source": "modules/network/vpc",
+                                "settings": {
+                                    "network_name": "$(vars.network_name)",
+                                },
+                            },
+                            {
+                                "id": "scripts_for_image",
+                                "source": "modules/scripts/startup-script",
+                                "settings": {
+                                    "runners": runners,
+                                },
+                                "outputs": ["startup_script"],
+                            },
+                        ],
+                    },
+                    {
+                        "group": "packer-image",
+                        "modules": [
+                            {
+                                "id": "custom-image",
+                                "source": "modules/packer/custom-image",
+                                "kind": "packer",
+                                "use": ["network1", "scripts_for_image"],
+                                "settings": {
+                                    "source_image_project_id": [
+                                        _escape_bp_expr(
+                                            self.image.source_image_project
+                                        )
+                                    ],
+                                    "source_image_family": _escape_bp_expr(
+                                        self.image.source_image_family
+                                    ),
+                                    "disk_size": 50,
+                                    "image_family": "$(vars.image_family)",
+                                    "state_timeout": "30m",
+                                    "zone": "$(vars.zone)",
+                                    "image_storage_locations": [
+                                        _escape_bp_expr(self.image.cloud_region)
+                                    ],
+                                    "metadata": {
+                                        "enable-oslogin": _escape_bp_expr(
+                                            self.image.enable_os_login
+                                        ),
+                                        "block-project-ssh-keys": _escape_bp_expr(
+                                            self.image.block_project_ssh_keys
+                                        ),
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }
 
-deployment_groups:
-- group: builder-env
-  modules:
-  - id: network1
-    source: modules/network/vpc
-    settings:
-      network_name: $(vars.network_name)
-
-  - id: scripts_for_image
-    source: modules/scripts/startup-script
-    settings:
-      runners:{runners}
-    outputs: [startup_script]
-
-- group: packer-image
-  modules:
-  - id: custom-image
-    source: modules/packer/custom-image
-    kind: packer
-    use:
-    - scripts_for_image
-    settings:
-      source_image_project_id: [{self.image.source_image_project}]
-      source_image_family: {self.image.source_image_family}
-      disk_size: 50
-      image_family: $(vars.image_family)
-      state_timeout: 30m
-      zone: $(vars.zone)
-      subnetwork_name: $(vars.subnetwork_name)
-      image_storage_locations: ["{self.image.cloud_region}"]
-      metadata:
-        enable-oslogin: {self.image.enable_os_login}
-        block-project-ssh-keys: {self.image.block_project_ssh_keys}
-"""
-            )
+            with blueprint_file.open("w", encoding="utf-8") as f:
+                yaml.safe_dump(blueprint, f, sort_keys=False)
         except Exception as e:
             self.update_image_status("e")
             logger.error(f"Error occurred while creating blueprint: {e}")
+            raise
 
     def _run_ghpc(self):
         target_dir = self.image_dir
@@ -182,7 +273,8 @@ deployment_groups:
             with log_out_fn.open("wb") as log_out:
                 with log_err_fn.open("wb") as log_err:
                     subprocess.run(
-                        [self.ghpc_path, "create", "image.yaml"],
+                        [self.ghpc_path, "create", "image.yaml", "-w",
+                         "--validation-level", "WARNING"],
                         cwd=target_dir,
                         stdout=log_out,
                         stderr=log_err,
@@ -195,6 +287,46 @@ deployment_groups:
             # No logs from stdout/err - get dumped to files
             raise
       
+    def _run_ghpc_import_inputs(self):
+        """Bridge builder-env outputs into the packer group.
+
+        Mirrors the deployment instructions ghpc generates for
+        cross-group `use`: export-outputs from the applied builder
+        group, then import-inputs into the packer group.
+        """
+        target_dir = self.image_dir
+        log_out_fn = target_dir / "ghpc_import_log.stdout"
+        log_err_fn = target_dir / "ghpc_import_log.stderr"
+        env = os.environ.copy()
+        env["GOOGLE_APPLICATION_CREDENTIALS"] = self._get_credentials_file()
+        try:
+            with log_out_fn.open("ab") as log_out:
+                with log_err_fn.open("ab") as log_err:
+                    subprocess.run(
+                        [self.ghpc_path, "export-outputs",
+                         f"{self.blueprint_name}/builder-env"],
+                        cwd=target_dir,
+                        stdout=log_out,
+                        stderr=log_err,
+                        check=True,
+                        env=env,
+                    )
+                    subprocess.run(
+                        [self.ghpc_path, "import-inputs",
+                         f"{self.blueprint_name}/packer-image"],
+                        cwd=target_dir,
+                        stdout=log_out,
+                        stderr=log_err,
+                        check=True,
+                        env=env,
+                    )
+        except subprocess.CalledProcessError as cpe:
+            self.update_image_status("e")
+            logger.error(
+                f"gcluster export/import bridge failed for image "
+                f"{self.image.id}", exc_info=cpe)
+            raise
+
     def _create_builder_env(self):
         """Setup builder environment on GCP."""
         extra_env = {
@@ -208,7 +340,7 @@ deployment_groups:
             except OSError as e:
                 self.update_image_status("e")
                 logger.error(f"Error occurred while constructing terraform_dir: {e}")
-            utils.run_terraform(terraform_dir, "init")
+            utils.run_terraform(terraform_dir, "init", extra_env=extra_env)
             utils.run_terraform(terraform_dir, "validate", extra_env=extra_env)
             logger.info("Invoking Terraform Plan for builder env.")
             utils.run_terraform(terraform_dir, "plan", extra_env=extra_env)
@@ -220,7 +352,18 @@ deployment_groups:
                                     "-raw",
                                     "startup_script_scripts_for_image"],
                                     )
-            utils.copy_file(f"{terraform_dir}/terraform_output_log.stdout",f"{packer_dir}/custom-image/startup_script.sh")
+            # Wrapped so that the build cannot hang on the Packer plugin's
+            # own completion report; see image_startup.py.
+            with open(f"{terraform_dir}/terraform_output_log.stdout", encoding="utf-8") as src:
+                startup_script = image_startup.wrap_startup_script(src.read())
+            with open(f"{packer_dir}/custom-image/startup_script.sh", "w", encoding="utf-8") as dst:
+                dst.write(startup_script)
+            # The packer module uses the builder VPC (ghpc create rejects
+            # unused modules), so its subnetwork input arrives through the
+            # toolkit's cross-group bridge. startup_script arrives that way
+            # too, but the explicit startup_script_file -var below overrides it.
+            logger.info("Importing packer group inputs from builder env.")
+            self._run_ghpc_import_inputs()
         except subprocess.CalledProcessError as cpe:
             self.update_image_status("e")
             logger.error(f"Terraform exec failed for builder env, image: {self.image.id}", exc_info=cpe)
@@ -285,15 +428,19 @@ deployment_groups:
             raise
         
     def delete_image(self):
-        project_id = json.loads(self.image.cloud_credential.detail)["project_id"]
+        cred_detail = self.image.cloud_credential.detail
+        cred_info = json.loads(cred_detail)
+        project_id = cred_info["project_id"]
         image_name = f"image-{self.image.name}"
         zone = self.image.cloud_zone
 
-        # Set the GOOGLE_APPLICATION_CREDENTIALS environment variable
-        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = self.credentials_file.as_posix()
-        
-        # Create a client
-        client = compute_v1.ImagesClient()
+        self.image_dir.mkdir(parents=True, exist_ok=True)
+        utils.write_credentials_file(self.credentials_file, cred_detail)
+
+        credentials = service_account.Credentials.from_service_account_info(
+            cred_info
+        )
+        client = compute_v1.ImagesClient(credentials=credentials)
 
         try:
             # Make sure that the builder env is destroyed
@@ -309,7 +456,3 @@ deployment_groups:
 
         except Exception as e:
             logger.error(f"An error occurred while deleting the image {image_name}: {e}")
-
-        finally:
-            # Clear the GOOGLE_APPLICATION_CREDENTIALS environment variable
-            os.environ.pop("GOOGLE_APPLICATION_CREDENTIALS", None)

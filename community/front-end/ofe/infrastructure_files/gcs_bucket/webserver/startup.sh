@@ -30,6 +30,7 @@ if [ -z "${SERVER_IP_ADDRESS}" ]; then
 fi
 SERVER_HOSTNAME=$(curl --silent --fail http://metadata/computeMetadata/v1/instance/attributes/hostname -H "Metadata-Flavor: Google")
 config_bucket=$(curl --silent --show-error http://metadata/computeMetadata/v1/instance/attributes/webserver-config-bucket -H "Metadata-Flavor: Google")
+state_bucket=$(curl --silent --show-error http://metadata/computeMetadata/v1/instance/attributes/terraform-state-bucket -H "Metadata-Flavor: Google")
 c2_topic=$(curl --silent --show-error http://metadata/computeMetadata/v1/instance/attributes/ghpcfe-c2-topic -H "Metadata-Flavor: Google")
 deploy_mode=$(curl --silent --show-error http://metadata/computeMetadata/v1/instance/attributes/deploy_mode -H "Metadata-Flavor: Google")
 deployment_name=$(curl --silent --show-error http://metadata/computeMetadata/v1/instance/attributes/deployment_name -H "Metadata-Flavor: Google")
@@ -79,26 +80,59 @@ EOL
 
 dnf install -y grafana
 
-# Build and install latest SQLite for Django 5 compatibility
-# dnf/yum only has 3.26.0 which causes error:
-# "django.db.utils.NotSupportedError: SQLite 3.31 or later is required (found 3.26.0)."
+# Build and install a newer SQLite for Django. Django 6.1 needs SQLite 3.37 or
+# later; the OS packages are older (3.34.1 on Rocky Linux 9) and fail with:
+# "django.db.utils.NotSupportedError: SQLite 3.37 or later is required".
+
+# Download the SQLite source tarball into the current directory and verify it.
+# www2 and www3 are sqlite.org's own mirror hosts and serve the same file, so a
+# single unreachable host does not end the whole startup. IPv4 only: these VMs
+# have no IPv6 route, and wget gives up without retrying when the last address
+# it tries is unreachable.
+download_sqlite() {
+	local year="$1"
+	local tarball="$2"
+	local sha256="$3"
+	local hosts=(www.sqlite.org www2.sqlite.org www3.sqlite.org)
+	local attempt host
+
+	for attempt in 1 2 3; do
+		for host in "${hosts[@]}"; do
+			if wget --inet4-only --tries=1 --connect-timeout=20 --read-timeout=60 \
+				--output-document="$tarball" "https://${host}/${year}/${tarball}" &&
+				echo "${sha256}  ${tarball}" | sha256sum --check --status; then
+				return 0
+			fi
+			echo "WARNING: No valid ${tarball} from ${host} (attempt ${attempt} of 3)"
+			rm -f "$tarball"
+		done
+		if [ "$attempt" -lt 3 ]; then
+			sleep $((attempt * 10))
+		fi
+	done
+	return 1
+}
+
 install_sqlite() {
 	local src_dir="/usr/local/src"
+	# sqlite.org publishes SHA3-256 only; for this file it is
+	# 6cc831c9f588b637e5bd48d9fbf28e58737e08daf825c81085fb8e0a0b8ad14c.
+	local year="2025"
 	local tarball="sqlite-autoconf-3490100.tar.gz"
-	local url="https://www.sqlite.org/2025/${tarball}"
+	local sha256="106642d8ccb36c5f7323b64e4152e9b719f7c0215acf5bfeac3d5e7f97b59254"
 
 	cd "$src_dir" || {
 		echo "ERROR: Could not change directory to $src_dir"
 		exit 1
 	}
 
-	if ! wget "$url"; then
-		echo "ERROR: Failed to download SQLite from $url"
+	if ! download_sqlite "$year" "$tarball" "$sha256"; then
+		echo "ERROR: Failed to download SQLite (${tarball}) from sqlite.org and its mirrors"
 		exit 1
 	fi
 
-	tar xzf sqlite-autoconf-3490100.tar.gz
-	cd sqlite-autoconf-3490100 || exit 1
+	tar xzf "$tarball"
+	cd "${tarball%.tar.gz}" || exit 1
 	./configure --prefix=/usr/local
 	make
 	sudo make install
@@ -114,21 +148,24 @@ pip3.12 install --require-hashes -r "$(dirname "$0")/requirements.txt"
 
 # Set Python3.12 as default Python3
 echo '2' | update-alternatives --config python3
-# Download configuration file
+# Download configuration file into a private temporary directory
 #
-gcloud storage cp "gs://${config_bucket}/webserver/config" /tmp/config
+CONFIG_TMPDIR=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${CONFIG_TMPDIR}"' EXIT
+CONFIG_FILE="${CONFIG_TMPDIR}/config"
+(umask 077 && gcloud storage cp "gs://${config_bucket}/webserver/config" "${CONFIG_FILE}") || exit 1
 gcloud storage rm "gs://${config_bucket}/webserver/config"
 
 # Load configurations
 #
-DJANGO_USERNAME=$(/usr/local/bin/yq e '.django_username' /tmp/config)
-DJANGO_PASSWORD=$(/usr/local/bin/yq e '.django_password' /tmp/config)
-DJANGO_EMAIL=$(/usr/local/bin/yq e '.django_email' /tmp/config)
-GOOGLE_CLIENT_ID=$(/usr/local/bin/yq e '.google_client_id' /tmp/config)
-GOOGLE_CLIENT_SECRET=$(/usr/local/bin/yq e '.google_client_secret' /tmp/config)
-repo_fork=$(/usr/local/bin/yq e '.git_fork' /tmp/config)
-repo_branch=$(/usr/local/bin/yq e '.git_branch' /tmp/config)
-# 'yq' does not handle multi-line string properly, need to restore the correct key format
+DJANGO_USERNAME=$(/usr/local/bin/yq e '.django_username' "${CONFIG_FILE}")
+DJANGO_PASSWORD=$(/usr/local/bin/yq e '.django_password' "${CONFIG_FILE}")
+DJANGO_EMAIL=$(/usr/local/bin/yq e '.django_email' "${CONFIG_FILE}")
+GOOGLE_CLIENT_ID=$(/usr/local/bin/yq e '.google_client_id' "${CONFIG_FILE}")
+GOOGLE_CLIENT_SECRET=$(/usr/local/bin/yq e '.google_client_secret' "${CONFIG_FILE}")
+repo_fork=$(/usr/local/bin/yq e '.git_fork' "${CONFIG_FILE}")
+repo_branch=$(/usr/local/bin/yq e '.git_branch' "${CONFIG_FILE}")
+rm -rf -- "${CONFIG_TMPDIR}"
 
 printf "\n####################\n#### Creating firewall & SELinux rules\n####################\n"
 printf "Adding rule for port 22 (ssh): "
@@ -166,26 +203,18 @@ if id gcluster >/dev/null 2>&1; then
 fi
 useradd -r -m -d /opt/gcluster gcluster
 
-if [ "${deploy_mode}" == "git" ]; then
-	fetch_hpc_toolkit="git clone -b \"${repo_branch}\" https://github.com/${repo_fork}/cluster-toolkit.git"
-
-elif [ "${deploy_mode}" == "tarball" ]; then
-	printf "\n####################\n#### Download web application files\n####################\n"
-	gcloud storage cp "gs://${config_bucket}/webserver/deployment.tar.gz" /tmp/deployment.tar.gz
-
-	fetch_hpc_toolkit="tar xfz /tmp/deployment.tar.gz"
-fi
-
 # Clean up anything we may have missed
 #
 chown gcluster:gcluster -R /opt/gcluster
 
-# Run the following as 'gcluster' user
-#
-sudo su - gcluster -c /bin/bash <<EOF
-  cd /opt/gcluster
-  ${fetch_hpc_toolkit}
-EOF
+if [ "${deploy_mode}" == "git" ]; then
+	sudo -u gcluster -H git -C /opt/gcluster clone --branch="${repo_branch}" -- "https://github.com/${repo_fork}/cluster-toolkit.git"
+elif [ "${deploy_mode}" == "tarball" ]; then
+	printf "\n####################\n#### Download web application files\n####################\n"
+	gcloud storage cp "gs://${config_bucket}/webserver/deployment.tar.gz" /tmp/deployment.tar.gz
+	sudo -u gcluster -H tar -C /opt/gcluster -xzf /tmp/deployment.tar.gz
+	rm -f /tmp/deployment.tar.gz
+fi
 
 # Install go version specified in go.mod file
 #
@@ -233,14 +262,15 @@ sudo su - gcluster -c /bin/bash <<EOF
   echo "    host_type: \"GCP\"" >> configuration.yaml
   echo "    gcp_project: \"$GCP_PROJECT\"" >> configuration.yaml
   echo "    gcs_bucket: \"${config_bucket}\"" >> configuration.yaml
+  echo "    terraform_state_bucket: \"${state_bucket}\"" >> configuration.yaml
   echo "    c2_topic: \"${c2_topic}\"" >> configuration.yaml
   echo "    deployment_name: \"${deployment_name}\"" >> configuration.yaml
 
   printf "\nInitalising Django environments...\n"
-  mkdir /opt/gcluster/run
+  mkdir -m 700 /opt/gcluster/run
   pushd website
-  python manage.py makemigrations ghpcfe
-  python manage.py migrate
+  (umask 077 && python manage.py makemigrations ghpcfe && python manage.py migrate)
+  chmod 600 db.sqlite3
   printf "\nCreating django super user..."
   DJANGO_SUPERUSER_PASSWORD=$DJANGO_PASSWORD python manage.py createsuperuser --username $DJANGO_USERNAME --email $DJANGO_EMAIL --noinput
   printf "\nInitialise Django db"
@@ -280,6 +310,7 @@ command=/opt/gcluster/django-env/bin/uvicorn website.asgi:application --reload -
 autostart=true
 autorestart=true
 user=gcluster
+umask=077
 redirect_stderr=true
 environment=HOME=/opt/gcluster
 stdout_logfile=/opt/gcluster/run/supvisor.log" >/etc/supervisord.d/gcluster.ini

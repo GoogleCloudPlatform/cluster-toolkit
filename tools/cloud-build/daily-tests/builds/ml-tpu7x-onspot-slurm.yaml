@@ -20,6 +20,8 @@ tags:
 - m.schedmd-slurm-gcp-v6-login
 - m.schedmd-slurm-gcp-v6-nodeset
 - m.schedmd-slurm-gcp-v6-partition
+- m.service-account
+- m.startup-script
 - m.vpc
 - slurm6
 - tpu
@@ -31,6 +33,8 @@ substitutions:
 timeout: 86400s
 queueTtl: 86400s
 logsBucket: "gs://$PROJECT_NUMBER.cloudbuild-logs.googleusercontent.com"
+options:
+  substitutionOption: ALLOW_LOOSE
 steps:
 # 1. Build and push workspace container containing the current code layer
 - id: build-workspace-image
@@ -47,6 +51,9 @@ steps:
   name: gcr.io/cloud-builders/gcloud
   entrypoint: /bin/bash
   secretEnv: ['SA_EMAIL', 'GCLUSTER_GCS_PATH', 'CHS_REPO', 'TRIAGE_GCS_BUCKET', 'TRIAGE_PROJECT_NUMBER', 'TRIAGE_INVOKER_SA', 'TRIAGE_CLOUD_RUN_URL']
+  env:
+  - '_HEAD_BRANCH=$_HEAD_BRANCH'
+  - '_HEAD_REPO_URL=$_HEAD_REPO_URL'
   args:
   - -c
   - |
@@ -54,7 +61,7 @@ steps:
     BUILD_ID_SHORT=$$(echo "$BUILD_ID" | cut -c1-6)
     OPTIONS_BUCKET="hpc-ctk1357"
 
-    if [ "${_TEST_PREFIX}" == "hotfix-" ]; then
+    if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then
       PRIORITY_LINE="priorityClassName: emergency-hotfix-priority"
     else
       PRIORITY_LINE=""
@@ -130,24 +137,45 @@ steps:
             - |
               set -e -u -o pipefail
               echo "\"test_file_path\": tools/cloud-build/daily-tests/builds/ml-tpu7x-onspot-slurm.yaml"
+              cd /workspace
 
               DEPLOYMENT_NAME="tpu7x-slurm-$$BUILD_ID_SHORT"
               BLUEPRINT="/workspace/examples/machine-learning/tpu7x-standard-4t/tpu7x-slurm-blueprint.yaml"
-              BP_NAME=\$(grep -m1 '^blueprint_name:' "\$$BLUEPRINT" 2>/dev/null | awk '{print \$$2}')
-
-              echo "Checking for and clearing leaked Terraform state locks..."
-              gcloud storage rm -r "gs://daily-tests-tf-state/\$${BP_NAME:-*}/\$$DEPLOYMENT_NAME/**.tflock" 2>/dev/null || true
-
-              RUN_CLEANUP=true
+              # Register the SIGTERM handler FIRST. bash is PID 1 here and ignores
+              # SIGTERM until a trap is installed. RUN_CLEANUP=false => just exit.
+              RUN_CLEANUP=false
               source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
-              trap cleanup_pod EXIT SIGTERM SIGINT
+              trap cleanup_pod EXIT
+              trap 'cleanup_pod 143' SIGTERM
+              trap 'cleanup_pod 130' SIGINT
+              # Force clear any leaked Terraform state locks from previously preempted attempts of this test run.
+              echo "Checking for and clearing leaked Terraform state locks..."
+              bash tools/cloud-build/clear_tf_state_locks.sh "\$$BLUEPRINT" "\$$DEPLOYMENT_NAME" || true
+              RUN_CLEANUP=true
 
               set -x
-              cd /workspace
               bash tools/get_binary.sh "${_TEST_PREFIX}"
 
               REGION="us-central1"
               ZONE="us-central1-c"
+
+              # Select the first non-excluded zone supporting Managed Lustre in us-central1.
+              CANDIDATE_LUSTRE_ZONES=("us-central1-c" "us-central1-b" "us-central1-f" "us-central1-a")
+              LUSTRE_ZONE=""
+              for CANDIDATE in "\$${CANDIDATE_LUSTRE_ZONES[@]}"; do
+                if [[ -n "\$${EXCLUDE_ZONES:-}" && " \$${EXCLUDE_ZONES//,/ } " == *" \$${CANDIDATE} "* ]]; then
+                  echo "INFO: Skipping Managed Lustre zone \$${CANDIDATE} - Zone explicitly excluded via EXCLUDE_ZONES."
+                  continue
+                fi
+                LUSTRE_ZONE="\$${CANDIDATE}"
+                break
+              done
+              if [ -z "\$${LUSTRE_ZONE}" ]; then
+                echo "ERROR: No available Managed Lustre zone left in \$${REGION} after EXCLUDE_ZONES='\$${EXCLUDE_ZONES:-}'." >&2
+                exit 1
+              fi
+              echo "Selected Managed Lustre zone: \$${LUSTRE_ZONE}"
+              echo "Deploying in ZONE: \$${LUSTRE_ZONE}"
 
               sed -i "s/^  project_id:.*/  project_id: \$$PROJECT_ID/" \$$BLUEPRINT
               sed -i "s/^  deployment_name:.*/  deployment_name: \$$DEPLOYMENT_NAME/" \$$BLUEPRINT
@@ -157,7 +185,8 @@ steps:
               sed -i 's/^  tpu_dynamic_max_nodes:.*/  tpu_dynamic_max_nodes: 1/' \$$BLUEPRINT
               sed -i 's/^  tpu_accelerator_topology:.*/  tpu_accelerator_topology: 2x2x1/' \$$BLUEPRINT
               sed -i 's/^  lustre_size_gib:.*/  lustre_size_gib: 18000/' \$$BLUEPRINT
-              sed -i 's/remote_mount: lustrefs/remote_mount: lustrefs\n      zone: us-central1-a/' \$$BLUEPRINT
+              sed -i "s/^      remote_mount: lustrefs\$$/      remote_mount: lustrefs\n      zone: \$${LUSTRE_ZONE}/" "\$$BLUEPRINT"
+              grep -q "^      zone: \$${LUSTRE_ZONE}\$$" "\$$BLUEPRINT"
               sed -i 's/machine_type: n2d-standard-4/machine_type: c2-standard-4/g' \$$BLUEPRINT
 
 

@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -34,7 +34,7 @@ vars:
 
   # Machine type
   # TPU v5e options: ct5lp-hightpu-1t, ct5lp-hightpu-4t, ct5lp-hightpu-8t
-  machine_type: ct5lp-hightpu-4t
+  compute_machine_type: ct5lp-hightpu-4t
 
   # The TPU placement topology for pod slice node pool.
   tpu_topology:
@@ -56,8 +56,22 @@ vars:
   # Enable Pathways for TPUs (provisions CPU node pool and configures Kueue quotas)
   enable_pathways_for_tpus: true
 
+  # Deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes.
+  # Defaults to true in supported regions (asia-south1, europe-west1, us-central1, us-east1,
+  # us-east4, us-east5, us-west1) and false elsewhere; override to true or false in your deployment file.
+  # Requires enable_ml_diagnostics = true on gke-cluster; Workload Monitoring and Auto-Capture require GKE 1.36.4-gke.1247000+.
+  enable_ml_diagnostics_daemon: >-
+    $(vars.region == "asia-south1" || vars.region == "europe-west1" ||
+    vars.region == "us-central1" || vars.region == "us-east1" ||
+    vars.region == "us-east4" || vars.region == "us-east5" ||
+    vars.region == "us-west1")
+
   # The namespace to be configured for running workloads
   user_namespace: default
+
+  # Optional overrides (defaults shown)
+  # Machine type for the GKE system node pool.
+  system_node_pool_machine_type: n2-standard-8
 
 
 deployment_groups:
@@ -98,6 +112,17 @@ deployment_groups:
       - stackdriver.resourceMetadata.writer
       - storage.objectViewer
       - artifactregistry.reader
+      conditional_project_roles:
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.objectUser
+        title: ml-diagnostics-default-bucket
+        description: Read, write, and delete objects in default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.bucketViewer
+        title: ml-diagnostics-default-bucket
+        description: Inspect default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
 
   - id: workload_service_account
     source: modules/project/service-account
@@ -117,7 +142,7 @@ deployment_groups:
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-v5e-net, workload_service_account]
     settings:
-      system_node_pool_machine_type: "n2-standard-8"
+      system_node_pool_machine_type: $(vars.system_node_pool_machine_type)
       system_node_pool_disk_size_gb: $(vars.system_node_pool_disk_size_gb)
       system_node_pool_taints: []
       enable_private_endpoint: false # Allows access from authorized public IPs
@@ -125,13 +150,14 @@ deployment_groups:
       configure_workload_identity_sa: true
       namespace: $(vars.user_namespace)
       enable_ml_diagnostics: true
+      enable_ml_diagnostics_daemon: $(vars.enable_ml_diagnostics_daemon)
       enable_pathways_for_tpus: $(vars.enable_pathways_for_tpus)
       master_authorized_networks:
       - cidr_block: $(vars.authorized_cidr) # Allows your machine to run the kubectl command. Required for multi network setup.
         display_name: "kubectl-access-network"
       # Cluster versions cannot be updated through the toolkit after creation
       # Please manage cluster version from the Google Cloud Console directly
-      version_prefix: "1.35."
+      version_prefix: "1.36."
       release_channel: REGULAR
       maintenance_exclusions:
       - name: no-minor-or-node-upgrades-indefinite
@@ -146,7 +172,7 @@ deployment_groups:
       num_slices: $(vars.num_slices)
       name: gke-tpu-v5e-pool
       disk_type: pd-balanced
-      machine_type: $(vars.machine_type)
+      machine_type: $(vars.compute_machine_type)
       auto_upgrade: true
       zones: [$(vars.zone)]
       disk_size_gb: $(vars.v5e_node_pool_disk_size_gb)

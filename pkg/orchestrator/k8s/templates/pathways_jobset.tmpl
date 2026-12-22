@@ -1,0 +1,448 @@
+apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: {{.WorkloadName}}
+{{- if .Namespace }}
+  namespace: {{.Namespace}}
+{{- end }}
+  labels:
+{{(StructuralData (.RenderBlock "workload_labels" 4))}}
+spec:
+  suspend: false
+  ttlSecondsAfterFinished: {{.TtlSecondsAfterFinished}}
+  network:
+{{(StructuralData (.RenderBlock "jobset_network" 4))}}
+  coordinator:
+    replicatedJob: pathways-head
+  startupPolicy:
+    startupPolicyOrder: InOrder
+{{- if .PathwaysWorkloadEnabled}}
+  successPolicy:
+    operator: All
+    targetReplicatedJobs:
+    - pathways-head
+{{- end }}
+  failurePolicy:
+    maxRestarts: {{.MaxRestarts}}
+    restartStrategy: BlockingRecreate
+    rules:
+      - action: FailJobSet
+        onJobFailureReasons:
+        - PodFailurePolicy
+  replicatedJobs:
+  - name: pathways-head
+    replicas: 1
+    template:
+      metadata:
+        annotations:
+          alpha.jobset.sigs.k8s.io/exclusive-topology: kubernetes.io/hostname
+      spec:
+        completionMode: Indexed
+        parallelism: 1
+        completions: 1
+        backoffLimit: 0
+{{- if .PodFailurePolicy }}
+        podFailurePolicy:
+{{reindent 10 (StructuralData .PodFailurePolicy)}}
+{{- end }}
+        template:
+          metadata:
+            labels:
+              gcluster.google.com/workload: {{.WorkloadName}}
+            annotations:
+              kueue.x-k8s.io/safe-to-forcefully-delete: "true"
+{{- if .GCSFuseEnabled }}
+              gke-gcsfuse/volumes: "true"
+{{- end }}
+          spec:
+            nodeSelector:
+              cloud.google.com/gke-nodepool: {{.Pathways.HeadNodePool}}
+{{- if .HostNetworkEnabled }}
+            hostNetwork: true
+            dnsPolicy: ClusterFirstWithHostNet
+{{- end }}
+            restartPolicy: Never
+{{- with (.RenderBlock "pod_auth_and_priority" 12) }}{{"\n"}}{{(StructuralData .)}}{{- end }}
+{{- if .PathwaysWorkloadEnabled}}
+            initContainers:
+{{- else }}
+            containers:
+{{- end }}
+{{- if .PathwaysRMEnabled }}
+            - name: pathways-rm
+              image: {{.Pathways.ServerImage}}
+              imagePullPolicy: Always
+              ports:
+              - containerPort: 29001
+              - containerPort: 29002
+              args:
+              - --server_port=29001
+              - "--gcs_scratch_location={{.Pathways.GCSLocation}}"
+              - --node_type=resource_manager
+              - --instance_count={{.NumSlices}}
+              - "--instance_type={{.PathwaysInstanceType}}"
+              {{- range .ServerArgsList }}
+              - {{.}}
+              {{- end }}
+              env:
+              {{- if not ($.PathwaysServerEnv.Has "REPLICATED_JOB_NAME") }}
+              - name: REPLICATED_JOB_NAME
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.annotations['jobset.sigs.k8s.io/replicatedjob-name']
+              {{- end }}
+              {{- if not ($.PathwaysServerEnv.Has "JOBSET_NAME") }}
+              - name: JOBSET_NAME
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.annotations['jobset.sigs.k8s.io/jobset-name']
+              {{- end }}
+              {{- if not ($.PathwaysServerEnv.Has "HOST_ADDRESS") }}
+              - name: HOST_ADDRESS
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.labels['jobset.sigs.k8s.io/coordinator']
+              {{- end }}
+              {{- if not ($.PathwaysServerEnv.Has "TPU_SKIP_MDS_QUERY") }}
+              - name: TPU_SKIP_MDS_QUERY
+                value: "true"
+              {{- end }}
+              {{- if not ($.PathwaysServerEnv.Has "ABSL_FLAGS") }}
+              - name: ABSL_FLAGS
+                value: "--pathways_pipe_unreachable_timeout=60s"
+              {{- end }}
+              {{- range $.PathwaysServerEnv }}
+              - name: {{ .Name }}
+                value: {{ printf "%q" .Value }}
+              {{- end }}
+              {{- if .PathwaysWorkloadEnabled}}
+              restartPolicy: Always
+              {{- end }}
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: "8Gi"
+{{- end }}
+{{- if .PathwaysProxyEnabled }}
+            - name: pathways-proxy
+              image: {{.Pathways.ProxyServerImage}}
+              imagePullPolicy: Always
+              ports:
+              - containerPort: 29000
+              args:
+              - --server_port=29000
+{{- if .PathwaysRMAddress }}
+              - "--resource_manager_address={{.PathwaysRMAddress}}"
+{{- else }}
+              - --resource_manager_address=$(PATHWAYS_HEAD):29001
+{{- end }}
+              - "--gcs_scratch_location={{.Pathways.GCSLocation}}"
+              {{- if gt .Pathways.ElasticSlices 0}}
+              - --num_elastic_instances={{.Pathways.ElasticSlices}}
+              {{- end}}
+              {{- range .ProxyArgsList }}
+              - {{.}}
+              {{- end }}
+              env:
+              {{- if not ($.PathwaysProxyEnv.Has "PATHWAYS_HEAD") }}
+              - name: PATHWAYS_HEAD
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.labels['jobset.sigs.k8s.io/coordinator']
+              {{- end }}
+              {{- if not ($.PathwaysProxyEnv.Has "ABSL_FLAGS") }}
+              - name: ABSL_FLAGS
+                value: "--pathways_pipe_unreachable_timeout=60s"
+              {{- end }}
+              {{- range $.PathwaysProxyEnv }}
+              - name: {{ .Name }}
+                value: {{ printf "%q" .Value }}
+              {{- end }}
+              {{- if .PathwaysWorkloadEnabled}}
+              restartPolicy: Always
+              {{- end }}
+              resources:
+                requests:
+                  cpu: "8"
+                  memory: "32Gi"
+{{- end }}
+            {{- if .PathwaysWorkloadEnabled}}
+            containers:
+            - name: workload-container
+              image: {{.FullImageName}}
+              imagePullPolicy: Always
+              securityContext:
+                privileged: true
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: "8Gi"
+              env:
+              {{- if not ($.Env.Has "PATHWAYS_HEAD") }}
+              - name: PATHWAYS_HEAD
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.labels['jobset.sigs.k8s.io/coordinator']
+              {{- end }}
+              {{- if not ($.Env.Has "JAX_PLATFORMS") }}
+              - name: JAX_PLATFORMS
+                value: proxy
+              {{- end }}
+              {{- if not ($.Env.Has "XCLOUD_ENVIRONMENT") }}
+              - name: XCLOUD_ENVIRONMENT
+                value: GCP
+              {{- end }}
+              {{- if not ($.Env.Has "JAX_BACKEND_TARGET") }}
+              - name: JAX_BACKEND_TARGET
+                value: grpc://localhost:29000
+              {{- end }}
+              {{- if not ($.Env.Has "ABSL_FLAGS") }}
+              - name: ABSL_FLAGS
+                value: "--pathways_pipe_unreachable_timeout=60s"
+              {{- end }}
+              {{- range $.Env }}
+              - name: {{ .Name }}
+                value: {{ printf "%q" .Value }}
+              {{- end }}
+              command:
+              {{- range $.Command }}
+              - {{ printf "%q" . }}
+              {{- end }}
+              volumeMounts:
+                - name: shared-tmp
+                  mountPath: /tmp
+                - name: dshm
+                  mountPath: /dev/shm
+{{- if .VolumeMountsYAML }}
+{{reindent 16 (StructuralData .VolumeMountsYAML)}}
+{{- end }}
+            {{- end}}
+            volumes:
+              - name: shared-tmp
+                hostPath:
+                  path: /tmp
+                  type: DirectoryOrCreate
+{{- if .PathwaysWorkloadEnabled }}
+              - name: dshm
+                emptyDir:
+                  medium: Memory
+{{- end }}
+{{- if .VolumesYAML }}
+{{reindent 14 (StructuralData .VolumesYAML)}}
+{{- end }}
+{{- if .PathwaysWorkersEnabled }}
+  - name: worker
+    replicas: {{.NumSlices}}
+    template:
+{{- if .ExclusiveTopologyAnnotation }}
+      metadata:
+        annotations:
+          {{(StructuralData .ExclusiveTopologyAnnotation)}}
+{{- end }}
+      spec:
+        completionMode: Indexed
+        parallelism: {{.NodesPerSlice}}
+        completions: {{.NodesPerSlice}}
+        backoffLimit: {{.WorkerBackoffLimit}}
+        backoffLimitPerIndex: {{.WorkerBackoffLimitPerIndex}}
+        podReplacementPolicy: Failed
+        maxFailedIndexes: 0
+        template:
+          metadata:
+            labels:
+              gcluster.google.com/workload: {{.WorkloadName}}
+{{- if .TelemetryCollectorImage }}
+              tpu-workload-name: {{.WorkloadName}}
+{{- end }}
+            annotations:
+              kueue.x-k8s.io/safe-to-forcefully-delete: "true"
+              cloud.google.com/skip-tpu-webhook-check: "true"
+{{- if .TopologyAnnotation }}
+{{reindent 14 (StructuralData .TopologyAnnotation)}}
+{{- end }}
+{{- if .GCSFuseEnabled }}
+              gke-gcsfuse/volumes: "true"
+{{- end }}
+          spec:
+{{- if .HostNetworkEnabled }}
+            hostNetwork: true
+            dnsPolicy: ClusterFirstWithHostNet
+{{- end }}
+            restartPolicy: OnFailure
+{{- with (.RenderBlock "pod_auth_and_priority" 12) }}{{"\n"}}{{(StructuralData .)}}{{- end }}
+            terminationGracePeriodSeconds: {{.TerminationGracePeriodSeconds}}
+{{- if or .Pathways.ColocatedPythonSidecarImage .TelemetryCollectorImage }}
+            initContainers:
+{{- if .Pathways.ColocatedPythonSidecarImage }}
+            - name: colocated-python-sidecar
+              image: {{.Pathways.ColocatedPythonSidecarImage}}
+              imagePullPolicy: Always
+              restartPolicy: Always
+              ports:
+              - containerPort: 50051
+                protocol: TCP
+              resources: {}
+              env:
+              {{- if not ($.PathwaysSidecarEnv.Has "TCMALLOC_RELEASE_RATE") }}
+              - name: TCMALLOC_RELEASE_RATE
+                value: "10"
+              {{- end }}
+              {{- if not ($.PathwaysSidecarEnv.Has "GRPC_SERVER_ADDRESS") }}
+              - name: GRPC_SERVER_ADDRESS
+                value: '0.0.0.0:50051'
+              {{- end }}
+              {{- if not ($.PathwaysSidecarEnv.Has "CLOUD_PATHWAYS_SIDECAR_SHM_DIRECTORY") }}
+              - name: CLOUD_PATHWAYS_SIDECAR_SHM_DIRECTORY
+                value: /tmp/sidecar
+              {{- end }}
+              {{- if not ($.PathwaysSidecarEnv.Has "PYTHONUNBUFFERED") }}
+              - name: PYTHONUNBUFFERED
+                value: "1"
+              {{- end }}
+              {{- range $.PathwaysSidecarEnv }}
+              - name: {{ .Name }}
+                value: {{ printf "%q" .Value }}
+              {{- end }}
+              volumeMounts:
+                - name: shared-tmp
+                  mountPath: /tmp
+                - name: sidecar-shared-memory
+                  mountPath: /tmp/sidecar
+                - name: dshm
+                  mountPath: /dev/shm
+                {{- if .GKEMTCEnabled}}
+                - name: cache
+                  mountPath: {{ printf "%q" .GKEMTCRamdiskDirectory }}
+                {{- end}}
+{{- if .VolumeMountsYAML }}
+{{reindent 16 (StructuralData .VolumeMountsYAML)}}
+{{- end }}
+{{- end }}
+{{- if .TelemetryCollectorImage }}
+{{(StructuralData (.RenderBlock "telemetry_sidecar" 12))}}
+{{- end }}
+{{- end }}
+            containers:
+            - name: pathways-worker
+              image: {{.Pathways.WorkerImage}}
+              imagePullPolicy: Always
+              ports:
+              - containerPort: 29005
+              - containerPort: 29006
+              - containerPort: 8471
+              - containerPort: 8080
+              args:
+                - --server_port=29005
+                - --resource_manager_address=$(PATHWAYS_HEAD):29001
+                - "--gcs_scratch_location={{.Pathways.GCSLocation}}"
+                {{- if .Pathways.ColocatedPythonSidecarImage}}
+                - --cloud_pathways_sidecar_shm_directory=/tmp/sidecar
+                {{- end}}
+                {{- range .WorkerArgsList }}
+                - {{.}}
+                {{- end }}
+              env:
+              {{- if .Verbose }}
+              {{- if not ($.PathwaysWorkerEnv.Has "TPU_MIN_LOG_LEVEL") }}
+              - name: TPU_MIN_LOG_LEVEL
+                value: "0"
+              {{- end }}
+              {{- if not ($.PathwaysWorkerEnv.Has "TF_CPP_MIN_LOG_LEVEL") }}
+              - name: TF_CPP_MIN_LOG_LEVEL
+                value: "0"
+              {{- end }}
+              {{- end }}
+              {{- if not ($.PathwaysWorkerEnv.Has "XCLOUD_ENVIRONMENT") }}
+              - name: XCLOUD_ENVIRONMENT
+                value: GCP
+              {{- end }}
+              {{- if not ($.PathwaysWorkerEnv.Has "MEGASCALE_GRPC_ENABLE_XOR_TRACER") }}
+              - name: MEGASCALE_GRPC_ENABLE_XOR_TRACER
+                value: "false"
+              {{- end }}
+              {{- if not ($.PathwaysWorkerEnv.Has "MEGASCALE_NUM_SLICES") }}
+              - name: MEGASCALE_NUM_SLICES
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.labels['jobset.sigs.k8s.io/replicatedjob-replicas']
+              {{- end }}
+              {{- if not ($.PathwaysWorkerEnv.Has "JOBSET_NAME") }}
+              - name: JOBSET_NAME
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.annotations['jobset.sigs.k8s.io/jobset-name']
+              {{- end }}
+              {{- if not ($.PathwaysWorkerEnv.Has "REPLICATED_JOB_NAME") }}
+              - name: REPLICATED_JOB_NAME
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.annotations['jobset.sigs.k8s.io/replicatedjob-name']
+              {{- end }}
+              {{- if not ($.PathwaysWorkerEnv.Has "MEGASCALE_SLICE_ID") }}
+              - name: MEGASCALE_SLICE_ID
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.labels['jobset.sigs.k8s.io/job-index']
+              {{- end }}
+              {{- if not ($.PathwaysWorkerEnv.Has "PATHWAYS_HEAD") }}
+              - name: PATHWAYS_HEAD
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.labels['jobset.sigs.k8s.io/coordinator']
+              {{- end }}
+              {{- if not ($.PathwaysWorkerEnv.Has "MEGASCALE_COORDINATOR_ADDRESS") }}
+              - name: MEGASCALE_COORDINATOR_ADDRESS
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.labels['jobset.sigs.k8s.io/coordinator']
+              {{- end }}
+              {{- if not ($.PathwaysWorkerEnv.Has "ABSL_FLAGS") }}
+              - name: ABSL_FLAGS
+                value: "--pathways_pipe_unreachable_timeout=60s"
+              {{- end }}
+              {{- range $.PathwaysWorkerEnv }}
+              - name: {{ .Name }}
+                value: {{ printf "%q" .Value }}
+              {{- end }}
+{{- if .ResourcesString }}
+{{reindent 14 (StructuralData .ResourcesString)}}
+{{- end }}
+              volumeMounts:
+                - name: shared-tmp
+                  mountPath: /tmp
+                {{- if .Pathways.ColocatedPythonSidecarImage}}
+                - name: sidecar-shared-memory
+                  mountPath: /tmp/sidecar
+                {{- end}}
+                {{- if .GKEMTCEnabled}}
+                - name: cache
+                  mountPath: {{ printf "%q" .GKEMTCRamdiskDirectory }}
+                {{- end}}
+{{- if .VolumeMountsYAML }}
+{{reindent 16 (StructuralData .VolumeMountsYAML)}}
+{{- end }}
+            volumes:
+              - name: shared-tmp
+                hostPath:
+                  path: /tmp
+                  type: DirectoryOrCreate
+              {{- if .Pathways.ColocatedPythonSidecarImage}}
+              - name: sidecar-shared-memory
+                emptyDir:
+                  medium: Memory
+              # /dev/shm for the user's Python code in colocated-python-sidecar
+              # (for example Grain worker processes) instead of the 64 MB default.
+              - name: dshm
+                emptyDir:
+                  medium: Memory
+              {{- end}}
+              {{- if .GKEMTCEnabled}}
+              - name: cache
+                csi:
+                  driver: multitier-checkpoint.csi.storage.gke.io
+              {{- end}}
+{{- if .VolumesYAML }}
+{{reindent 14 (StructuralData .VolumesYAML)}}
+{{- end -}}
+{{- with (.RenderBlock "pod_placement" 12) }}{{"\n"}}{{(StructuralData .)}}{{- end }}
+{{- end }}

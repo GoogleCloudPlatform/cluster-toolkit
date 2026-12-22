@@ -25,11 +25,16 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/term"
 )
 
 const (
@@ -224,35 +229,138 @@ Please select an option [d,a,s,c]: `)
 	}
 }
 
-// PromptYesNo prompts the user with a yes/no question.
-// It returns true if the user answers 'y' or 'yes' or just presses Enter.
+// IsInteractive reports whether both standard input and standard output are connected to an interactive terminal (TTY).
+// Requiring stdout to be a TTY avoids hanging when prompts are hidden in a pipe or command substitution.
+// It is a package variable so tests can override interactivity deterministically.
+var IsInteractive = func() bool {
+	return isInteractiveWith(int(os.Stdin.Fd()), int(os.Stdout.Fd()), term.IsTerminal)
+}
+
+func isInteractiveWith(inFd, outFd int, isTTY func(int) bool) bool {
+	return isTTY(inFd) && isTTY(outFd)
+}
+
+// PromptLine prints prompt and reads one trimmed line from standard input.
+// It returns (line, true) when input was read, or ("", false) on EOF without input or read error.
+var PromptLine = func(prompt string) (string, bool) {
+	return promptLine(os.Stdin, prompt)
+}
+
+func promptLine(in io.Reader, prompt string) (string, bool) {
+	fmt.Print(prompt)
+	line, err := readLine(in)
+	trimmed := strings.TrimSpace(strings.TrimPrefix(line, "\uFEFF"))
+	if err != nil {
+		if !errors.Is(err, io.EOF) {
+			fmt.Println()
+			logging.Warn("Could not read standard input (%v); aborting prompt.", err)
+			return "", false
+		}
+		if trimmed == "" {
+			fmt.Println()
+			logging.Warn("No answer on standard input (it is closed or ended); aborting prompt.")
+			return "", false
+		}
+	}
+	return trimmed, true
+}
+
+// PromptYesNo prompts the user with a yes/no question and reads one line from standard input.
+// It returns true for 'y', 'yes' or an empty line (Enter) and false for 'n' or 'no'. It also
+// returns false, without exiting, if standard input ends or fails before a valid answer.
 var PromptYesNo = func(prompt string) bool {
-	reader := bufio.NewReader(os.Stdin)
+	return promptYesNo(os.Stdin, prompt)
+}
+
+func promptYesNo(in io.Reader, prompt string) bool {
 	for {
 		fmt.Printf("%s [Y/n]: ", prompt)
-		response, err := reader.ReadString('\n')
-		if err != nil {
-			logging.Fatal("%v", err)
+		line, err := readLine(in)
+		if err != nil && !errors.Is(err, io.EOF) {
+			fmt.Println()
+			logging.Warn("Could not read standard input (%v); answering 'no'.", err)
+			return false
 		}
-		response = strings.ToLower(strings.TrimSpace(response))
-		if response == "" || response == "y" || response == "yes" {
+		// Windows PowerShell can prepend a UTF-8 byte-order mark, which TrimSpace keeps.
+		switch strings.ToLower(strings.TrimSpace(strings.TrimPrefix(line, "\uFEFF"))) {
+		case "y", "yes":
 			return true
+		case "n", "no":
+			return false
+		case "":
+			if err == nil {
+				return true
+			}
 		}
-		if response == "n" || response == "no" {
+		if err != nil {
+			fmt.Println()
+			logging.Warn("No answer on standard input (it is closed or ended); answering 'no'.")
 			return false
 		}
 		fmt.Println("Invalid input. Please enter 'Y' or 'n'.")
 	}
 }
 
-// ExtractRegion extracts the region from a location (region or zone).
+// readLine reads from r up to and including the next '\n' and returns the line without it.
+// It reads one byte at a time so input after the line stays unread for later prompts. The
+// error is nil only if a '\n' was read.
+func readLine(r io.Reader) (string, error) {
+	var line []byte
+	b := make([]byte, 1)
+	for i := 0; i < 100; {
+		n, err := r.Read(b)
+		if n == 1 {
+			i = 0 // reset retry counter on successful read
+			if b[0] == '\n' {
+				return string(line), nil
+			}
+			line = append(line, b[0])
+		}
+		if err != nil {
+			return string(line), err
+		}
+		if n == 0 {
+			i++
+		}
+	}
+	return string(line), io.ErrNoProgress
+}
+
+// regionSubpattern matches a GCP region: two or more dash-separated letter segments,
+// the last of which ends in digits: us-central1, northamerica-northeast1, or sovereign
+// regions such as u-france-east1. At least one hyphen is required so single-segment
+// tokens such as predefined dual-regions (nam4) or machine families (n2, e2) never match.
+const regionSubpattern = `[a-z]+(?:-[a-z]+)+[0-9]+`
+
+// regionPattern matches a GCP region.
+var regionPattern = regexp.MustCompile(`(?i)^` + regionSubpattern + `$`)
+
+// zonePattern matches a GCP zone and captures its region.
+//
+// A zone is a region plus a dash and a suffix that starts and ends with a letter:
+// "a" in us-central1-a, or "ai1a" in AI zones such as us-central1-ai1a.
+// Because a region always ends in a digit and a zone suffix always ends in a letter,
+// regions never match this pattern.
+var zonePattern = regexp.MustCompile(`(?i)^(` + regionSubpattern + `)-[a-z](?:[a-z0-9]*[a-z])?$`)
+
+// ExtractRegion extracts the region from a location (region or zone). Zones are
+// mapped to their region; any other input (including regions) is returned unchanged.
 func ExtractRegion(location string) string {
-	parts := strings.Split(location, "-")
-	if len(parts) == 3 {
-		// likely a zone, return region (first two parts)
-		return parts[0] + "-" + parts[1]
+	if m := zonePattern.FindStringSubmatch(location); m != nil {
+		return m[1]
 	}
 	return location
+}
+
+// IsZone reports whether location is a GCP zone rather than a region.
+func IsZone(location string) bool {
+	return zonePattern.MatchString(location)
+}
+
+// IsRegion reports whether location is a GCP region (not a zone, multi-region, or
+// predefined dual-region).
+func IsRegion(location string) bool {
+	return regionPattern.MatchString(location)
 }
 
 // ExecuteCommandWithTimeout executes a shell command but forcibly kills the
@@ -272,4 +380,44 @@ func HandleExecError(result CommandResult, cmdName string, timeoutMsg string) er
 		}
 	}
 	return nil
+}
+
+const maxSanitizedErrorBytes = 4096
+
+var (
+	authBearerHeaderPattern = regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)\S+`)
+	bearerTokenPattern      = regexp.MustCompile(`(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}`)
+)
+
+// RedactErrorText redacts Bearer tokens without truncating so callers that classify
+// subprocess stderr never lose trailing error markers.
+func RedactErrorText(s string) string {
+	s = authBearerHeaderPattern.ReplaceAllString(s, "${1}[REDACTED]")
+	return bearerTokenPattern.ReplaceAllString(s, "${1}[REDACTED]")
+}
+
+// SanitizeErrorText redacts Bearer tokens and caps overly long error text so displayed
+// subprocess stderr or HTTP error bodies do not leak credentials or flood CLI output.
+func SanitizeErrorText(s string) string {
+	s = RedactErrorText(s)
+	if len(s) <= maxSanitizedErrorBytes {
+		return s
+	}
+	cut := maxSanitizedErrorBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "... (truncated)"
+}
+
+// CmdErrorText returns the most informative failure text from a subprocess result,
+// preferring stderr over execution error and falling back to the exit code.
+func CmdErrorText(res CommandResult) string {
+	if strings.TrimSpace(res.Stderr) != "" {
+		return RedactErrorText(res.Stderr)
+	}
+	if res.Err != nil {
+		return RedactErrorText(res.Err.Error())
+	}
+	return fmt.Sprintf("exit code %d", res.ExitCode)
 }

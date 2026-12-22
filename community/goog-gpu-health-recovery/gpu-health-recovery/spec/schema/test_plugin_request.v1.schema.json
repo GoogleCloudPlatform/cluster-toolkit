@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://healthrecovery.cloud.google.com/schemas/test-plugin-request/v1",
+  "title": "TestPluginRequest envelope",
+  "description": "The envelope the Detection engine writes to a test plugin's stdin. Exactly one object; the engine closes stdin after writing it. Adding fields does not bump schema_version, so plugins must ignore unknown fields at every level.",
+  "type": "object",
+  "required": ["schema_version", "request"],
+  "properties": {
+    "schema_version": {
+      "description": "Schema version of this envelope. Absent or any other value is a version mismatch: the plugin returns an error envelope without running its tool.",
+      "const": "v1"
+    },
+    "request": { "$ref": "#/$defs/request" }
+  },
+  "$defs": {
+    "request": {
+      "description": "Same shape for every test: test_id names the test, params are verbatim from the spec.",
+      "type": "object",
+      "required": ["test_id", "params"],
+      "properties": {
+        "test_id": {
+          "description": "testRegistry[].id from the HealthRecoverySpec, e.g. \"dsx-hv-passive-check\".",
+          "type": "string",
+          "minLength": 1
+        },
+        "params": {
+          "description": "testRegistry[].parameters, copied verbatim. Opaque to the engine; each plugin documents the keys it reads and ignores the rest. Always present ({} when the spec has none).",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    }
+  }
+}

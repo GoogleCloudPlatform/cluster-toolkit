@@ -21,13 +21,14 @@ from django.contrib.auth.forms import (
 )
 from django.db.models import Q
 from django.forms import ValidationError
-from django.utils.safestring import mark_safe
+from django.utils.html import format_html
 
 from crispy_forms.helper import FormHelper
 from crispy_forms.layout import Layout, Field, Submit, Div, Hidden
 from crispy_forms.bootstrap import InlineCheckboxes
 
 from .cluster_manager import cloud_info
+from .cluster_manager import image as image_manager
 from .cluster_manager import validate_credential
 from .views.view_utils import RegistryDataHelper
 
@@ -428,16 +429,21 @@ class WorkbenchForm(forms.ModelForm):
         cleaned_data = super().clean()
         subnet = cleaned_data.get("subnet")
 
-        if subnet.cloud_region not in self.workbench_zones:
-            validation_error_message = (
-                f"Network {subnet.vpc.cloud_id} has an invalid region & zone "
-                "for Vertex AI Workbenches: {subnet.cloud_region}. Please see "
+        if not subnet:
+            if "subnet" not in self.errors:
+                self.add_error("subnet", "Subnet is required.")
+        elif subnet.cloud_region not in self.workbench_zones:
+            validation_error_message = format_html(
+                "Network {} has an invalid region & zone "
+                "for Vertex AI Workbenches: {}. Please see "
                 '<a href="https://cloud.google.com/vertex-ai/docs/general/'
                 'locations#vertex-ai-workbench-locations" target="_blank"> '
                 "Workbench Documentation</a> for more information on region "
-                "availability."
+                "availability.",
+                subnet.vpc.cloud_id,
+                subnet.cloud_region,
             )
-            raise forms.ValidationError(mark_safe(validation_error_message))
+            raise forms.ValidationError(validation_error_message)
 
         user = cleaned_data.get("trusted_user")
         # check user is associated with a social login account
@@ -557,7 +563,6 @@ class WorkbenchForm(forms.ModelForm):
             "machine_type",
             "boot_disk_type",
             "boot_disk_capacity",
-            "image_family",
             "attached_cluster",
         )
 
@@ -1026,14 +1031,15 @@ class FilesystemImportForm(forms.ModelForm):
 
     share_name = forms.CharField(
         label="Export Name",
+        max_length=256,
         help_text="Mount point from this filesystem (ie:  /shared)",
         widget=forms.TextInput(attrs={"class": "form-control"}),
         validators=[
             RegexValidator(
-                regex="^/[-a-zA-Z0-9_]{1,63}",
+                regex=r"^/(?!\.\.?(?:/|\Z))[-a-zA-Z0-9_.]+(?:/(?!\.\.?(?:/|\Z))[-a-zA-Z0-9_.]+)*/?\Z",
                 message=(
-                    "Share name must start with a '/' and be no more than 64 "
-                    "characters long, with no spaces"
+                    "Share name must start with a '/' and contain valid path "
+                    "segments with no spaces"
                 ),
             ),
         ],
@@ -1082,17 +1088,27 @@ class FilestoreForm(forms.ModelForm):
 
     share_name = forms.CharField(
         label="Export Name",
-        max_length=16,
+        max_length=17,
         validators=[
             RegexValidator(
-                regex="^/[-a-zA-Z0-9_]{1,16}",
+                regex=r"^/[a-zA-Z](?:[a-zA-Z0-9_]{0,14}[a-zA-Z0-9])?\Z",
                 message=(
-                    "Share name must start with a '/' and be no more than 16 "
-                    "characters long, with no spaces"
+                    "Share name must start with '/' followed by a letter, "
+                    "contain only letters, numbers, and underscores, end with "
+                    "a letter or number, and be 1 to 16 characters after '/'"
                 ),
             ),
         ],
     )
+
+    def clean_cloud_zone(self):
+        zone = self.cleaned_data.get("cloud_zone")
+        if not zone:
+            raise ValidationError("Invalid cloud_zone: must be a valid GCP zone.")
+        err = image_manager.validate_image_identifier("cloud_zone", zone)
+        if err:
+            raise ValidationError(err)
+        return zone
 
     def _get_creds(self, kwargs):
         # We do this, because on Create views, there isn't an instance, so we
@@ -1111,6 +1127,14 @@ class FilestoreForm(forms.ModelForm):
             zone_choices = kwargs.pop("zone_choices")
 
         super().__init__(*args, **kwargs)
+        self.fields["name"].validators = [
+            *self.fields["name"].validators,
+            RFC1035Validator(
+                40,
+                "Filesystem Name must be RFC1035 Compliant (lower case, "
+                "alphanumeric and hyphens only)",
+            ),
+        ]
 
         creds = self._get_creds(kwargs)
         self.fields["vpc"].queryset = VirtualNetwork.objects.filter(
@@ -1255,6 +1279,17 @@ class ImageForm(forms.ModelForm):
         startup_scripts = owned_scripts | authorized_scripts
 
         return startup_scripts
+
+    def clean(self):
+        cleaned_data = super().clean()
+        for field in image_manager.IMAGE_IDENTIFIER_FIELDS:
+            value = cleaned_data.get(field)
+            if not value:
+                continue
+            err = image_manager.validate_image_identifier(field, value)
+            if err:
+                self.add_error(field, err)
+        return cleaned_data
 
 class ImageImportForm(forms.ModelForm):
     """Custom form for Image model when importing an image"""

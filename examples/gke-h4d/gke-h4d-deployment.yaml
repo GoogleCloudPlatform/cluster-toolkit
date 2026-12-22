@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -69,3 +69,7 @@ vars:
   #static_node_count:
   #placement_policy:
   #  type: COMPACT
+
+## --- Optional overrides (defaults shown) ---
+  # system_node_pool_machine_type: n2d-standard-16
+  # compute_machine_type: h4d-highmem-192-lssd

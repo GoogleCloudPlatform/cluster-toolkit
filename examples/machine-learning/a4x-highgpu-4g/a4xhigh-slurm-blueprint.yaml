@@ -23,7 +23,8 @@ vars:
   zone: ## A4X Reservation Zone ##
   a4x_cluster_size: # supply cluster size
   # Cluster env settings
-  # net0 and filestore ranges must not overlap
+  # net0_range and net1_range are two subnets of net-0; they and the filestore
+  # range must not overlap.
   net0_range: 192.168.0.0/19
   # filestore_ip_range: 192.168.32.0/24
   net1_range: 192.168.64.0/19
@@ -37,8 +38,10 @@ vars:
   a4x_reservation_name: "" # supply reservation name
   benchmark_dir: $(ghpc_stage("system_benchmarks"))
 
-  # To enable Managed-Lustre please uncomment this section and fill out the settings.
-  # Additionally, please uncomment the private_service_access and managed-lustre modules.
+  # Multi-NIC configuration
+  enable_multinic: true
+  multinic_client_tag: $(vars.deployment_name)-multinic-client
+
   # Managed Lustre is only supported in specific regions and zones
   # Please refer https://cloud.google.com/managed-lustre/docs/locations
 
@@ -52,6 +55,14 @@ vars:
 
   # Maximum throughput of the lustre instance in MBps per TiB
   per_unit_storage_throughput: 500
+
+  # Optional overrides (defaults shown)
+  # Maximum number of dynamically provisioned nodes in the a4x partition.
+  a4x_node_count_dynamic_max: 0
+  # Machine type for the login node.
+  login_machine_type: t2a-standard-2
+  # Machine type for the controller node.
+  controller_machine_type: t2a-standard-2
 
 deployment_groups:
 
@@ -67,27 +78,12 @@ deployment_groups:
       - subnet_name: $(vars.deployment_name)-sub-0
         subnet_region: $(vars.region)
         subnet_ip: $(vars.net0_range)
-      firewall_rules:
-      - name: $(vars.deployment_name)-internal-0
-        ranges: [$(vars.net0_range)]
-        allow:
-        - protocol: tcp
-        - protocol: udp
-        - protocol: icmp
-
-  - id: a4x-slurm-net-1
-    source: modules/network/vpc
-    settings:
-      network_name: $(vars.deployment_name)-net-1
-      mtu: 8896
-      enable_internal_traffic: false  # Setting firewall below instead
-      subnetworks:
       - subnet_name: $(vars.deployment_name)-sub-1
         subnet_region: $(vars.region)
         subnet_ip: $(vars.net1_range)
       firewall_rules:
-      - name: $(vars.deployment_name)-internal-1
-        ranges: [$(vars.net1_range)]
+      - name: $(vars.deployment_name)-internal-0
+        ranges: [$(vars.net0_range), $(vars.net1_range)]
         allow:
         - protocol: tcp
         - protocol: udp
@@ -105,6 +101,9 @@ deployment_groups:
         ip_range: $(vars.rdma_net_range)
         region: $(vars.region)
 
+  # To use Filestore instead of Managed Lustre, also remove the nodeset's
+  # `metadata` and `tags` lines (Multi-NIC wiring); Filestore has no
+  # lnet_multinic_metadata output.
   # - id: homefs
   #   source: modules/file-system/filestore
   #   use:
@@ -134,6 +133,10 @@ deployment_groups:
       name: $(vars.lustre_instance_id)
       local_mount: /home
       remote_mount: lustrefs
+      multinic:
+        enabled: $(vars.enable_multinic)
+        psa_ip_ranges: [$(private_service_access.cidr_range)]
+        client_tags: [$(vars.multinic_client_tag)]
       per_unit_storage_throughput: $(vars.per_unit_storage_throughput)
     outputs:
     - network_storage
@@ -265,56 +268,6 @@ deployment_groups:
           ENROOT_DATA_PATH       $(vars.local_ssd_mountpoint)/${UID}/enroot/data
           ENROOT_TEMP_PATH       $(vars.local_ssd_mountpoint)/${UID}/enroot
       - type: ansible-local
-        destination: install_cuda_and_dcgm.yml
-        content: |
-          ---
-          - name: Install and Configure CUDA 13 / DCGM
-            hosts: all
-            become: true
-            vars:
-              cuda_installer_url: "https://developer.download.nvidia.com/compute/cuda/13.2.2/local_installers/cuda_13.2.2_595.71.05_linux_sbsa.run"
-              cuda_installer_file: "/tmp/cuda_13.2.2_595.71.05_linux_sbsa.run"
-              nvidia_packages:
-                - datacenter-gpu-manager-4-core=1:4.6.1-1
-                - datacenter-gpu-manager-4-dev=1:4.6.1-1
-                - datacenter-gpu-manager-4-cuda13=1:4.6.1-1
-            tasks:
-              - name: Download CUDA runfile
-                ansible.builtin.get_url:
-                  url: "{{ cuda_installer_url }}"
-                  dest: "{{ cuda_installer_file }}"
-                  mode: '0755'
-
-              - name: Install CUDA toolkit via runfile
-                ansible.builtin.command:
-                  cmd: "{{ cuda_installer_file }} --silent --toolkit"
-
-              - name: Remove CUDA runfile
-                ansible.builtin.file:
-                  path: "{{ cuda_installer_file }}"
-                  state: absent
-
-              - name: Install NVIDIA repository keyring
-                ansible.builtin.apt:
-                  deb: https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/sbsa/cuda-keyring_1.1-1_all.deb
-                  state: present
-
-              - name: Update apt cache
-                ansible.builtin.apt:
-                  update_cache: yes
-
-              - name: Install NVIDIA Packages
-                ansible.builtin.apt:
-                  name: "{{ nvidia_packages }}"
-                  state: present
-                  allow_downgrade: yes
-
-              - name: Freeze DCGM packages
-                ansible.builtin.dpkg_selections:
-                  name: "{{ item.split('=')[0] }}"
-                  selection: hold
-                loop: "{{ nvidia_packages }}"
-      - type: ansible-local
         destination: enable_dcgm.yml
         content: |
           ---
@@ -372,10 +325,16 @@ deployment_groups:
     use: [a4x-slurm-net-0, a4x_startup]
     settings:
       bandwidth_tier: gvnic_enabled
+      # Hardware-locked: the multi-NIC RDMA/GPUDirect networking and accelerator
+      # settings in this blueprint are specific to this shape. To use a different
+      # accelerator or machine series, switch to the matching blueprint in examples/
+      # (run './gcluster explain' to find it) instead of changing machine_type here.
       machine_type: a4x-highgpu-4g
+      metadata: $(homefs.lnet_multinic_metadata)
+      tags: [$(vars.multinic_client_tag)]
       enable_public_ips: true
       node_count_static: $(vars.a4x_cluster_size)
-      node_count_dynamic_max: 0
+      node_count_dynamic_max: $(vars.a4x_node_count_dynamic_max)
       enable_placement: true
       accelerator_topology: 1x72
       disk_type: hyperdisk-balanced
@@ -391,7 +350,18 @@ deployment_groups:
         ThreadsPerCore: 1
       additional_networks:
         $(concat(
-          a4x-slurm-net-1.instance_additional_networks,
+          [{
+            network=null,
+            subnetwork=a4x-slurm-net-0.subnetworks["${vars.region}/${vars.deployment_name}-sub-1"].self_link,
+            subnetwork_project=vars.project_id,
+            nic_type="GVNIC",
+            queue_count=null,
+            network_ip="",
+            stack_type=null,
+            access_config=[],
+            ipv6_access_config=[],
+            alias_ip_range=[]
+          }],
           a4x-slurm-rdma-net.subnetwork_interfaces
         ))
 
@@ -419,7 +389,7 @@ deployment_groups:
       instance_image_custom: true
       disk_type: pd-balanced
       disk_size_gb: $(vars.disk_size_gb)
-      machine_type: t2a-standard-2
+      machine_type: $(vars.login_machine_type)
 
   - id: controller_startup
     source: modules/scripts/startup-script
@@ -485,7 +455,7 @@ deployment_groups:
     - slurm_login
     settings:
       enable_controller_public_ips: true
-      machine_type: t2a-standard-2
+      machine_type: $(vars.controller_machine_type)
       zone: $(vars.zone)
       disk_type: pd-balanced
       disk_size_gb: $(vars.disk_size_gb)

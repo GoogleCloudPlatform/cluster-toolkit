@@ -15,42 +15,34 @@
 package job
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/gke"
 	"hpc-toolkit/pkg/shell"
-	"strings"
-	"testing"
-	"time"
+
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
-
-type mockLogsExecutor struct{}
-
-func (m *mockLogsExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
-	cmdLine := strings.Join(args, " ")
-	if name == "gcloud" && strings.HasPrefix(cmdLine, "container clusters describe") {
-		return shell.CommandResult{ExitCode: 0, Stdout: "{}"}
-	}
-	if name == "kubectl" {
-		if strings.Contains(cmdLine, "get pods") {
-			return shell.CommandResult{ExitCode: 0, Stdout: "main\n"}
-		}
-		if strings.Contains(cmdLine, "logs") {
-			return shell.CommandResult{ExitCode: 0, Stdout: "mock logs output"}
-		}
-	}
-	return shell.CommandResult{ExitCode: 0}
-}
-
-func (m *mockLogsExecutor) ExecuteCommandWithTimeout(_ time.Duration, name string, args ...string) shell.CommandResult {
-	return m.ExecuteCommand(name, args...)
-}
-
-func (m *mockLogsExecutor) ExecuteCommandStream(name string, args ...string) error {
-	return nil
-}
 
 func TestLogsCmd_Success(t *testing.T) {
 	setupSubmitTestEnv(t) // Reset shared flags
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"major":"1","minor":"32"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	const ctxName = "gke_test-project_us-central1-a_test-cluster"
+	cfg := clientcmdapi.NewConfig()
+	cfg.CurrentContext = ctxName
+	cfg.Clusters[ctxName] = &clientcmdapi.Cluster{Server: srv.URL}
+	cfg.AuthInfos[ctxName] = &clientcmdapi.AuthInfo{}
+	cfg.Contexts[ctxName] = &clientcmdapi.Context{Cluster: ctxName, AuthInfo: ctxName}
+	t.Setenv("KUBECONFIG", writeKubeconfig(t, cfg))
 
 	// Mock the orchestrator factory
 	oldFactory := gkeOrchestratorFactory
@@ -58,7 +50,21 @@ func TestLogsCmd_Success(t *testing.T) {
 
 	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
 		g := gke.NewGKEOrchestrator()
-		g.SetExecutor(&mockLogsExecutor{})
+		g.SetExecutor(&mockJobExecutor{
+			onCommand: func(name string, args ...string) (shell.CommandResult, bool) {
+				if name != "kubectl" {
+					return shell.CommandResult{}, false
+				}
+				cmdLine := strings.Join(args, " ")
+				if strings.Contains(cmdLine, "get pods") {
+					return shell.CommandResult{ExitCode: 0, Stdout: "main\n"}, true
+				}
+				if strings.Contains(cmdLine, "logs") {
+					return shell.CommandResult{ExitCode: 0, Stdout: "mock logs output"}, true
+				}
+				return shell.CommandResult{}, false
+			},
+		})
 		g.SetKubeClient(&mockKubeClient{namespace: "default"})
 		return g
 	}

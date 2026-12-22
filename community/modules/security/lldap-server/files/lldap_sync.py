@@ -253,8 +253,23 @@ def ensure_schema(api):
             log.info("created group attribute %s", name)
 
 
-def ensure_group(api, existing, name, gid):
+def check_id_free(retained, kind, name, attr, value):
+    """Raises if an entry kept in LLDAP but not in the config uses the ID.
+
+    The module validates that IDs in the config are unique, but entries
+    removed from the config stay in LLDAP when cleanup is off (and manual
+    entries always do), so a new entry could silently share their ID.
+    """
+    for other, entity in sorted(retained.items()):
+        if other != name and _attr_map(entity).get(attr.lower()) == [str(value)]:
+            raise RuntimeError(
+                f"{attr} {value} of {kind} {name} is already used by {kind} {other}, which is "
+                f"in LLDAP but not in the blueprint; give {name} another ID or delete {other}")
+
+
+def ensure_group(api, existing, name, gid, retained=None):
     attrs = [{"name": "gidNumber", "value": [str(gid)]}]
+    check_id_free(retained or {}, "group", name, "gidNumber", gid)
     if name not in existing:
         api.create_group(name, attrs)
         log.info("created group %s (gid %s)", name, gid)
@@ -318,13 +333,14 @@ def publish_bind_password(bind_password):
     os.unlink(BIND_PENDING)
 
 
-def sync_user(api, token, existing, username, u):
+def sync_user(api, token, existing, username, u, retained=None):
     attrs = [
         {"name": "uidNumber", "value": [str(u["uid"])]},
         {"name": "gidNumber", "value": [str(u["gid"])]},
         {"name": "homeDirectory", "value": [f"/home/{username}"]},
         {"name": "unixShell", "value": [u["shell"]]},
     ]
+    check_id_free(retained or {}, "user", username, "uidNumber", u["uid"])
     if username not in existing:
         create_user(api, token, username, {
             "id": username, "email": u["email"], "displayName": u["display_name"],
@@ -384,8 +400,10 @@ def apply(cfg):
     wanted_groups[access_group] = cfg["access_group_gid"]
     managed = set(wanted_groups)
     existing_groups = {g["displayName"]: g for g in api.groups()}
+    retained_groups = {n: g for n, g in existing_groups.items() if n not in managed}
     for name, gid in sorted(wanted_groups.items()):
-        failures.run(f"group {name}", ensure_group, api, existing_groups, name, gid)
+        failures.run(f"group {name}", ensure_group, api, existing_groups, name, gid,
+                     retained_groups)
     group_ids = {g["displayName"]: g["id"] for g in api.groups()}
 
     existing = {u["id"]: u for u in api.users()}
@@ -410,12 +428,13 @@ def apply(cfg):
     if bind_ok:
         failures.run(f"publish {BIND_USER} password", publish_bind_password, bind_password)
 
+    retained_users = {uid: usr for uid, usr in existing.items() if uid not in cfg["users"]}
     user_ok = {}
     for username, u in sorted(cfg["users"].items()):
         if username in existing and not os.path.exists(_pending_path(username)):
             warn_if_secret_empty(username, u["secret"])
         user_ok[username] = failures.run(f"user {username}", sync_user, api, token,
-                                         existing, username, u)
+                                         existing, username, u, retained_users)
 
     users = {u["id"]: u for u in api.users()}
     for username, u in sorted(cfg["users"].items()):

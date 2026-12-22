@@ -9,16 +9,16 @@ Allows creation of service accounts for a Google Cloud Platform project.
   source: modules/project/service-account
   settings:
     project_id: $(vars.project_id)
-    name: instance_acct
+    name: instance-acct
     project_roles:
     - logging.logWriter
     - monitoring.metricWriter
     - storage.objectViewer
 ```
 
-This creates a service account in GCP project "project_id" with the name
-"instance_acct". It will have the 3 roles listed for all resources within the
-project.
+This creates a service account in GCP project `project_id` with the ID
+`<deployment_name>-instance-acct`. It will have the 3 roles listed for all
+resources within the project.
 
 ### Usage with startup-script module
 
@@ -32,7 +32,7 @@ service account as a bucket viewer in the startup-script module:
   source: modules/project/service-account
   settings:
     project_id: $(vars.project_id)
-    name: instance_acct
+    name: instance-acct
     project_roles:
     - logging.logWriter
     - monitoring.metricWriter
@@ -67,31 +67,36 @@ limitations under the License.
 | Name | Version |
 | ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.12.2 |
+| <a name="requirement_google"></a> [google](#requirement\_google) | >= 3.83 |
 | <a name="requirement_time"></a> [time](#requirement\_time) | >= 0.9 |
 
 ## Providers
 
 | Name | Version |
 | ---- | ------- |
+| <a name="provider_google"></a> [google](#provider\_google) | >= 3.83 |
 | <a name="provider_time"></a> [time](#provider\_time) | >= 0.9 |
 
 ## Modules
 
 | Name | Source | Version |
 | ---- | ------ | ------- |
-| <a name="module_service_account"></a> [service\_account](#module\_service\_account) | terraform-google-modules/service-accounts/google | ~> 4.2 |
+| <a name="module_service_account"></a> [service\_account](#module\_service\_account) | terraform-google-modules/service-accounts/google | ~> 5.1 |
 
 ## Resources
 
 | Name | Type |
 | ---- | ---- |
+| [google_project_iam_member.conditional_project_roles](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/project_iam_member) | resource |
 | [time_sleep.wait_for_service_account](https://registry.terraform.io/providers/hashicorp/time/latest/docs/resources/sleep) | resource |
+| [google_project.project](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/project) | data source |
 
 ## Inputs
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_billing_account_id"></a> [billing\_account\_id](#input\_billing\_account\_id) | If assigning billing role, specify a billing account (default is to assign at the organizational level). | `string` | `""` | no |
+| <a name="input_conditional_project_roles"></a> [conditional\_project\_roles](#input\_conditional\_project\_roles) | Optional project IAM roles constrained by a CEL condition. Accepts predefined role names (with or without the "roles/" prefix) and custom roles ("projects/.../roles/..." or "organizations/.../roles/..."). Supports `{project_number}` placeholder replacement in `expression`. | <pre>list(object({<br/>    enable      = optional(bool, true)<br/>    role        = string<br/>    title       = string<br/>    description = optional(string, "")<br/>    expression  = string<br/>  }))</pre> | `[]` | no |
 | <a name="input_deployment_name"></a> [deployment\_name](#input\_deployment\_name) | Name of the deployment (will be prepended to service account name) | `string` | n/a | yes |
 | <a name="input_description"></a> [description](#input\_description) | Description of the created service account. | `string` | `"Service Account"` | no |
 | <a name="input_descriptions"></a> [descriptions](#input\_descriptions) | Deprecated; create single service accounts using var.description. | `list(string)` | `null` | no |

@@ -47,7 +47,8 @@ repos:
   - id: terraform-readme
     name: terraform-readme
     entry: tools/autodoc/terraform_docs.sh
-    language: script
+    language: golang
+    additional_dependencies: [github.com/terraform-docs/terraform-docs@v0.24.0]
     types: [terraform]
     exclude: (\.terraform|pkg\/.*$)|(tools/validate_configs/golden_copies/.*)
     pass_filenames: true
@@ -55,7 +56,8 @@ repos:
   - id: packer-readme
     name: packer-readme
     entry: tools/autodoc/terraform_docs.sh
-    language: script
+    language: golang
+    additional_dependencies: [github.com/terraform-docs/terraform-docs@v0.24.0]
     files: ^.*\.pkr\.hcl$
     exclude: (pkg\/.*$)|(tools/validate_configs/golden_copies/.*)
     pass_filenames: true
@@ -78,9 +80,10 @@ repos:
     require_serial: true
   - id: addlicense
     name: addlicense
-    language: system
+    language: golang
+    additional_dependencies: [github.com/google/addlicense@v1.2.0]
     entry: addlicense
-    args: ['-c', '"Google LLC"', '-l', 'apache']
+    args: ['-c', 'Google LLC', '-l', 'apache']
     exclude: docs/videos/healthcare-and-life-sciences/lysozyme-example/submit.sh
     pass_filenames: true
   - id: tests-metadata
@@ -89,7 +92,7 @@ repos:
     language: python
     language_version: python3
     additional_dependencies: ['pyyaml']
-    files: 'tools/cloud-build/daily-tests/builds/.*\.yaml'
+    files: 'tools/cloud-build/daily-tests/(builds/.*\.yaml|validate_tests_metadata\.py)'
     pass_filenames: false
     require_serial: true
   - id: skills-lint
@@ -98,14 +101,30 @@ repos:
     language: python
     language_version: python3
     additional_dependencies: ['pyyaml>=6.0.1']
-    files: '^(skills/.*|tools/run_eval\.py|tools/tests/test_run_eval\.py)$'
+    files: '^(AGENTS\.md|CLAUDE\.md|GEMINI\.md|skills/.*|tools/run_eval\.py|tools/skills_eval/.*|tools/tests/skills_eval/.*)$'
+    pass_filenames: false
+    require_serial: true
+  - id: hotfix-version-update-tests
+    name: hotfix-version-update-tests
+    entry: python3 tools/tests/test_hotfix_version_update.py
+    language: system
+    files: '^(tools/hotfix-version-update\.sh|tools/create-release-candidate\.sh|tools/cloud-build/babysit/runner\.py|\.github/workflows/(draft|publish)-release-notes\.yml|tools/cloud-build/provision/hotfix-tests\.tf|tools/tests/test_hotfix_version_update\.py)$'
     pass_filenames: false
     require_serial: true
   - id: catalog-gen
     name: catalog-gen
     entry: go run ./tools/catalog-gen
     language: system
-    files: '^(examples/.*\.(yaml|md)|community/examples/.*\.(yaml|md)|modules/.*\.(tf|hcl|yaml)|community/modules/.*\.(tf|hcl|yaml)|pkg/catalog/.*\.go|tools/catalog-gen/.*\.go|skills/cluster-blueprint-assistant/references/catalog\.yaml)$'
+    files: '^(examples/.*\.(yaml|md)|community/examples/.*\.(yaml|md)|modules/.*\.(tf|hcl|yaml)|community/modules/.*\.(tf|hcl|yaml)|pkg/catalog/.*\.go|tools/catalog-gen/.*\.go|skills/cluster-blueprint-assistant/references/catalog\.yaml|llms\.txt|llms-full\.txt)$'
+    pass_filenames: false
+    require_serial: true
+  - id: validate-readme-snippets
+    name: validate-readme-snippets
+    entry: python3 tools/validate_readme_snippets.py
+    language: python
+    language_version: python3
+    additional_dependencies: ['pyyaml>=6.0.1']
+    files: '^((README|AGENTS|CLAUDE|GEMINI|CONTRIBUTING)\.md|llms(-full)?\.txt|(docs|examples|modules|community|pkg|cmd|tools|skills)/.*\.(md|tf|pkr\.hcl)|tools/validate_configs/os_compatibility_tests/.*\.yaml|tools/validate_readme_snippets\.py)$'
     pass_filenames: false
     require_serial: true
   - id: pytest-check
@@ -125,8 +144,6 @@ repos:
     - requests
     - httplib2
     - more-executors
-
-    - google-cloud-tpu
     types: [python]
     pass_filenames: false
 
@@ -147,8 +164,6 @@ repos:
     - pytest
     - pytest-unordered
     - more-executors
-
-    - google-cloud-tpu
     types: [python]
     pass_filenames: false
 
@@ -159,11 +174,47 @@ repos:
     files: ^community/cluster-health-check/.*\.go$
     pass_filenames: false
 
+  - id: go-vet-community-gpu-health-recovery
+    name: go-vet-community-gpu-health-recovery
+    entry: bash -c 'cd community/goog-gpu-health-recovery/gpu-health-recovery && go vet ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/gpu-health-recovery/.*\.go$
+    pass_filenames: false
+
+  - id: go-vet-community-gpu-health-recovery-kubernetes
+    name: go-vet-community-gpu-health-recovery-kubernetes
+    entry: bash -c 'cd community/goog-gpu-health-recovery/kubernetes && go vet ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/kubernetes/.*\.go$
+    pass_filenames: false
+
+  - id: go-unit-tests-community-gpu-health-recovery
+    name: go-unit-tests-community-gpu-health-recovery
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/goog-gpu-health-recovery/gpu-health-recovery && go test -timeout 30s -short ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/gpu-health-recovery/(go\.mod|go\.sum|.*\.(go|json|yaml|yml|txt|sh))$
+    pass_filenames: false
+
+  - id: go-unit-tests-community-gpu-health-recovery-kubernetes
+    name: go-unit-tests-community-gpu-health-recovery-kubernetes
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/goog-gpu-health-recovery/kubernetes && go test -timeout 30s -short ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/kubernetes/(go\.mod|go\.sum|.*\.(go|json|yaml|yml|txt|sh))$
+    pass_filenames: false
+
   - id: go-unit-tests-community-health-check
     name: go-unit-tests-community-health-check
-    entry: bash -c 'cd community/cluster-health-check && go test -timeout 30s -short -v ./...'
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/cluster-health-check && go test -timeout 30s -short -v ./...'
     language: system
     files: ^community/cluster-health-check/.*\.go$
+    pass_filenames: false
+
+  - id: go-unit-tests
+    name: go-unit-tests
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && go test -tags=unit -timeout 30s -short -v $(go list ./... | grep -v /vendor/)'
+    language: system
+    files: \.go$
+    exclude: ^community/(cluster-health-check|goog-gpu-health-recovery)/
     pass_filenames: false
 
   - id: go-mod-tidy-community-health-check
@@ -173,16 +224,49 @@ repos:
     files: ^community/cluster-health-check/(go\.mod|go\.sum|.*\.go)$
     pass_filenames: false
 
+  - id: go-mod-tidy-community-gpu-health-recovery
+    name: go-mod-tidy-community-gpu-health-recovery
+    entry: bash -c 'cd community/goog-gpu-health-recovery/gpu-health-recovery && go mod tidy && git diff --exit-code go.mod go.sum'
+    language: system
+    files: ^community/goog-gpu-health-recovery/gpu-health-recovery/(go\.mod|go\.sum|.*\.go)$
+    pass_filenames: false
+
+  - id: go-mod-tidy-community-gpu-health-recovery-kubernetes
+    name: go-mod-tidy-community-gpu-health-recovery-kubernetes
+    entry: bash -c 'cd community/goog-gpu-health-recovery/kubernetes && go mod tidy && git diff --exit-code go.mod go.sum'
+    language: system
+    files: ^community/goog-gpu-health-recovery/kubernetes/(go\.mod|go\.sum|.*\.go)$
+    pass_filenames: false
+
+  - id: go-imports
+    name: go imports
+    language: golang
+    additional_dependencies: [golang.org/x/tools/cmd/goimports@v0.50.0]
+    entry: goimports -l -w
+    files: '\.go$'
+
+  - id: go-cyclo
+    name: go-cyclo
+    language: golang
+    additional_dependencies: [github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0]
+    entry: gocyclo
+    args: [-over=13]
+    files: '\.go$'
+
+  - id: shfmt
+    name: shfmt
+    language: golang
+    additional_dependencies: [mvdan.cc/sh/v3/cmd/shfmt@v3.14.1]
+    entry: shfmt -w
+    types: [shell]
+    exclude: ".*tpl|.*unlinted"
+
 - repo: https://github.com/dnephin/pre-commit-golang
   rev: v0.5.1
   hooks:
   - id: go-fmt
   - id: go-vet
-    exclude: ^community/cluster-health-check/
-  - id: go-imports
-  - id: go-cyclo
-    args: [-over=13]
-  - id: go-unit-tests
+    exclude: ^community/(cluster-health-check|goog-gpu-health-recovery)/
   - id: go-mod-tidy
 # Disabled temporarily due to https://github.com/go-critic/go-critic/issues/1388
 # - repo: https://github.com/tekwizely/pre-commit-golang
@@ -193,6 +277,7 @@ repos:
   rev: v2.13.1
   hooks:
   - id: golangci-lint
+    entry: golangci-lint run --new-from-rev HEAD
 - repo: https://github.com/adrienverge/yamllint
   rev: v1.34.0
   hooks:
@@ -216,10 +301,14 @@ repos:
   rev: "3.0.0"
   hooks:
   - id: script-must-have-extension
+- repo: https://github.com/shellcheck-py/shellcheck-py
+  rev: v0.11.0.1
+  hooks:
   - id: shellcheck
+    # jumanjihouse hook passed -e SC1091 by default and ran in parallel
+    args: [-e, SC1091]
+    require_serial: false
     exclude: ".*unlinted"
-  - id: shfmt
-    exclude: ".*tpl|.*unlinted"
 - repo: https://github.com/pre-commit/pre-commit-hooks
   rev: v4.5.0
   hooks:

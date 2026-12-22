@@ -18,9 +18,9 @@ cachetools==5.3.1 \
     # via
     #   -r requirements.in
     #   google-auth
-certifi==2024.7.4 \
-    --hash=sha256:5a1e7645bc0ec61a09e26c36f6106dd4cf40c6db3a1fb6352b0244e7fb057c7b \
-    --hash=sha256:c198e21b1289c2ab85ee4e67bb4b4ef3ead0892059901a8d5b622f24a1101e90
+certifi==2026.10.19 \
+    --hash=sha256:035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae \
+    --hash=sha256:42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b
     # via
     #   -r requirements.in
     #   requests
@@ -128,7 +128,6 @@ google-api-core[grpc]==2.24.1 \
     #   google-cloud-core
     #   google-cloud-secret-manager
     #   google-cloud-storage
-    #   google-cloud-tpu
 google-api-python-client==2.93.0 \
     --hash=sha256:62ee28e96031a10a1c341f226a75ac6a4f16bdb1d888dc8222b2cdca133d0031 \
     --hash=sha256:f34abb671afd488bd19d30721ea20fb30d3796ddd825d6f91f26d8c718a9f07d
@@ -145,7 +144,6 @@ google-auth==2.38.0 \
     #   google-cloud-core
     #   google-cloud-secret-manager
     #   google-cloud-storage
-    #   google-cloud-tpu
 google-auth-httplib2==0.2.0 \
     --hash=sha256:38aa7badf48f974f1eb9861794e9c0cb2a0511a4ec0679b1f886d108f5640e05 \
     --hash=sha256:b65a0a2123300dd71281a7bf6e64d65a0759287df52729bdd1ae2e47dc311a3d
@@ -170,10 +168,6 @@ google-cloud-secret-manager==2.23.0 \
 google-cloud-storage==2.10.0 \
     --hash=sha256:934b31ead5f3994e5360f9ff5750982c5b6b11604dc072bc452c25965e076dc7 \
     --hash=sha256:9433cf28801671de1c80434238fb1e7e4a1ba3087470e90f70c928ea77c2b9d7
-    # via -r requirements.in
-google-cloud-tpu==1.23.0 \
-    --hash=sha256:385c8d9c2bcfd563ab8a0f443eeb76c29e02a9a6b0e4372c5ff0d5b894659047 \
-    --hash=sha256:ae869b1b717f76158bde7327b219df9a9052a3617061239fd772660793456cfd
     # via -r requirements.in
 google-crc32c==1.5.0 \
     --hash=sha256:024894d9d3cfbc5943f8f230e23950cd4906b2fe004c72e29b209420a1e6b05a \
@@ -408,7 +402,6 @@ proto-plus==1.26.0 \
     #   -r requirements.in
     #   google-api-core
     #   google-cloud-secret-manager
-    #   google-cloud-tpu
 protobuf==5.29.6 \
     --hash=sha256:36ade6ff88212e91aef4e687a971a11d7d24d6948a66751abc1b3238648f5d05 \
     --hash=sha256:62e8a3114992c7c647bce37dcc93647575fc52d50e48de30c6fcb28a6a291eb1 \
@@ -425,7 +418,6 @@ protobuf==5.29.6 \
     #   -r requirements.in
     #   google-api-core
     #   google-cloud-secret-manager
-    #   google-cloud-tpu
     #   googleapis-common-protos
     #   grpc-google-iam-v1
     #   grpcio-status
@@ -440,9 +432,9 @@ pure-eval==0.2.3 \
     --hash=sha256:1db8e35b67b3d218d818ae653e27f06c3aa420901fa7b081ca98cbedc874e0d0 \
     --hash=sha256:5f4e983f40564c576c7c8635ae88db5956bb2229d7e9237d03b3c0b0190eaf42
     # via stack-data
-pyasn1==0.6.4 \
-    --hash=sha256:9c447d8431c947fe4c8febc4ed9e760bc29011a5b01e5c74b67025bd9fb8ce81 \
-    --hash=sha256:deda9277cfd454080ec40b207fb6df82206a3a2688735233cdcd8d3d565f088b
+pyasn1==0.6.5 \
+    --hash=sha256:4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587 \
+    --hash=sha256:6b11616a6bcf3a40e635f082bb232fa57b5e0dd7f517bd7ddd69ec3794508a47
     # via
     #   -r requirements.in
     #   pyasn1-modules

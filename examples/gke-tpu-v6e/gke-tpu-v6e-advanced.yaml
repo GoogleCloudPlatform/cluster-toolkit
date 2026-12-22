@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -33,7 +33,7 @@ vars:
   num_slices:
 
   # Machine type
-  machine_type: ct6e-standard-4t
+  compute_machine_type: ct6e-standard-4t
 
   # The TPU placement topology for pod slice node pool.
   tpu_topology:
@@ -56,13 +56,23 @@ vars:
 
   system_node_pool_disk_size_gb: 200
   v6e_node_pool_disk_size_gb: 100
-  version_prefix: "1.35."
+  version_prefix: "1.36."
 
   # Enable Pathways for TPUs (provisions CPU node pool and configures Kueue quotas)
   enable_pathways_for_tpus: true
 
   # Accelerator type for Kueue configuration
   accelerator_type: tpu-v6e-slice
+
+  # Deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes.
+  # Defaults to true in supported regions (asia-south1, europe-west1, us-central1, us-east1,
+  # us-east4, us-east5, us-west1) and false elsewhere; override to true or false in your deployment file.
+  # Requires enable_ml_diagnostics = true on gke-cluster; Workload Monitoring and Auto-Capture require GKE 1.36.4-gke.1247000+.
+  enable_ml_diagnostics_daemon: >-
+    $(vars.region == "asia-south1" || vars.region == "europe-west1" ||
+    vars.region == "us-central1" || vars.region == "us-east1" ||
+    vars.region == "us-east4" || vars.region == "us-east5" ||
+    vars.region == "us-west1")
 
   # The namespace to be configured for running workloads
   user_namespace: default
@@ -82,6 +92,10 @@ vars:
 
   # # Maximum throughput of the lustre instance in MBps per TiB
   # per_unit_storage_throughput: 500
+
+  # Optional overrides (defaults shown)
+  # Machine type for the GKE system node pool.
+  system_node_pool_machine_type: n2d-standard-8
 
 
 deployment_groups:
@@ -123,6 +137,17 @@ deployment_groups:
       - stackdriver.resourceMetadata.writer
       - storage.objectViewer
       - artifactregistry.reader
+      conditional_project_roles:
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.objectUser
+        title: ml-diagnostics-default-bucket
+        description: Read, write, and delete objects in default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.bucketViewer
+        title: ml-diagnostics-default-bucket
+        description: Inspect default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
 
   - id: workload_service_account
     source: modules/project/service-account
@@ -155,12 +180,15 @@ deployment_groups:
       random_suffix: true
       force_destroy: false
       enable_hierarchical_namespace: true
+      object_users:
+        mtc_sa: $(gke-tpu-v6e-cluster.mtc_service_account_member)
+    outputs: [gcs_bucket_name]
 
   - id: gke-tpu-v6e-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-v6e-net-0, workload_service_account]
     settings:
-      system_node_pool_machine_type: "n2-standard-8"
+      system_node_pool_machine_type: $(vars.system_node_pool_machine_type)
       system_node_pool_disk_size_gb: $(vars.system_node_pool_disk_size_gb)
       system_node_pool_taints: []
       enable_private_endpoint: false # Allows access from authorized public IPs
@@ -169,9 +197,11 @@ deployment_groups:
       enable_private_ipv6_google_access: false
       configure_workload_identity_sa: true
       enable_ml_diagnostics: true
+      enable_ml_diagnostics_daemon: $(vars.enable_ml_diagnostics_daemon)
       namespace: $(vars.user_namespace)
       enable_filestore_csi: true
       enable_gcsfuse_csi: true
+      enable_multi_tier_checkpointing: true
       enable_managed_lustre_csi: true
       enable_persistent_disk_csi: true # enable Hyperdisk for the cluster
       master_authorized_networks:
@@ -194,7 +224,7 @@ deployment_groups:
       num_slices: $(vars.num_slices)
       name: gke-tpu-v6e-pool
       disk_type: hyperdisk-balanced
-      machine_type: $(vars.machine_type)
+      machine_type: $(vars.compute_machine_type)
       auto_upgrade: true
       enable_dranet: true
       zones: [$(vars.zone)]
@@ -273,6 +303,15 @@ deployment_groups:
         install: true
       cert_manager:
         install: true
+      checkpoint_configuration:
+        in_memory_volume_size: "50Gi"
+        cloud_storage_bucket_name: $(checkpoint_bucket.gcs_bucket_name)
+        node_selector:
+          node.kubernetes.io/instance-type: $(vars.compute_machine_type)
+        tolerations:
+        - key: google.com/tpu
+          operator: Exists
+          effect: NoSchedule
 
   # Persistent Volume for training data using GCS Fuse Storage Profile.
   # For shared buckets or custom IAM roles, see modules/file-system/gke-persistent-volume/README.md
@@ -297,6 +336,7 @@ deployment_groups:
     source: modules/compute/gke-job-template
     use: [checkpointing-pv, training-pv, gke-tpu-v6e-pool]
     settings:
+      name: gcsfuse-fio-job
       node_count: '$(vars.enable_flex_start ? vars.autoscaling_max_node_count : gke-tpu-v6e-pool.node_count_static)'
       security_context:  # to make sure the job have enough access to install the fio packages
       - key: runAsUser

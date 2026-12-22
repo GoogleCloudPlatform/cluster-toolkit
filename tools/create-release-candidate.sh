@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -112,6 +112,6 @@ echo
 echo
 echo
 echo
-echo "Consider running the test babysitter using the pull request number from above:"
+echo "Consider running the test babysitter using the pull request number from above (excludes HOTFIX-test-* triggers):"
 echo
 echo "tools/cloud-build/babysit/run --pr <PR_NUM> --all -c 1"

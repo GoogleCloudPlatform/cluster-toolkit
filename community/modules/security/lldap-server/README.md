@@ -92,14 +92,14 @@ always wins over `use`. If a node needs other startup scripts too, use the
 second pattern.
 
 **2. Combine runners with the `startup-script` module.** The `runners` output
-is a list with one shell runner; list inputs from `use` are merged:
+is a list with one shell runner. Reference it inside `runners`:
 
 ```yaml
   - id: node_startup
     source: modules/scripts/startup-script
-    use: [lldap]            # adds lldap's runner
     settings:
       runners:
+      - $(lldap.runners[0])
       - type: shell
         destination: other.sh
         content: echo other setup
@@ -112,6 +112,11 @@ is a list with one shell runner; list inputs from `use` are merged:
 
 Do the same for the login node (`startup_script`) and the controller
 (`controller_startup_script`).
+
+Do not combine `use: [lldap]` with an explicit `runners:` setting on the
+`startup-script` module: an input set in `settings` is never taken from `use`,
+even a list, so lldap's runner would be silently dropped. `use: [lldap]` adds
+the runner only when `runners` is not set in `settings`.
 
 The node service accounts must be listed in `client_service_accounts`, so they
 can read the CA certificate and the bind password. See
@@ -164,10 +169,20 @@ client_service_accounts:
   The default compute service account often holds `roles/editor` or more, so
   for real deployments prefer dedicated node service accounts without such
   roles (as the example does).
+- With `enable_backups = true`, do not grant client service accounts
+  project-wide Cloud Storage read access (`roles/storage.objectViewer`,
+  `roles/storage.admin`, `roles/viewer` and wider roles) in the project that
+  holds the backup bucket. The bucket uses uniform bucket-level access, so a
+  project-level role reaches it, and its archives contain the LLDAP database,
+  key seed, JWT secret and CA key. Any user on a node could read them with
+  the node's metadata token. The Slurm v6 modules already grant their nodes
+  read access to the Slurm bucket only.
 - Clients can never read the admin password or user password secrets.
 
 The client script supports Rocky Linux 8 and 9, Debian 12, and Ubuntu 22.04
-and 24.04. On any other OS it exits with an error. On every boot it:
+and 24.04. On any other OS it exits with an error. Slurm-GCP runs it on a
+node's first boot (see above); it is idempotent and can be re-run as root.
+Each time it runs, it:
 
 - waits up to `client_secret_wait_seconds` for the CA and bind password
   secrets. The LLDAP VM publishes the CA certificate early, and the bind
@@ -213,7 +228,7 @@ case is roughly:
 | wait for the secrets (`client_secret_wait_seconds`, first deployment only) | 90 s (default) |
 | lookup check: six lookups of up to 5 s, five sssd restarts with 10 s pauses | about 95 s |
 | PAM, CA and sssd configuration | about 15 s |
-| SSSD package install (`dnf` or `apt-get`), first boot only | the rest, about 95 s |
+| SSSD package install (`dnf` or `apt-get`), only when the packages are missing; a failed install is retried up to 5 times, 15 s apart | the rest, about 95 s |
 
 On a first deployment the LLDAP VM usually needs longer than 90 seconds to
 publish its secrets. Raise `controller_startup_scripts_timeout`,
@@ -289,7 +304,10 @@ gcloud secrets versions access latest \
   --secret=<deployment_name>-lldap-user-<username> --project=<project>
 ```
 
-(The deployment name is truncated to 40 characters in resource names.)
+(In resource names the deployment name has characters other than `a-z`, `0-9`
+and `-` replaced with `-`, gets a leading `d` if it does not start with a
+letter, and is truncated to 40 characters. The `user_password_secret_ids`
+output gives the exact names.)
 
 The output `user_password_secret_ids` maps usernames to secret IDs. Users can
 change their password with `passwd` on a login node (SSSD `chpass_provider =
@@ -369,8 +387,10 @@ With `enable_backups = true`, the `lldap-backup.timer` systemd timer runs on
 with `PRAGMA integrity_check`, and uploads a `tar.gz` with the database, the
 key seed, the JWT secret and the TLS directory to
 `gs://<bucket>/lldap/lldap-<timestamp>.tar.gz`. Objects are deleted after
-`backup_retention_days`. The archive contains secret material: limit access to
-the bucket. The VM's service account can only create objects in it.
+`backup_retention_days` and kept as noncurrent versions for the same number of
+days more. The archive contains secret material: limit access to the bucket
+(see [Granting nodes access](#granting-nodes-access)). The VM's service
+account can only create objects in it.
 
 To restore from a backup (an operator with read access to the bucket):
 
@@ -379,7 +399,7 @@ To restore from a backup (an operator with read access to the bucket):
 2. On the VM, stop the services and restore the files:
 
    ```shell
-   sudo systemctl stop lldap-sync lldap
+   sudo systemctl stop lldap-backup.timer lldap-sync lldap
    mkdir /tmp/restore && tar -xzf lldap-<timestamp>.tar.gz -C /tmp/restore
    sudo rm -f /var/lib/lldap/data/users.db-wal /var/lib/lldap/data/users.db-shm
    sudo install -m 0600 /tmp/restore/users.db /var/lib/lldap/data/users.db
@@ -388,9 +408,9 @@ To restore from a backup (an operator with read access to the bucket):
    sudo google_metadata_script_runner startup
    ```
 
-The startup script restarts LLDAP, resets the admin password to the Secret
-Manager value, publishes the restored CA certificate if it differs, and the
-sync service re-applies the blueprint. User passwords are restored with the
+The startup script restarts LLDAP and the backup timer, resets the admin
+password to the Secret Manager value, publishes the restored CA certificate if
+it differs, and the sync service re-applies the blueprint. User passwords are restored with the
 database. To restore from a snapshot instead, create a disk from the snapshot,
 attach it to the VM, and copy the same files from it.
 
@@ -425,8 +445,8 @@ To recover, log in as an OS Login admin and run
   `pam-auth-update --disable sss mkhomedir --enable lldap-sss lldap-mkhomedir`.
   `/usr/share/pam-configs/lldap-mkhomedir` is a copy of the stock `mkhomedir`
   profile with `pam_mkhomedir.so umask=0077` and `Conflicts: mkhomedir`.
-  Both copies are rebuilt from the stock profiles on every boot, so package
-  updates are picked up then. pam-auth-update records `sss` and `mkhomedir` as
+  Both copies are rebuilt from the stock profiles each time the script runs,
+  so package updates are picked up then. pam-auth-update records `sss` and `mkhomedir` as
   seen and does not re-enable them on package upgrades. pam-auth-update does not overwrite locally modified
   `/etc/pam.d/common-*` files; the script then fails with an error.
 - On both, the script fails if the resulting PAM files do not contain exactly
@@ -503,8 +523,8 @@ No modules.
 | [google_storage_bucket.backup](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/storage_bucket) | resource |
 | [google_storage_bucket_iam_member.backup_writer](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/storage_bucket_iam_member) | resource |
 | [random_id.suffix](https://registry.terraform.io/providers/hashicorp/random/latest/docs/resources/id) | resource |
+| [google_compute_default_service_account.default](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/compute_default_service_account) | data source |
 | [google_compute_subnetwork.lldap](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/compute_subnetwork) | data source |
-| [google_project.lldap](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/project) | data source |
 
 ## Inputs
 

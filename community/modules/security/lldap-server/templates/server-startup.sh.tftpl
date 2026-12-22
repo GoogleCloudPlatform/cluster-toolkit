@@ -86,9 +86,19 @@ elif [ "$rc" -ne 0 ]; then
 	exit 1
 fi
 uuid=$(blkid -s UUID -o value "$DATA_DEVICE")
+if [ -z "$uuid" ]; then
+	log "no filesystem UUID on $DATA_DEVICE; not touching /etc/fstab"
+	exit 1
+fi
 mkdir -p "$BASE"
-if ! grep -q "^UUID=$uuid " /etc/fstab; then
-	echo "UUID=$uuid $BASE ext4 defaults,nofail,discard 0 2" >>/etc/fstab
+# One entry for $BASE: a replaced data disk has a new UUID, so drop any
+# earlier $BASE line instead of adding a second one.
+fstab_line="UUID=$uuid $BASE ext4 defaults,nofail,discard 0 2"
+if ! grep -qxF "$fstab_line" /etc/fstab; then
+	awk -v mp="$BASE" '$2 != mp' /etc/fstab >/etc/fstab.lldap-new
+	echo "$fstab_line" >>/etc/fstab.lldap-new
+	chmod --reference=/etc/fstab /etc/fstab.lldap-new
+	mv -f /etc/fstab.lldap-new /etc/fstab
 	systemctl daemon-reload
 fi
 mountpoint -q "$BASE" || mount "$BASE"
@@ -185,7 +195,9 @@ fi
 if [ "$regen" = true ]; then
 	log "issuing the LDAPS server certificate for $san"
 	(umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$TLS/server.key")
-	openssl req -new -key "$TLS/server.key" -subj "/CN=$fqdn" -out "$TLS/server.csr"
+	# The CN is limited to 64 bytes and a GCE FQDN can be longer; clients
+	# verify the name against subjectAltName, which has no such limit.
+	openssl req -new -key "$TLS/server.key" -subj "/CN=$(hostname -s)" -out "$TLS/server.csr"
 	printf '%s\n' "basicConstraints=critical,CA:FALSE" \
 		"keyUsage=critical,digitalSignature,keyEncipherment" \
 		"extendedKeyUsage=serverAuth" \
@@ -218,7 +230,11 @@ key_file = "/data/tls/server.key"
 EOF
 echo "LLDAP_IMAGE=$LLDAP_IMAGE" >/etc/lldap/image.env
 
-retry 10 15 podman pull "$LLDAP_IMAGE"
+# Pull only when the image is missing, so a reboot does not depend on the
+# registry being reachable. The reference is pinned by digest.
+if ! podman image exists "$LLDAP_IMAGE"; then
+	retry 10 15 podman pull "$LLDAP_IMAGE"
+fi
 
 cat >/etc/systemd/system/lldap.service <<'LLDAP_FILE_EOF'
 ${lldap_service_unit}
@@ -247,6 +263,8 @@ cat >/etc/systemd/system/lldap-sync.service <<'EOF'
 Description=Sync LLDAP users and groups from the lldap-config metadata
 Wants=lldap.service
 After=lldap.service
+# Pending passwords are kept on the data disk; never write them to the boot disk.
+RequiresMountsFor=/var/lib/lldap
 
 [Service]
 EnvironmentFile=/etc/lldap/sync.env
@@ -264,7 +282,10 @@ if [ "$ENABLE_BACKUPS" = true ]; then
 	cat >/etc/systemd/system/lldap-backup.service <<'EOF'
 [Unit]
 Description=Back up the LLDAP database to GCS
-Requires=lldap.service
+# The backup reads users.db directly and does not need LLDAP running. No
+# Requires=lldap.service: a timer run must not start LLDAP while it is stopped
+# for a restore.
+RequiresMountsFor=/var/lib/lldap
 After=lldap.service
 
 [Service]

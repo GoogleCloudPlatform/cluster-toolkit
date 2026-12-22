@@ -29,6 +29,9 @@ timeout: 86400s
 queueTtl: 86400s  # 24hr
 logsBucket: "gs://$PROJECT_NUMBER.cloudbuild-logs.googleusercontent.com"
 
+options:
+  substitutionOption: ALLOW_LOOSE
+
 steps:
 # 1. Build and push workspace container containing the current code layer
 - id: build-workspace-image
@@ -45,14 +48,17 @@ steps:
   name: gcr.io/cloud-builders/gcloud
   entrypoint: /bin/bash
   secretEnv: ['SA_EMAIL', 'GCLUSTER_GCS_PATH', 'TRIAGE_GCS_BUCKET', 'TRIAGE_PROJECT_NUMBER', 'TRIAGE_INVOKER_SA', 'TRIAGE_CLOUD_RUN_URL']
+  env:
+  - '_HEAD_BRANCH=$_HEAD_BRANCH'
+  - '_HEAD_REPO_URL=$_HEAD_REPO_URL'
   args:
   - -c
   - |
     set -eo pipefail
     BUILD_ID_SHORT=$$(echo "$BUILD_ID" | cut -c1-6)
 
-    # Determine the priority class based on the test prefix.
-    if [ "${_TEST_PREFIX}" == "hotfix-" ]; then
+    # Apply emergency priority only for HOTFIX triggers on same-repo hotfix-* PRs.
+    if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then
       PRIORITY_LINE="priorityClassName: emergency-hotfix-priority"
     else
       PRIORITY_LINE=""
@@ -97,6 +103,22 @@ steps:
               value: "$PROJECT_ID"
             - name: BUILD_ID
               value: "$BUILD_ID"
+            - name: MACHINE_TYPE
+              value: "c3-standard-88"
+            - name: NUM_NODES
+              value: "1"
+            - name: MIN_NODES
+              value: "1"
+            - name: INSTANCE_PREFIX
+              value: "gkehd"
+            - name: OPTIONS_GCS_PATH
+              value: "gs://hpc-ctk1357/c3options.txt"
+            - name: ENABLE_SPOT_FALLBACK
+              value: "true"
+            - name: REQUIRED_CPU_QUOTA
+              value: "10"
+            - name: CPU_QUOTA_METRIC
+              value: "N2D_CPUS"
             - name: GCLUSTER_GCS_PATH
               value: "$$GCLUSTER_GCS_PATH"
             - name: TRIAGE_GCS_BUCKET
@@ -110,39 +132,63 @@ steps:
             command: ["/bin/bash", "-c"]
             args:
             - |
-              set -x -e
+              set -x -e -o pipefail
               echo "\"test_file_path\": tools/cloud-build/daily-tests/builds/gke-managed-hyperdisk.yaml"
               cd /workspace
 
               DEPLOYMENT_NAME="gke-hyperdisk-$$BUILD_ID_SHORT"
               SG_EXAMPLE=examples/gke-managed-hyperdisk.yaml
-              BP_NAME=\$(grep -m1 '^blueprint_name:' "\$$SG_EXAMPLE" 2>/dev/null | awk '{print \$$2}')
+              # Register the SIGTERM handler FIRST. bash is PID 1 here and ignores
+              # SIGTERM until a trap is installed. RUN_CLEANUP=false => just exit.
+              RUN_CLEANUP=false
+              source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
+              trap cleanup_pod EXIT
+              trap 'cleanup_pod 143' SIGTERM
+              trap 'cleanup_pod 130' SIGINT
 
               # Force clear any leaked Terraform state locks from previously preempted attempts of this test run.
               echo "Checking for and clearing leaked Terraform state locks..."
-              gcloud storage rm -r "gs://daily-tests-tf-state/\$${BP_NAME:-*}/\$$DEPLOYMENT_NAME/**.tflock" 2>/dev/null || true
+              bash tools/cloud-build/clear_tf_state_locks.sh tools/cloud-build/daily-tests/tests/gke-managed-hyperdisk.yml "\$$DEPLOYMENT_NAME" || true
 
               RUN_CLEANUP=true
-              source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
-              trap cleanup_pod EXIT SIGTERM SIGINT
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
+              source /workspace/tools/cloud-build/wait_for_available_zone.sh
 
               # adding vm to act as remote node
               echo '  - id: remote-node'                     >> \$$SG_EXAMPLE
               echo '    source: modules/compute/vm-instance' >> \$$SG_EXAMPLE
               echo '    use: [network]'                      >> \$$SG_EXAMPLE
               echo '    settings:'                           >> \$$SG_EXAMPLE
-              echo '      machine_type: n2d-standard-2'       >> \$$SG_EXAMPLE
-              echo '      zone: europe-west1-b'              >> \$$SG_EXAMPLE
+              echo '      machine_type: n2d-standard-2'      >> \$$SG_EXAMPLE
+              echo '      zone: \$(vars.zone)'               >> \$$SG_EXAMPLE
 
-              IP=\$(curl ifconfig.me)
+              python3 -c '
+              import sys, yaml
+              path = sys.argv[1]
+              with open(path) as f:
+                  data = yaml.safe_load(f)
+              cluster = next(
+                  m for g in data.get("deployment_groups", [])
+                  for m in g.get("modules", [])
+                  if m.get("id") == "gke_cluster"
+              )
+              settings = cluster.setdefault("settings", {})
+              settings["system_node_pool_machine_type"] = "n2d-standard-4"
+              settings["system_node_pool_zones"] = ["\$(vars.zone)"]
+              with open(path, "w") as f:
+                  yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False, width=4096)
+              ' "\$$SG_EXAMPLE"
+
+              IP=\$(dig -4 TXT +short +tries=3 +time=5 o-o.myaddr.l.google.com @ns1.google.com | awk -F'"' 'NF>=3{print \$$2; exit}')
+              python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "\$$IP"
               sed -i "s|.*authorized_cidr:.*|  authorized_cidr: \$$IP/32|" \$$SG_EXAMPLE
               bash tools/add_ttl_label.sh "\$$SG_EXAMPLE"
 
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/base-integration-test.yml \
                 --user="$$OSLOGIN_USER" --extra-vars="project=$PROJECT_ID build=$$BUILD_ID_SHORT full_build_id=$BUILD_ID" \
                 --extra-vars="@tools/cloud-build/daily-tests/tests/gke-managed-hyperdisk.yml" \
+                --extra-vars="region=\$${REGION} zone=\$${ZONE}" \
                 --extra-vars="triage_gcs_bucket_override=$$TRIAGE_GCS_BUCKET" \
                 --extra-vars="triage_project_number_override=$$TRIAGE_PROJECT_NUMBER" \
                 --extra-vars="triage_invoker_sa_override=$$TRIAGE_INVOKER_SA" \

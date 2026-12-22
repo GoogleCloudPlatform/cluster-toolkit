@@ -53,6 +53,7 @@ variable "machine_type" {
   description = "Machine type of the LLDAP VM."
   type        = string
   default     = "e2-small"
+  nullable    = false
 }
 
 variable "lldap_image" {
@@ -63,9 +64,10 @@ variable "lldap_image" {
     EOT
   type        = string
   default     = "ghcr.io/lldap/lldap:v0.6.3@sha256:2a8454b668c1aba7157e832eab0e242e1e7eb5fb7591d7e7774ba05286511ca8"
+  nullable    = false
   validation {
-    condition     = can(regex("^[A-Za-z0-9./:@_-]+$", var.lldap_image))
-    error_message = "lldap_image must be a non-empty image reference using only letters, digits and . / : @ _ -."
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9./:@_-]*$", var.lldap_image))
+    error_message = "lldap_image must be a non-empty image reference that starts with a letter or digit and uses only letters, digits and . / : @ _ -."
   }
 }
 
@@ -87,7 +89,8 @@ variable "groups" {
   type = map(object({
     gid = number
   }))
-  default = {}
+  default  = {}
+  nullable = false
   validation {
     condition     = alltrue([for name in keys(var.groups) : can(regex("^[a-z_][a-z0-9_-]{0,31}$", name))])
     error_message = "Group names must match ^[a-z_][a-z0-9_-]{0,31}$."
@@ -141,7 +144,8 @@ variable "users" {
     display_name  = optional(string)
     disabled      = optional(bool, false)
   }))
-  default = {}
+  default  = {}
+  nullable = false
   validation {
     condition     = alltrue([for name in keys(var.users) : can(regex("^[a-z_][a-z0-9_-]{0,31}$", name))])
     error_message = "User names must match ^[a-z_][a-z0-9_-]{0,31}$."
@@ -200,6 +204,7 @@ variable "access_group" {
   description = "LDAP group whose members may log in to the cluster (SSSD ldap_access_filter). Every enabled user is added to it."
   type        = string
   default     = "cluster_users"
+  nullable    = false
   validation {
     condition     = can(regex("^[a-z_][a-z0-9_-]{0,31}$", var.access_group))
     error_message = "access_group must match ^[a-z_][a-z0-9_-]{0,31}$."
@@ -214,6 +219,7 @@ variable "access_group_gid" {
   description = "GID of `access_group`. An integer >= 10000, different from every gid in `groups`."
   type        = number
   default     = 10000
+  nullable    = false
   validation {
     condition     = var.access_group_gid >= 10000 && var.access_group_gid <= 2147483647 && floor(var.access_group_gid) == var.access_group_gid
     error_message = "access_group_gid must be an integer between 10000 and 2147483647."
@@ -229,6 +235,7 @@ variable "cleanup_removed_users" {
     EOT
   type        = bool
   default     = false
+  nullable    = false
 }
 
 variable "client_service_accounts" {
@@ -284,9 +291,10 @@ variable "client_secret_wait_seconds" {
     EOT
   type        = number
   default     = 90
+  nullable    = false
   validation {
-    condition     = var.client_secret_wait_seconds >= 0
-    error_message = "client_secret_wait_seconds must be >= 0."
+    condition     = var.client_secret_wait_seconds >= 0 && floor(var.client_secret_wait_seconds) == var.client_secret_wait_seconds
+    error_message = "client_secret_wait_seconds must be an integer >= 0."
   }
 }
 
@@ -294,18 +302,21 @@ variable "deletion_protection" {
   description = "Enable deletion protection on the LLDAP VM. Set to false (and apply) before destroying the deployment."
   type        = bool
   default     = true
+  nullable    = false
 }
 
 variable "data_disk_size_gb" {
   description = "Size in GB of the persistent data disk that holds the LLDAP database, TLS keys and server secrets."
   type        = number
   default     = 10
+  nullable    = false
 }
 
 variable "data_disk_type" {
   description = "Type of the LLDAP data disk."
   type        = string
   default     = "pd-balanced"
+  nullable    = false
 }
 
 variable "data_disk_deletion_policy" {
@@ -317,6 +328,7 @@ variable "data_disk_deletion_policy" {
     EOT
   type        = string
   default     = "PREVENT"
+  nullable    = false
   validation {
     condition     = contains(["PREVENT", "DELETE", "ABANDON"], var.data_disk_deletion_policy)
     error_message = "data_disk_deletion_policy must be PREVENT, DELETE or ABANDON."
@@ -327,15 +339,17 @@ variable "data_disk_snapshot_before_destroy" {
   description = "Create a snapshot of the data disk when Terraform deletes it (google_compute_disk.create_snapshot_before_destroy). The snapshot is not managed by Terraform and must be deleted manually."
   type        = bool
   default     = true
+  nullable    = false
 }
 
 variable "snapshot_retention_days" {
   description = "Days to keep the daily snapshots of the data disk."
   type        = number
   default     = 14
+  nullable    = false
   validation {
-    condition     = var.snapshot_retention_days >= 1
-    error_message = "snapshot_retention_days must be >= 1."
+    condition     = var.snapshot_retention_days >= 1 && floor(var.snapshot_retention_days) == var.snapshot_retention_days
+    error_message = "snapshot_retention_days must be an integer >= 1."
   }
 }
 
@@ -343,12 +357,14 @@ variable "enable_backups" {
   description = "Create a GCS bucket and a systemd timer that uploads an online SQLite backup of the LLDAP database, with its key seed and TLS material."
   type        = bool
   default     = true
+  nullable    = false
 }
 
 variable "backup_schedule" {
   description = "systemd OnCalendar expression for the GCS backup timer (VM local time, UTC on Debian GCE images)."
   type        = string
   default     = "*-*-* 02:30:00"
+  nullable    = false
   validation {
     condition     = can(regex("^[A-Za-z0-9*:, ./~-]+$", var.backup_schedule))
     error_message = "backup_schedule must be a systemd OnCalendar expression (letters, digits, spaces and * : , . / ~ -)."
@@ -359,8 +375,9 @@ variable "backup_retention_days" {
   description = "Days to keep backup objects in the GCS bucket (lifecycle rule). Noncurrent versions are deleted after the same number of days."
   type        = number
   default     = 30
+  nullable    = false
   validation {
-    condition     = var.backup_retention_days >= 1
-    error_message = "backup_retention_days must be >= 1."
+    condition     = var.backup_retention_days >= 1 && floor(var.backup_retention_days) == var.backup_retention_days
+    error_message = "backup_retention_days must be an integer >= 1."
   }
 }

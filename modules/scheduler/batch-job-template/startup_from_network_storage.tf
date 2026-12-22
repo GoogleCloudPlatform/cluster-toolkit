@@ -16,9 +16,10 @@
 
 # This file is meant to be reused by multiple modules.
 # "inputs":
-# local.native_fstype : list of file systems that are supported automatically, but looking at the metadata.
-# var.network_storage : to be passed into metadata somewhere else (not here)
-# var.startup_script  : to be changed into a more complete file system with all the fs runners
+# local.native_fstype                  : list of file systems that are supported automatically, but looking at the metadata.
+# local.startup_script_service_account : the VM's service account e-mail, or null for the default
+# var.network_storage                  : to be passed into metadata somewhere else (not here)
+# var.startup_script                   : to be changed into a more complete file system with all the fs runners
 
 # "outputs":
 # local.startup_from_network_storage : A full startup script with all the runners that are not supported
@@ -51,7 +52,29 @@ locals {
     local.startup_script_runner
   )
 
+  startup_script_gcs_bucket_path = var.startup_script_path == null ? null : (
+    var.startup_script_path == "" ? null : (
+      startswith(var.startup_script_path, "gs://") ? var.startup_script_path : "gs://${var.startup_script_path}"
+    )
+  )
+
   startup_from_network_storage = module.netstorage_startup_script.startup_script
+
+  # Grant a custom VM service account read access to the startup-script bucket
+  # created by this module. Skip when startup_script_path is set (do not add
+  # the VM service account to bucket_viewers for user-supplied buckets) or when
+  # using the default Compute Engine service account.
+  startup_script_sa_email = trimspace(trimprefix(
+    local.startup_script_service_account == null ? "" : trimspace(local.startup_script_service_account),
+    "serviceAccount:"
+  ))
+  startup_script_bucket_viewers = (
+    local.startup_script_gcs_bucket_path != null ? [] : (
+      local.startup_script_sa_email != "" && lower(local.startup_script_sa_email) != "default"
+      ? ["serviceAccount:${local.startup_script_sa_email}"]
+      : []
+    )
+  )
 }
 
 module "netstorage_startup_script" {
@@ -62,4 +85,6 @@ module "netstorage_startup_script" {
   deployment_name = var.deployment_name
   region          = var.region
   runners         = local.full_runner_list
+  gcs_bucket_path = local.startup_script_gcs_bucket_path
+  bucket_viewers  = local.startup_script_bucket_viewers
 }

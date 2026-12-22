@@ -16,7 +16,17 @@ package gke
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/orchestrator/k8s"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,66 +38,34 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
-func TestCleanAndProcessManifests(t *testing.T) {
-	orc := &GKEOrchestrator{}
-
-	inputYAML := `
-apiVersion: v1
-kind: Pod
-metadata:
-  name: test-pod
-  description: this should be removed
-spec:
-  containers:
-  - name: main
-    image: nginx
-    description: this should also be removed
-`
-
-	cleaned, err := orc.cleanAndProcessManifests([]byte(inputYAML), nil)
-	if err != nil {
-		t.Fatalf("cleanAndProcessManifests failed: %v", err)
-	}
-
-	output := string(cleaned)
-
-	if strings.Contains(output, "description:") {
-		t.Errorf("expected descriptions to be removed, but got: %s", output)
-	}
-	if !strings.Contains(output, "test-pod") {
-		t.Errorf("expected test-pod to be preserved, but got: %s", output)
-	}
-}
-
 func TestValidateClusterState_TargetNamespaceValidation(t *testing.T) {
-	mockExec := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mockExec := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			return shell.CommandResult{ExitCode: 0}
 		},
 	}
 
 	var validated []string
-	mockDyn := &mockDynamicClient{
-		getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-			validated = append(validated, name)
-			return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, name)
-		},
-	}
-
 	// The kubeconfig namespace deliberately differs from --gke-namespace so the
 	// test proves the seeded namespace (not the kubeconfig one) is validated.
-	kube := &countingKubeClient{MockKubeClient: MockKubeClient{Namespace: "kube-ctx-ns"}}
-	orc := &GKEOrchestrator{
-		executor:         mockExec,
-		dynClient:        mockDyn,
-		kubeClient:       kube,
-		kubeconfigLoader: staticLoader(clientcmdapi.NewConfig()),
-	}
+	kube := &k8stest.CountingKubeClient{MockKubeClient: k8stest.MockKubeClient{
+		Namespace: "kube-ctx-ns",
+		GetFunc: func(gvr schema.GroupVersionResource, _, name string) (*unstructured.Unstructured, error) {
+			if gvr == k8s.NamespaceGVR {
+				validated = append(validated, name)
+			}
+			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
+		},
+	}}
+	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+		o.client.Executor = mockExec
+		o.client.KubeClient = kube
+		o.client.KubeconfigLoader = k8stest.StaticLoader(clientcmdapi.NewConfig())
+	})
 
 	job := &orchestrator.JobDefinition{
 		ClusterName:     "test-cluster",
@@ -95,11 +73,11 @@ func TestValidateClusterState_TargetNamespaceValidation(t *testing.T) {
 		ProjectID:       "test-project",
 		GKENamespace:    "nonexistent-ns",
 	}
-	orc.namespace = job.GKENamespace // as done at the top of SubmitJob
+	orc.client.Namespace = job.GKENamespace // as done at the top of SubmitJob
 
-	err := orc.ValidateClusterState(job)
+	err := orc.validateClusterState(job)
 	if err == nil {
-		t.Fatal("expected ValidateClusterState to fail when namespace validation fails, got nil")
+		t.Fatal("expected validateClusterState to fail when namespace validation fails, got nil")
 	}
 
 	expectedErr := `target namespace "nonexistent-ns" does not exist on GKE cluster "test-cluster"`
@@ -109,29 +87,21 @@ func TestValidateClusterState_TargetNamespaceValidation(t *testing.T) {
 	if len(validated) != 1 || validated[0] != "nonexistent-ns" {
 		t.Errorf("validated namespaces = %v, want [nonexistent-ns]", validated)
 	}
-	if kube.calls != 0 {
-		t.Errorf("kubeconfig namespace lookup should be skipped when --gke-namespace is set, got %d calls", kube.calls)
+	if kube.Calls != 0 {
+		t.Errorf("kubeconfig namespace lookup should be skipped when --gke-namespace is set, got %d calls", kube.Calls)
 	}
 }
 
-func TestIsJobSetCRDInstalled_Forbidden(t *testing.T) {
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-			return shell.CommandResult{
-				ExitCode: 1,
-				Stderr:   "Error from server (Forbidden): customresourcedefinitions.apiextensions.k8s.io \"jobsets.jobset.x-k8s.io\" is forbidden",
-			}
-		},
-	}
-	orc := &GKEOrchestrator{executor: mock}
+const jobSetTestKubeContext = "gke_test-project_us-central1_test-cluster"
 
-	installed, err := orc.isJobSetCRDInstalled()
-	if err != nil {
-		t.Fatalf("isJobSetCRDInstalled should succeed and return true on 403 Forbidden, got err: %v", err)
+func commandsWithPrefix(m *k8stest.MockExecutor, prefix string) []string {
+	var cmds []string
+	for _, c := range m.Calls {
+		if strings.HasPrefix(c, prefix) {
+			cmds = append(cmds, c)
+		}
 	}
-	if !installed {
-		t.Errorf("isJobSetCRDInstalled on 403 Forbidden = false; want true")
-	}
+	return cmds
 }
 
 func TestInitialize_LocationFallback(t *testing.T) {
@@ -158,7 +128,7 @@ func TestInitialize_LocationFallback(t *testing.T) {
 		},
 	}
 
-	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
 	job := &orchestrator.JobDefinition{
 		ProjectID:       "my-project",
 		ClusterName:     "my-cluster",
@@ -171,9 +141,11 @@ func TestInitialize_LocationFallback(t *testing.T) {
 	}
 	job.ClusterLocation = loc
 
-	err = orc.populateClusterMetadata(job)
-	if err != nil {
-		t.Fatalf("populateClusterMetadata failed: %v", err)
+	if err := orc.prepareClusterMetadata(job); err != nil {
+		t.Fatalf("prepareClusterMetadata failed: %v", err)
+	}
+	if err := orc.ensureClusterCapacity(); err != nil {
+		t.Fatalf("ensureClusterCapacity failed: %v", err)
 	}
 
 	if job.ClusterLocation != "us-central1" {
@@ -254,7 +226,7 @@ func TestInitialize_TimeoutAndExecErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := newTestGKEOrchestrator(NewMockExecutor(tt.mockResponses))
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(tt.mockResponses))
 			_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
 			if err == nil {
 				t.Fatalf("expected Initialize to fail, got nil")
@@ -266,224 +238,14 @@ func TestInitialize_TimeoutAndExecErrors(t *testing.T) {
 	}
 }
 
-// countingKubeClient wraps MockKubeClient to count GetCurrentNamespace calls.
-type countingKubeClient struct {
-	MockKubeClient
-	calls int
-}
-
-func (c *countingKubeClient) GetCurrentNamespace(clusterName, location, projectID string) (string, error) {
-	c.calls++
-	return c.MockKubeClient.GetCurrentNamespace(clusterName, location, projectID)
-}
-
-func TestGetCurrentNamespace(t *testing.T) {
-	tests := []struct {
-		name          string
-		cached        string
-		kubeClient    *countingKubeClient
-		want          string
-		wantErr       bool
-		wantKubeCalls int
-		wantCached    string
-	}{
-		{
-			name:          "cached namespace (from --gke-namespace) short-circuits kubeconfig lookup",
-			cached:        "explicit-ns",
-			kubeClient:    &countingKubeClient{MockKubeClient: MockKubeClient{Namespace: "kube-ns"}},
-			want:          "explicit-ns",
-			wantKubeCalls: 0,
-			wantCached:    "explicit-ns",
-		},
-		{
-			name:          "falls back to kubeconfig namespace and caches it",
-			kubeClient:    &countingKubeClient{MockKubeClient: MockKubeClient{Namespace: "current-ns"}},
-			want:          "current-ns",
-			wantKubeCalls: 1,
-			wantCached:    "current-ns",
-		},
-		{
-			name:          "kubeconfig lookup failure is propagated and not cached",
-			kubeClient:    &countingKubeClient{MockKubeClient: MockKubeClient{Err: fmt.Errorf("kubeclient error")}},
-			wantErr:       true,
-			wantKubeCalls: 1,
-			wantCached:    "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := &GKEOrchestrator{kubeClient: tt.kubeClient, namespace: tt.cached}
-			got, err := g.getCurrentNamespace("cluster", "us-central1", "project")
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("getCurrentNamespace() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got != tt.want {
-				t.Errorf("getCurrentNamespace() = %q, want %q", got, tt.want)
-			}
-			if tt.kubeClient.calls != tt.wantKubeCalls {
-				t.Errorf("GetCurrentNamespace calls = %d, want %d", tt.kubeClient.calls, tt.wantKubeCalls)
-			}
-			if g.namespace != tt.wantCached {
-				t.Errorf("cached g.namespace = %q, want %q", g.namespace, tt.wantCached)
-			}
-
-			// A second call must be served from cache without another lookup.
-			if !tt.wantErr {
-				if _, err := g.getCurrentNamespace("cluster", "us-central1", "project"); err != nil {
-					t.Fatalf("second getCurrentNamespace() error = %v", err)
-				}
-				if tt.kubeClient.calls != tt.wantKubeCalls {
-					t.Errorf("second call triggered kubeconfig lookup: calls = %d, want %d", tt.kubeClient.calls, tt.wantKubeCalls)
-				}
-			}
-		})
-	}
-}
-
-func TestValidateNamespaceExists(t *testing.T) {
-	tests := []struct {
-		name          string
-		namespace     string
-		kubeClient    KubeClient
-		dynClient     dynamic.Interface
-		wantErr       bool
-		wantErrSubstr string
-	}{
-		{
-			name:          "kubeconfig namespace lookup failure is propagated",
-			namespace:     "",
-			kubeClient:    &MockKubeClient{Err: fmt.Errorf("failed to initialize Kubernetes client")},
-			dynClient:     nil,
-			wantErr:       true,
-			wantErrSubstr: "failed to initialize Kubernetes client",
-		},
-		{
-			name:       "namespace exists",
-			namespace:  "exists",
-			kubeClient: &MockKubeClient{Namespace: "exists"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					return &unstructured.Unstructured{Object: map[string]interface{}{"kind": "Namespace"}}, nil
-				},
-			},
-			wantErr: false,
-		},
-		{
-			name:       "explicit --gke-namespace override wins over kubeconfig namespace",
-			namespace:  "custom-job-ns",
-			kubeClient: &MockKubeClient{Namespace: "default-kube-ns"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					if name != "custom-job-ns" {
-						return nil, fmt.Errorf("expected Get for custom-job-ns, got %s", name)
-					}
-					return &unstructured.Unstructured{Object: map[string]interface{}{"kind": "Namespace"}}, nil
-				},
-			},
-			wantErr: false,
-		},
-		{
-			name:       "falls back to kubeconfig namespace when --gke-namespace unset",
-			namespace:  "",
-			kubeClient: &MockKubeClient{Namespace: "kube-ctx-ns"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					if name != "kube-ctx-ns" {
-						return nil, fmt.Errorf("expected Get for kube-ctx-ns, got %s", name)
-					}
-					return &unstructured.Unstructured{Object: map[string]interface{}{"kind": "Namespace"}}, nil
-				},
-			},
-			wantErr: false,
-		},
-		{
-			name:       "namespace does not exist",
-			namespace:  "nonexistent",
-			kubeClient: &MockKubeClient{Namespace: "nonexistent"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, name)
-				},
-			},
-			wantErr:       true,
-			wantErrSubstr: `target namespace "nonexistent" does not exist on GKE cluster "test-cluster"`,
-		},
-		{
-			name:          "empty namespace",
-			namespace:     "",
-			kubeClient:    &MockKubeClient{ExplicitEmpty: true},
-			dynClient:     &mockDynamicClient{},
-			wantErr:       true,
-			wantErrSubstr: `target namespace cannot be empty for GKE cluster "test-cluster". Please pass --gke-namespace, or set a default namespace in your kubeconfig context`,
-		},
-		{
-			name:       "403 forbidden (RBAC restricted user proceeds with warning)",
-			namespace:  "restricted-ns",
-			kubeClient: &MockKubeClient{Namespace: "restricted-ns"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					return nil, apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, name, fmt.Errorf("user cannot get resource"))
-				},
-			},
-			wantErr: false,
-		},
-		{
-			name:       "403 forbidden string error (RBAC restricted user proceeds with warning)",
-			namespace:  "restricted-string-ns",
-			kubeClient: &MockKubeClient{Namespace: "restricted-string-ns"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					return nil, fmt.Errorf("Error from server (Forbidden): namespaces %q is forbidden", name)
-				},
-			},
-			wantErr: false,
-		},
-		{
-			name:       "other API error is wrapped",
-			namespace:  "some-ns",
-			kubeClient: &MockKubeClient{Namespace: "some-ns"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					return nil, fmt.Errorf("connection refused")
-				},
-			},
-			wantErr:       true,
-			wantErrSubstr: `failed to verify existence of namespace "some-ns" on cluster "test-cluster": connection refused`,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Mirrors SubmitJob, which seeds g.namespace from job.GKENamespace.
-			orch := &GKEOrchestrator{
-				kubeClient: tt.kubeClient,
-				dynClient:  tt.dynClient,
-				namespace:  tt.namespace,
-			}
-
-			err := orch.validateTargetNamespaceExists("test-cluster", "us-central1-a", "test-project")
-
-			if tt.wantErr {
-				if err == nil {
-					t.Errorf("expected an error, but got nil")
-				} else if !strings.Contains(err.Error(), tt.wantErrSubstr) {
-					t.Errorf("expected error to contain %q, but got: %v", tt.wantErrSubstr, err)
-				}
-			} else if err != nil {
-				t.Errorf("expected no error, but got: %v", err)
-			}
-		})
-	}
-}
-
 func TestValidateMTCConfig(t *testing.T) {
+	var ksaGetCalled bool
 	tests := []struct {
 		name          string
 		job           *orchestrator.JobDefinition
 		clusterDesc   gkeCluster
 		dynClient     dynamic.Interface
-		kubeClient    KubeClient
+		kubeClient    k8s.KubeClient
 		wantErr       bool
 		wantErrSubstr string
 	}{
@@ -506,7 +268,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 		},
@@ -519,11 +281,11 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
-			dynClient: &mockDynamicClient{
-				listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 					return &unstructured.UnstructuredList{
 						Items: []unstructured.Unstructured{
 							{Object: map[string]interface{}{"kind": "CheckpointConfiguration"}},
@@ -541,11 +303,11 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
-			dynClient: &mockDynamicClient{
-				listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 					return &unstructured.UnstructuredList{Items: []unstructured.Unstructured{}}, nil
 				},
 			},
@@ -561,11 +323,11 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
-			dynClient: &mockDynamicClient{
-				listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 					return nil, apierrors.NewForbidden(schema.GroupResource{Resource: "checkpointconfigurations"}, "test", fmt.Errorf("forbidden"))
 				},
 			},
@@ -579,25 +341,16 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
-			dynClient: &mockDynamicClient{
-				listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 					return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "checkpointconfigurations"}, "")
 				},
 			},
 			wantErr:       true,
 			wantErrSubstr: "is not registered on the cluster",
-		},
-		{
-			name: "MTC Enabled with Empty Ramdisk Directory - Fail",
-			job: &orchestrator.JobDefinition{
-				GKEMTCEnabled:          true,
-				GKEMTCRamdiskDirectory: "",
-			},
-			wantErr:       true,
-			wantErrSubstr: "ramdisk directory path (--gke-mtc-ramdisk-dir) cannot be empty",
 		},
 		{
 			name: "MTC Enabled with generic k8s client error - Fail",
@@ -608,11 +361,11 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
-			dynClient: &mockDynamicClient{
-				listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 					return nil, fmt.Errorf("internal server error")
 				},
 			},
@@ -620,23 +373,55 @@ func TestValidateMTCConfig(t *testing.T) {
 			wantErrSubstr: "failed to verify CheckpointConfiguration resource",
 		},
 		{
-			name: "MTC Enabled with Invalid Ramdisk Path (Relative) - Fail",
+			name: "Dry-run without HighScaleCheckpointing addon - Fail",
 			job: &orchestrator.JobDefinition{
 				GKEMTCEnabled:          true,
-				GKEMTCRamdiskDirectory: "relative/path",
+				GKEMTCRamdiskDirectory: "/tmp/ramdisk",
+				DryRunManifest:         "manifest.yaml",
 			},
 			wantErr:       true,
-			wantErrSubstr: "--gke-mtc-ramdisk-dir must be an absolute path",
+			wantErrSubstr: "enable_multi_tier_checkpointing: true",
+		},
+		{
+			name: "CheckpointConfiguration present and legacy KSA annotation - Pass and checks KSA",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/tmp/ramdisk",
+			},
+			clusterDesc: gkeCluster{
+				AddonsConfig: &gkeAddonsConfig{
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
+				},
+			},
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+					return &unstructured.UnstructuredList{
+						Items: []unstructured.Unstructured{
+							{Object: map[string]interface{}{"kind": "CheckpointConfiguration"}},
+						},
+					}, nil
+				},
+				GetFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+					ksaGetCalled = true
+					if name != mtcDriverKSA {
+						t.Errorf("unexpected Get(%q), want %q", name, mtcDriverKSA)
+					}
+					ksa := &unstructured.Unstructured{Object: map[string]interface{}{}}
+					ksa.SetAnnotations(map[string]string{"iam.gke.io/gcp-service-account": "node-sa@test-project.iam.gserviceaccount.com"})
+					return ksa, nil
+				},
+			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := &GKEOrchestrator{
-				clusterDesc: tt.clusterDesc,
-				dynClient:   tt.dynClient,
-				kubeClient:  tt.kubeClient,
-			}
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+				o.clusterDesc = tt.clusterDesc
+				o.client.DynClient = tt.dynClient
+				o.client.KubeClient = tt.kubeClient
+				o.client.KubeconfigLoader = k8stest.StaticLoader(clientcmdapi.NewConfig())
+			})
 			err := orc.validateMTCConfig(tt.job)
 			if tt.wantErr {
 				if err == nil {
@@ -649,617 +434,97 @@ func TestValidateMTCConfig(t *testing.T) {
 			}
 		})
 	}
+	if !ksaGetCalled {
+		t.Errorf("expected Get(%q) to be called", mtcDriverKSA)
+	}
 }
 
-func TestGetNodeServiceAccount(t *testing.T) {
+// recordingDynamicClient is a MockDynamicClient that records the resource and
+// namespace of the last request.
+type recordingDynamicClient struct {
+	k8stest.MockDynamicClient
+	resource  schema.GroupVersionResource
+	namespace string
+}
+
+func (r *recordingDynamicClient) Resource(gvr schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
+	r.resource = gvr
+	return &recordingResource{k8stest.MockNamespaceableResource{GetFunc: r.GetFunc, ListFunc: r.ListFunc}, r}
+}
+
+type recordingResource struct {
+	k8stest.MockNamespaceableResource
+	client *recordingDynamicClient
+}
+
+func (r *recordingResource) Namespace(ns string) dynamic.ResourceInterface {
+	r.client.namespace = ns
+	return &r.MockNamespaceableResource
+}
+
+func TestLegacyMTCDriverGSA(t *testing.T) {
+	const ksaNamespace, ksaName = "gke-managed-checkpointing", "gke-checkpointing-multitier-node"
+	ksaGVR := schema.GroupVersionResource{Version: "v1", Resource: "serviceaccounts"}
+	ksaWith := func(annotations map[string]string) *unstructured.Unstructured {
+		ksa := &unstructured.Unstructured{Object: map[string]interface{}{}}
+		ksa.SetAnnotations(annotations)
+		return ksa
+	}
+
 	tests := []struct {
-		name        string
-		clusterDesc gkeCluster
-		wantSA      string
+		name     string
+		noClient bool
+		ksa      *unstructured.Unstructured
+		getErr   error
+		want     string
 	}{
 		{
-			name: "No node pools",
-			clusterDesc: gkeCluster{
-				NodePools: []gkeJobNodePool{},
-			},
-			wantSA: "",
+			name: "Annotated KSA returns the GSA",
+			ksa:  ksaWith(map[string]string{"iam.gke.io/gcp-service-account": "node-sa@test-project.iam.gserviceaccount.com"}),
+			want: "node-sa@test-project.iam.gserviceaccount.com",
 		},
 		{
-			name: "Default service account ignored",
-			clusterDesc: gkeCluster{
-				NodePools: []gkeJobNodePool{
-					{Config: gkeNodePoolConfig{ServiceAccount: "default"}},
-				},
-			},
-			wantSA: "",
+			name: "KSA without the annotation returns empty",
+			ksa:  ksaWith(map[string]string{"unrelated": "value"}),
 		},
 		{
-			name: "Custom node pool service account found",
-			clusterDesc: gkeCluster{
-				NodePools: []gkeJobNodePool{
-					{Config: gkeNodePoolConfig{ServiceAccount: "default"}},
-					{Config: gkeNodePoolConfig{ServiceAccount: "custom-gsa@project.iam.gserviceaccount.com"}},
-				},
-			},
-			wantSA: "custom-gsa@project.iam.gserviceaccount.com",
+			name:   "Missing KSA returns empty",
+			getErr: apierrors.NewNotFound(schema.GroupResource{Resource: "serviceaccounts"}, ksaName),
+		},
+		{
+			name:   "Forbidden returns empty",
+			getErr: apierrors.NewForbidden(schema.GroupResource{Resource: "serviceaccounts"}, ksaName, fmt.Errorf("forbidden")),
+		},
+		{
+			name:     "No usable kubeconfig returns empty",
+			noClient: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := &GKEOrchestrator{clusterDesc: tt.clusterDesc}
-			got := orc.getNodeServiceAccount()
-			if got != tt.wantSA {
-				t.Errorf("getNodeServiceAccount() = %q, want %q", got, tt.wantSA)
-			}
-		})
-	}
-}
-
-func TestEnsureMTCWorkloadIdentity_Basic(t *testing.T) {
-	const nodeSA = "test-node-sa@test-proj.iam.gserviceaccount.com"
-	clusterWithSA := gkeCluster{
-		NodePools: []gkeJobNodePool{
-			{Config: gkeNodePoolConfig{ServiceAccount: nodeSA}},
-		},
-	}
-
-	t.Run("No custom node SA - No op", func(t *testing.T) {
-		orc := &GKEOrchestrator{
-			clusterDesc: gkeCluster{
-				NodePools: []gkeJobNodePool{
-					{Config: gkeNodePoolConfig{ServiceAccount: "default"}},
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+				o.client.KubeconfigLoader = k8stest.StaticLoader(clientcmdapi.NewConfig())
+			})
+			var gotName string
+			client := &recordingDynamicClient{MockDynamicClient: k8stest.MockDynamicClient{
+				GetFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+					gotName = name
+					return tt.ksa, tt.getErr
 				},
-			},
-		}
-		err := orc.ensureMTCWorkloadIdentity()
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-	})
-
-	t.Run("Annotation already correct - No update or restart", func(t *testing.T) {
-		updated := false
-		deleted := false
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return &unstructured.Unstructured{
-					Object: map[string]interface{}{
-						"metadata": map[string]interface{}{
-							"annotations": map[string]interface{}{
-								"iam.gke.io/gcp-service-account": nodeSA,
-							},
-						},
-					},
-				}, nil
-			},
-			updateFunc: func(ctx context.Context, obj *unstructured.Unstructured, options metav1.UpdateOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				updated = true
-				return obj, nil
-			},
-			deleteFunc: func(ctx context.Context, name string, options metav1.DeleteOptions, subresources ...string) error {
-				deleted = true
-				return nil
-			},
-		}
-
-		orc := &GKEOrchestrator{
-			clusterDesc: clusterWithSA,
-			dynClient:   dynClient,
-		}
-		err := orc.ensureMTCWorkloadIdentity()
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-		if updated || deleted {
-			t.Errorf("expected no update or delete when annotation is correct, got updated=%v, deleted=%v", updated, deleted)
-		}
-	})
-}
-
-func TestEnsureMTCWorkloadIdentity_Restart(t *testing.T) {
-	const nodeSA = "test-node-sa@test-proj.iam.gserviceaccount.com"
-	clusterWithSA := gkeCluster{
-		NodePools: []gkeJobNodePool{
-			{Config: gkeNodePoolConfig{ServiceAccount: nodeSA}},
-		},
-	}
-
-	oldInterval := daemonSetPollInterval
-	daemonSetPollInterval = 1 * time.Millisecond
-	defer func() { daemonSetPollInterval = oldInterval }()
-
-	t.Run("Annotation missing - Updates SA and restarts DaemonSet", func(t *testing.T) {
-		updated := false
-		patchedDS := false
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				if name == "multitier-driver" {
-					return &unstructured.Unstructured{
-						Object: map[string]interface{}{
-							"metadata": map[string]interface{}{
-								"name":       "multitier-driver",
-								"generation": int64(1),
-							},
-							"status": map[string]interface{}{
-								"observedGeneration":     int64(1),
-								"desiredNumberScheduled": int64(1),
-								"numberReady":            int64(1),
-								"updatedNumberScheduled": int64(1),
-							},
-						},
-					}, nil
-				}
-				return &unstructured.Unstructured{
-					Object: map[string]interface{}{
-						"metadata": map[string]interface{}{
-							"annotations": map[string]interface{}{},
-						},
-					},
-				}, nil
-			},
-			updateFunc: func(ctx context.Context, obj *unstructured.Unstructured, options metav1.UpdateOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				updated = true
-				return obj, nil
-			},
-			patchFunc: func(ctx context.Context, name string, pt types.PatchType, data []byte, options metav1.PatchOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				if name == "multitier-driver" {
-					patchedDS = true
-				}
-				return &unstructured.Unstructured{}, nil
-			},
-		}
-
-		orc := &GKEOrchestrator{
-			clusterDesc: clusterWithSA,
-			dynClient:   dynClient,
-		}
-		err := orc.ensureMTCWorkloadIdentity()
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-		if !updated {
-			t.Errorf("expected SA to be updated, but was not")
-		}
-		if !patchedDS {
-			t.Errorf("expected DaemonSet multitier-driver to be patched for restart, but was not")
-		}
-	})
-
-	t.Run("Annotation missing - Updates SA and falls back to restarting driver pods when DaemonSet patch fails", func(t *testing.T) {
-		updated := false
-		deletedPods := []string{}
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				if name == "multitier-driver" {
-					return &unstructured.Unstructured{
-						Object: map[string]interface{}{
-							"metadata": map[string]interface{}{
-								"name":       "multitier-driver",
-								"generation": int64(1),
-							},
-							"status": map[string]interface{}{
-								"observedGeneration":     int64(1),
-								"desiredNumberScheduled": int64(1),
-								"numberReady":            int64(1),
-								"updatedNumberScheduled": int64(1),
-							},
-						},
-					}, nil
-				}
-				return &unstructured.Unstructured{
-					Object: map[string]interface{}{
-						"metadata": map[string]interface{}{
-							"annotations": map[string]interface{}{},
-						},
-					},
-				}, nil
-			},
-			updateFunc: func(ctx context.Context, obj *unstructured.Unstructured, options metav1.UpdateOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				updated = true
-				return obj, nil
-			},
-			patchFunc: func(ctx context.Context, name string, pt types.PatchType, data []byte, options metav1.PatchOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, fmt.Errorf("daemonset not found")
-			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				return &unstructured.UnstructuredList{
-					Items: []unstructured.Unstructured{
-						{
-							Object: map[string]interface{}{
-								"metadata": map[string]interface{}{
-									"name": "multitier-driver-abc12",
-								},
-							},
-						},
-						{
-							Object: map[string]interface{}{
-								"metadata": map[string]interface{}{
-									"name": "other-pod-xyz",
-								},
-							},
-						},
-					},
-				}, nil
-			},
-			deleteFunc: func(ctx context.Context, name string, options metav1.DeleteOptions, subresources ...string) error {
-				deletedPods = append(deletedPods, name)
-				return nil
-			},
-		}
-
-		orc := &GKEOrchestrator{
-			clusterDesc: clusterWithSA,
-			dynClient:   dynClient,
-		}
-		err := orc.ensureMTCWorkloadIdentity()
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-		if !updated {
-			t.Errorf("expected SA to be updated, but was not")
-		}
-		if len(deletedPods) != 1 || deletedPods[0] != "multitier-driver-abc12" {
-			t.Errorf("expected driver pod multitier-driver-abc12 to be deleted, got %v", deletedPods)
-		}
-	})
-}
-
-func TestEnsureMTCWorkloadIdentity_RBAC(t *testing.T) {
-	const nodeSA = "test-node-sa@test-proj.iam.gserviceaccount.com"
-	clusterWithSA := gkeCluster{
-		NodePools: []gkeJobNodePool{
-			{Config: gkeNodePoolConfig{ServiceAccount: nodeSA}},
-		},
-	}
-
-	oldInterval := daemonSetPollInterval
-	daemonSetPollInterval = 1 * time.Millisecond
-	defer func() { daemonSetPollInterval = oldInterval }()
-
-	t.Run("Get SA fails - Self-healing logs warning and continues without failing job", func(t *testing.T) {
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "serviceaccounts"}, "gke-checkpointing-multitier-node")
-			},
-		}
-		orc := &GKEOrchestrator{
-			clusterDesc: clusterWithSA,
-			dynClient:   dynClient,
-		}
-		err := orc.ensureMTCWorkloadIdentity()
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-	})
-
-	t.Run("403 Forbidden on Get SA - Continues gracefully", func(t *testing.T) {
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewForbidden(schema.GroupResource{Resource: "serviceaccounts"}, "gke-checkpointing-multitier-node", fmt.Errorf("forbidden"))
-			},
-		}
-		orc := &GKEOrchestrator{
-			clusterDesc: clusterWithSA,
-			dynClient:   dynClient,
-		}
-		err := orc.ensureMTCWorkloadIdentity()
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-	})
-
-	t.Run("403 Forbidden on Update SA - Continues gracefully", func(t *testing.T) {
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return &unstructured.Unstructured{
-					Object: map[string]interface{}{
-						"metadata": map[string]interface{}{
-							"annotations": map[string]interface{}{},
-						},
-					},
-				}, nil
-			},
-			updateFunc: func(ctx context.Context, obj *unstructured.Unstructured, options metav1.UpdateOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewForbidden(schema.GroupResource{Resource: "serviceaccounts"}, "gke-checkpointing-multitier-node", fmt.Errorf("forbidden"))
-			},
-		}
-		orc := &GKEOrchestrator{
-			clusterDesc: clusterWithSA,
-			dynClient:   dynClient,
-		}
-		err := orc.ensureMTCWorkloadIdentity()
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-	})
-
-	t.Run("403 Forbidden on List driver pods - Continues gracefully", func(t *testing.T) {
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				if name == "multitier-driver" {
-					return &unstructured.Unstructured{
-						Object: map[string]interface{}{
-							"metadata": map[string]interface{}{
-								"name":       "multitier-driver",
-								"generation": int64(1),
-							},
-							"status": map[string]interface{}{
-								"observedGeneration":     int64(1),
-								"desiredNumberScheduled": int64(1),
-								"numberReady":            int64(1),
-								"updatedNumberScheduled": int64(1),
-							},
-						},
-					}, nil
-				}
-				return &unstructured.Unstructured{
-					Object: map[string]interface{}{
-						"metadata": map[string]interface{}{
-							"annotations": map[string]interface{}{},
-						},
-					},
-				}, nil
-			},
-			updateFunc: func(ctx context.Context, obj *unstructured.Unstructured, options metav1.UpdateOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return obj, nil
-			},
-			patchFunc: func(ctx context.Context, name string, pt types.PatchType, data []byte, options metav1.PatchOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, fmt.Errorf("patch failed")
-			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				return nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", fmt.Errorf("forbidden"))
-			},
-		}
-		orc := &GKEOrchestrator{
-			clusterDesc: clusterWithSA,
-			dynClient:   dynClient,
-		}
-		err := orc.ensureMTCWorkloadIdentity()
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-	})
-}
-
-func TestWaitForDaemonSetRollout(t *testing.T) {
-	oldInterval := daemonSetPollInterval
-	daemonSetPollInterval = 1 * time.Millisecond
-	defer func() { daemonSetPollInterval = oldInterval }()
-
-	t.Run("DaemonSet ready immediately", func(t *testing.T) {
-		calls := 0
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				calls++
-				return &unstructured.Unstructured{
-					Object: map[string]interface{}{
-						"metadata": map[string]interface{}{"generation": int64(2)},
-						"status": map[string]interface{}{
-							"observedGeneration":     int64(2),
-							"desiredNumberScheduled": int64(3),
-							"numberReady":            int64(3),
-							"updatedNumberScheduled": int64(3),
-						},
-					},
-				}, nil
-			},
-		}
-		waitForDaemonSetRollout(context.Background(), dynClient, "gke-managed-checkpointing", "multitier-driver-uuid")
-		if calls != 1 {
-			t.Errorf("expected 1 call for immediate ready, got %d", calls)
-		}
-	})
-
-	t.Run("DaemonSet rollout completes after polling", func(t *testing.T) {
-		calls := 0
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				calls++
-				if calls < 2 {
-					return &unstructured.Unstructured{
-						Object: map[string]interface{}{
-							"metadata": map[string]interface{}{"generation": int64(2)},
-							"status": map[string]interface{}{
-								"observedGeneration":     int64(2),
-								"desiredNumberScheduled": int64(3),
-								"numberReady":            int64(1),
-								"updatedNumberScheduled": int64(1),
-							},
-						},
-					}, nil
-				}
-				return &unstructured.Unstructured{
-					Object: map[string]interface{}{
-						"metadata": map[string]interface{}{"generation": int64(2)},
-						"status": map[string]interface{}{
-							"observedGeneration":     int64(2),
-							"desiredNumberScheduled": int64(3),
-							"numberReady":            int64(3),
-							"updatedNumberScheduled": int64(3),
-						},
-					},
-				}, nil
-			},
-		}
-		waitForDaemonSetRollout(context.Background(), dynClient, "gke-managed-checkpointing", "multitier-driver-uuid")
-		if calls < 2 {
-			t.Errorf("expected at least 2 calls for polling, got %d", calls)
-		}
-	})
-
-	t.Run("403 Forbidden returns gracefully", func(t *testing.T) {
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewForbidden(schema.GroupResource{Resource: "daemonsets"}, name, fmt.Errorf("forbidden"))
-			},
-		}
-		waitForDaemonSetRollout(context.Background(), dynClient, "gke-managed-checkpointing", "multitier-driver-uuid")
-	})
-
-	t.Run("Context canceled returns gracefully", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return &unstructured.Unstructured{}, nil
-			},
-		}
-		waitForDaemonSetRollout(ctx, dynClient, "gke-managed-checkpointing", "multitier-driver-uuid")
-	})
-
-	t.Run("Transient error during polling retries and succeeds", func(t *testing.T) {
-		calls := 0
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				calls++
-				if calls == 1 {
-					return nil, fmt.Errorf("transient network failure")
-				}
-				return &unstructured.Unstructured{
-					Object: map[string]interface{}{
-						"metadata": map[string]interface{}{"generation": int64(2)},
-						"status": map[string]interface{}{
-							"observedGeneration":     int64(2),
-							"desiredNumberScheduled": int64(3),
-							"numberReady":            int64(3),
-							"updatedNumberScheduled": int64(3),
-						},
-					},
-				}, nil
-			},
-		}
-		waitForDaemonSetRollout(context.Background(), dynClient, "gke-managed-checkpointing", "multitier-driver-uuid")
-		if calls < 2 {
-			t.Errorf("expected at least 2 polling calls after transient retry, got %d", calls)
-		}
-	})
-}
-
-func TestIsDaemonSetRolloutComplete(t *testing.T) {
-	tests := []struct {
-		name      string
-		gen       int64
-		obsGen    int64
-		desired   int64
-		ready     int64
-		updated   int64
-		wantReady bool
-	}{
-		{
-			name:      "zero desired scheduled pods (uninitialized)",
-			gen:       1,
-			obsGen:    1,
-			desired:   0,
-			ready:     0,
-			updated:   0,
-			wantReady: false,
-		},
-		{
-			name:      "observedGeneration behind spec generation",
-			gen:       2,
-			obsGen:    1,
-			desired:   3,
-			ready:     3,
-			updated:   3,
-			wantReady: false,
-		},
-		{
-			name:      "ready pods less than desired",
-			gen:       2,
-			obsGen:    2,
-			desired:   3,
-			ready:     2,
-			updated:   3,
-			wantReady: false,
-		},
-		{
-			name:      "updated pods less than desired",
-			gen:       2,
-			obsGen:    2,
-			desired:   3,
-			ready:     3,
-			updated:   2,
-			wantReady: false,
-		},
-		{
-			name:      "all pods ready and updated",
-			gen:       2,
-			obsGen:    2,
-			desired:   3,
-			ready:     3,
-			updated:   3,
-			wantReady: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dsObj := &unstructured.Unstructured{
-				Object: map[string]interface{}{
-					"metadata": map[string]interface{}{
-						"generation": tt.gen,
-					},
-					"status": map[string]interface{}{
-						"observedGeneration":     tt.obsGen,
-						"desiredNumberScheduled": tt.desired,
-						"numberReady":            tt.ready,
-						"updatedNumberScheduled": tt.updated,
-					},
-				},
+			}}
+			if !tt.noClient {
+				orc.client.DynClient = client
 			}
-			got := isDaemonSetRolloutComplete(dsObj)
-			if got != tt.wantReady {
-				t.Errorf("isDaemonSetRolloutComplete() = %v, want %v", got, tt.wantReady)
+
+			if got := orc.legacyMTCDriverGSA(); got != tt.want {
+				t.Errorf("legacyMTCDriverGSA() = %q, want %q", got, tt.want)
 			}
-		})
-	}
-
-	t.Run("nil dsObj returns false", func(t *testing.T) {
-		if isDaemonSetRolloutComplete(nil) {
-			t.Errorf("isDaemonSetRolloutComplete(nil) = true, want false")
-		}
-	})
-
-	t.Run("nil dsObj.Object returns false", func(t *testing.T) {
-		if isDaemonSetRolloutComplete(&unstructured.Unstructured{}) {
-			t.Errorf("isDaemonSetRolloutComplete(empty) = true, want false")
-		}
-	})
-}
-
-func TestIsForbiddenError(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{
-			name: "Nil error returns false",
-			err:  nil,
-			want: false,
-		},
-		{
-			name: "Typed 403 Forbidden returns true",
-			err:  apierrors.NewForbidden(schema.GroupResource{Resource: "services"}, "test-svc", fmt.Errorf("forbidden")),
-			want: true,
-		},
-		{
-			name: "Generic error with forbidden substring returns true",
-			err:  fmt.Errorf("Error from server (Forbidden): request forbidden"),
-			want: true,
-		},
-		{
-			name: "Other error returns false",
-			err:  fmt.Errorf("connection refused"),
-			want: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isForbiddenError(tt.err); got != tt.want {
-				t.Errorf("isForbiddenError(%v) = %v; want %v", tt.err, got, tt.want)
+			if tt.noClient {
+				return
+			}
+			if client.resource != ksaGVR || client.namespace != ksaNamespace || gotName != ksaName {
+				t.Errorf("Get() targeted %v %s/%s, want %v %s/%s", client.resource, client.namespace, gotName, ksaGVR, ksaNamespace, ksaName)
 			}
 		})
 	}
@@ -1276,8 +541,8 @@ func TestVerifyCheckpointConfigurationCR(t *testing.T) {
 	}{
 		{
 			name: "Success - CR exists",
-			dynClient: &mockDynamicClient{
-				listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 					return &unstructured.UnstructuredList{
 						Items: []unstructured.Unstructured{
 							{
@@ -1293,8 +558,8 @@ func TestVerifyCheckpointConfigurationCR(t *testing.T) {
 		},
 		{
 			name: "CRD Not Found - returns error",
-			dynClient: &mockDynamicClient{
-				listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 					return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "checkpointconfigurations"}, "")
 				},
 			},
@@ -1303,8 +568,8 @@ func TestVerifyCheckpointConfigurationCR(t *testing.T) {
 		},
 		{
 			name: "403 Forbidden typed error - proceeds without error",
-			dynClient: &mockDynamicClient{
-				listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 					return nil, apierrors.NewForbidden(schema.GroupResource{Resource: "checkpointconfigurations"}, "", fmt.Errorf("user cannot list resource"))
 				},
 			},
@@ -1312,8 +577,8 @@ func TestVerifyCheckpointConfigurationCR(t *testing.T) {
 		},
 		{
 			name: "403 Forbidden string error - proceeds without error",
-			dynClient: &mockDynamicClient{
-				listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 					return nil, fmt.Errorf("Error from server (Forbidden): checkpointconfigurations.checkpointing.gke.io is forbidden")
 				},
 			},
@@ -1321,8 +586,8 @@ func TestVerifyCheckpointConfigurationCR(t *testing.T) {
 		},
 		{
 			name: "0 CR items - returns error",
-			dynClient: &mockDynamicClient{
-				listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			dynClient: &k8stest.MockDynamicClient{
+				ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 					return &unstructured.UnstructuredList{Items: []unstructured.Unstructured{}}, nil
 				},
 			},
@@ -1333,10 +598,10 @@ func TestVerifyCheckpointConfigurationCR(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := &GKEOrchestrator{
-				dynClient: tt.dynClient,
-			}
-			err := orc.verifyCheckpointConfigurationCR(docRemediation)
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+				o.client.DynClient = tt.dynClient
+			})
+			err := orc.verifyCheckpointConfigurationCR(&orchestrator.JobDefinition{}, docRemediation)
 			if tt.wantErr {
 				if err == nil {
 					t.Errorf("expected an error, but got nil")
@@ -1350,382 +615,1449 @@ func TestVerifyCheckpointConfigurationCR(t *testing.T) {
 	}
 }
 
-func TestGetMTCDaemonSet(t *testing.T) {
-	t.Run("Static name multitier-driver", func(t *testing.T) {
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				if name == "multitier-driver" {
+func TestValidateClusterState_DedupesReadinessReads(t *testing.T) {
+	versionProbeCalls := 0
+	rolloutCalls := 0
+
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
+			fullCmd := name + " " + strings.Join(args, " ")
+			if strings.Contains(fullCmd, "/version") {
+				versionProbeCalls++
+			}
+			if strings.Contains(fullCmd, "kubectl rollout status") {
+				rolloutCalls++
+			}
+			return shell.CommandResult{ExitCode: 0}
+		},
+	}
+
+	kc := testHealthyAddonsKubeClient("default")
+	kc.GetCounts = map[string]int{}
+	kc.ListCounts = map[string]int{}
+	kc.Objects["priorityclasses"] = []unstructured.Unstructured{
+		testPriorityClassObject("system-node-critical"),
+		testPriorityClassObject("high"),
+		testPriorityClassObject("medium"),
+	}
+	orc := newTestGKEOrchestrator(mock)
+	orc.client.Namespace = "default"
+	orc.client.KubeClient = kc
+	job := &orchestrator.JobDefinition{
+		ClusterName:       "test-cluster",
+		ClusterLocation:   "us-central1-a",
+		ProjectID:         "test-project",
+		PriorityClassName: "high",
+	}
+	if err := orc.validateClusterState(job); err != nil {
+		t.Fatalf("validateClusterState failed: %v", err)
+	}
+	if versionProbeCalls != 0 {
+		t.Errorf("validateClusterState /version probe calls = %d, want 0 (already probed in ConfigureKubectl)", versionProbeCalls)
+	}
+	if got := kc.GetCounts["deployments"]; got != 1 {
+		t.Errorf("validateClusterState kueue deployment get calls = %d, want 1", got)
+	}
+	if rolloutCalls != 0 {
+		t.Errorf("validateClusterState kueue rollout status calls = %d, want 0 when healthy", rolloutCalls)
+	}
+	if got := kc.ListCounts["priorityclasses"]; got != 1 {
+		t.Errorf("validateClusterState priorityclass list calls = %d, want 1", got)
+	}
+	if got := kc.GetCounts["services"]; got != 0 {
+		t.Errorf("validateClusterState services get calls = %d, want 0 (healthy JobSet uses EndpointSlices directly)", got)
+	}
+	if got := kc.ListCounts["endpointslices"]; got != 2 {
+		t.Errorf("validateClusterState endpointslices list calls = %d, want 2 (1 JobSet + 1 Kueue)", got)
+	}
+}
+
+func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
+	oldInterval := mtcDaemonSetPollInterval
+	oldTimeout := mtcDaemonSetPollTimeout
+	mtcDaemonSetPollInterval = time.Millisecond
+	mtcDaemonSetPollTimeout = 200 * time.Millisecond
+	defer func() {
+		mtcDaemonSetPollInterval = oldInterval
+		mtcDaemonSetPollTimeout = oldTimeout
+	}()
+
+	tpuToleration := map[string]interface{}{
+		"key":      "google.com/tpu",
+		"operator": "Exists",
+		"effect":   "NoSchedule",
+	}
+	gpuToleration := map[string]interface{}{
+		"key":      "nvidia.com/gpu",
+		"operator": "Equal",
+		"value":    "present",
+		"effect":   "NoSchedule",
+	}
+	gpuPool := gkeJobNodePool{
+		Name: "gpu-np",
+		Config: gkeNodePoolConfig{
+			MachineType:  "a3-highgpu-8g",
+			Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-h100-80gb", AcceleratorCount: "8"}},
+		},
+	}
+	a3Caps := machineTypeCap{Accelerators: []machineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}}}
+	readyDaemonSet := &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"metadata": map[string]interface{}{"name": "multitier-driver-uid-123"},
+			"status": map[string]interface{}{
+				"desiredNumberScheduled": int64(4),
+				"numberReady":            int64(4),
+				"updatedNumberScheduled": int64(4),
+			},
+		},
+	}
+
+	var transientCallCount int
+	var transientAPICallCount int
+	var obsGenCallCount int
+	var unauthorizedCallCount int
+	var noStatusCallCount int
+
+	tests := []struct {
+		name          string
+		job           *orchestrator.JobDefinition
+		clusterDesc   gkeCluster
+		machineCaps   map[string]machineTypeCap
+		cr            *unstructured.Unstructured
+		getDS         func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error)
+		checkCalls    func(t *testing.T)
+		wantErr       bool
+		wantErrSubstr string
+	}{
+		{
+			name: "nodeSelector instance-type mismatch fails",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default"},
+					"spec": map[string]interface{}{
+						"nodeSelector": map[string]interface{}{
+							"node.kubernetes.io/instance-type": "ct5lp-hightpu-4t",
+						},
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			wantErr:       true,
+			wantErrSubstr: `targets node.kubernetes.io/instance-type="ct5lp-hightpu-4t" in spec.nodeSelector, which does not match the job's machine type "ct6e-standard-4t"`,
+		},
+		{
+			name: "nodeSelector gke-nodepool mismatch fails",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{
+					{
+						Name:   "tpu-np-0",
+						Config: gkeNodePoolConfig{MachineType: "ct6e-standard-4t"},
+					},
+				},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default"},
+					"spec": map[string]interface{}{
+						"nodeSelector": map[string]interface{}{
+							"cloud.google.com/gke-nodepool": "other-pool",
+						},
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			wantErr:       true,
+			wantErrSubstr: `targets cloud.google.com/gke-nodepool="other-pool" in spec.nodeSelector, which does not match the job's node pool "tpu-np-0"`,
+		},
+		{
+			name: "missing TPU toleration fails",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default"},
+					"spec":     map[string]interface{}{},
+				},
+			},
+			wantErr:       true,
+			wantErrSubstr: `is missing a toleration for taint "google.com/tpu=present:NoSchedule"`,
+		},
+		{
+			name: "missing GPU toleration on a GPU node pool fails",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "a3-highgpu-8g",
+			},
+			clusterDesc: gkeCluster{NodePools: []gkeJobNodePool{gpuPool}},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default"},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			wantErr:       true,
+			wantErrSubstr: `is missing a toleration for taint "nvidia.com/gpu=present:NoSchedule"`,
+		},
+		{
+			name: "missing GPU toleration for a machine type with accelerators and no node pool fails",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "a3-highgpu-8g",
+			},
+			machineCaps: map[string]machineTypeCap{"a3-highgpu-8g:": a3Caps},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default"},
+					"spec":     map[string]interface{}{},
+				},
+			},
+			wantErr:       true,
+			wantErrSubstr: `is missing a toleration for taint "nvidia.com/gpu=present:NoSchedule"`,
+		},
+		{
+			name: "missing custom node pool taint toleration fails",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{
+					{
+						Name: "tpu-np-0",
+						Config: gkeNodePoolConfig{
+							MachineType: "ct6e-standard-4t",
+							Taints: []gkeTaint{
+								{Key: "dedicated", Value: "ml-team", Effect: "NoSchedule"},
+							},
+						},
+					},
+				},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default"},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			wantErr:       true,
+			wantErrSubstr: `is missing a toleration for taint "dedicated=ml-team:NoSchedule"`,
+		},
+		{
+			name: "multitier-driver DaemonSet not found fails after polling timeout",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name": "default",
+						"uid":  "uid-123",
+					},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return nil, apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name)
+			},
+			wantErr:       true,
+			wantErrSubstr: `the MTC CSI driver DaemonSet "multitier-driver-uid-123" was not found`,
+		},
+		{
+			name: "multitier-driver DaemonSet desired=0 on static pool fails after polling timeout",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{
+					{
+						Name:             "tpu-np-0",
+						InitialNodeCount: 4,
+						Config:           gkeNodePoolConfig{MachineType: "ct6e-standard-4t"},
+					},
+				},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name": "default",
+						"uid":  "uid-123",
+					},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return &unstructured.Unstructured{
+					Object: map[string]interface{}{
+						"metadata": map[string]interface{}{"name": name},
+						"status": map[string]interface{}{
+							"desiredNumberScheduled": int64(0),
+							"numberReady":            int64(0),
+						},
+					},
+				}, nil
+			},
+			wantErr:       true,
+			wantErrSubstr: "has 0 desired pods (desiredNumberScheduled=0)",
+		},
+		{
+			name: "multitier-driver DaemonSet desired>0 and ready=0 fails after polling timeout",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name": "default",
+						"uid":  "uid-123",
+					},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return &unstructured.Unstructured{
+					Object: map[string]interface{}{
+						"metadata": map[string]interface{}{"name": name},
+						"status": map[string]interface{}{
+							"desiredNumberScheduled": int64(4),
+							"updatedNumberScheduled": int64(4),
+							"numberReady":            int64(0),
+						},
+					},
+				}, nil
+			},
+			wantErr:       true,
+			wantErrSubstr: "has 0 of 4 pods ready",
+		},
+		{
+			name: "multitier-driver DaemonSet with 3 of 4 pods ready fails after polling timeout",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec":     map[string]interface{}{"tolerations": []interface{}{tpuToleration}},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return &unstructured.Unstructured{
+					Object: map[string]interface{}{
+						"metadata": map[string]interface{}{"name": name},
+						"status":   map[string]interface{}{"desiredNumberScheduled": int64(4), "updatedNumberScheduled": int64(4), "numberReady": int64(3)},
+					},
+				}, nil
+			},
+			wantErr:       true,
+			wantErrSubstr: "has 3 of 4 pods ready",
+		},
+		{
+			name: "multitier-driver DaemonSet desired=0 on autoscaling pool scaled to zero passes",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{{
+					Name:             "tpu-np-0",
+					InitialNodeCount: 1,
+					Autoscaling:      gkeAutoscaling{Enabled: true, MinNodeCount: 0, MaxNodeCount: 4},
+					Config:           gkeNodePoolConfig{MachineType: "ct6e-standard-4t"},
+				}},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec":     map[string]interface{}{"tolerations": []interface{}{tpuToleration}},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return &unstructured.Unstructured{
+					Object: map[string]interface{}{
+						"metadata": map[string]interface{}{"name": name},
+						"status":   map[string]interface{}{"desiredNumberScheduled": int64(0), "numberReady": int64(0)},
+					},
+				}, nil
+			},
+			wantErr: false,
+		},
+		{
+			name: "multitier-driver DaemonSet whose status is never populated fails after polling timeout",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec":     map[string]interface{}{"tolerations": []interface{}{tpuToleration}},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				noStatusCallCount++
+				return &unstructured.Unstructured{
+					Object: map[string]interface{}{"metadata": map[string]interface{}{"name": name, "generation": int64(1)}},
+				}, nil
+			},
+			checkCalls: func(t *testing.T) {
+				if noStatusCallCount < 2 {
+					t.Errorf("expected polling while the DaemonSet status is missing, got %d calls", noStatusCallCount)
+				}
+			},
+			wantErr:       true,
+			wantErrSubstr: "is still reconciling generation 1 (observedGeneration=0)",
+		},
+		{
+			name: "multitier-driver DaemonSet becomes ready during polling passes",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name": "default",
+						"uid":  "uid-123",
+					},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				transientCallCount++
+				if transientCallCount == 1 {
 					return &unstructured.Unstructured{
 						Object: map[string]interface{}{
-							"metadata": map[string]interface{}{
-								"name": "multitier-driver",
+							"metadata": map[string]interface{}{"name": name},
+							"status": map[string]interface{}{
+								"desiredNumberScheduled": int64(4),
+								"numberReady":            int64(0),
 							},
 						},
 					}, nil
 				}
-				return nil, apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name)
+				return readyDaemonSet, nil
 			},
-		}
-		ds, err := getMTCDaemonSet(context.Background(), dynClient, "gke-managed-checkpointing")
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-		if ds.GetName() != "multitier-driver" {
-			t.Errorf("expected DaemonSet name multitier-driver, got %s", ds.GetName())
-		}
-	})
-
-	t.Run("Dynamic name multitier-driver-uuid discovered via list", func(t *testing.T) {
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name)
+			wantErr: false,
+		},
+		{
+			name: "non-NotFound error on DaemonSet Get is retried and returned after the polling timeout",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
 			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				return &unstructured.UnstructuredList{
-					Items: []unstructured.Unstructured{
-						{
-							Object: map[string]interface{}{
-								"metadata": map[string]interface{}{
-									"name": "multitier-driver-fd6c6ab5-2191-47e6-8e95-11b3d9ac7cb6",
-									"labels": map[string]interface{}{
-										"k8s-app": "high-scale-checkpointing",
-									},
-								},
-							},
-						},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name": "default",
+						"uid":  "uid-123",
 					},
-				}, nil
-			},
-		}
-		ds, err := getMTCDaemonSet(context.Background(), dynClient, "gke-managed-checkpointing")
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-		expectedName := "multitier-driver-fd6c6ab5-2191-47e6-8e95-11b3d9ac7cb6"
-		if ds.GetName() != expectedName {
-			t.Errorf("expected DaemonSet name %s, got %s", expectedName, ds.GetName())
-		}
-	})
-
-	t.Run("403 Forbidden on Get returns error without listing", func(t *testing.T) {
-		listCalled := false
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name, fmt.Errorf("forbidden"))
-			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				listCalled = true
-				return nil, nil
-			},
-		}
-		_, err := getMTCDaemonSet(context.Background(), dynClient, "gke-managed-checkpointing")
-		if err == nil {
-			t.Fatalf("expected error, got nil")
-		}
-		if !isForbiddenError(err) {
-			t.Errorf("expected forbidden error, got %v", err)
-		}
-		if listCalled {
-			t.Errorf("expected List not to be called when Get returns 403 Forbidden")
-		}
-	})
-}
-
-func TestGetMTCDaemonSet_EdgeCases(t *testing.T) {
-	t.Run("404 NotFound when Get fails and List returns no matching DaemonSets", func(t *testing.T) {
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name)
-			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				return &unstructured.UnstructuredList{
-					Items: []unstructured.Unstructured{
-						{
-							Object: map[string]interface{}{
-								"metadata": map[string]interface{}{
-									"name":   "kube-proxy",
-									"labels": map[string]interface{}{"k8s-app": "kube-proxy"},
-								},
-							},
-						},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
 					},
-				}, nil
+				},
 			},
-		}
-		ds, err := getMTCDaemonSet(context.Background(), dynClient, "gke-managed-checkpointing")
-		if err == nil {
-			t.Fatalf("expected NotFound error, got nil")
-		}
-		if !apierrors.IsNotFound(err) {
-			t.Errorf("expected IsNotFound(err) == true, got %v", err)
-		}
-		if ds != nil {
-			t.Errorf("expected nil ds, got %v", ds)
-		}
-	})
-
-	t.Run("403 Forbidden on List propagates error", func(t *testing.T) {
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name)
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				unauthorizedCallCount++
+				return nil, apierrors.NewUnauthorized("token expired")
 			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				return nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, "", fmt.Errorf("forbidden"))
+			checkCalls: func(t *testing.T) {
+				if unauthorizedCallCount < 2 {
+					t.Errorf("expected the error to be retried, got %d calls", unauthorizedCallCount)
+				}
 			},
-		}
-		_, err := getMTCDaemonSet(context.Background(), dynClient, "gke-managed-checkpointing")
-		if err == nil {
-			t.Fatalf("expected error, got nil")
-		}
-		if !isForbiddenError(err) {
-			t.Errorf("expected forbidden error, got %v", err)
-		}
-	})
-
-	t.Run("Context canceled on Get returns error without calling List", func(t *testing.T) {
-		listCalled := false
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, context.Canceled
+			wantErr:       true,
+			wantErrSubstr: "failed to verify MTC driver DaemonSet gke-managed-checkpointing/multitier-driver-uid-123: token expired",
+		},
+		{
+			name: "retryable 503 ServiceUnavailable on DaemonSet Get polls and recovers",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
 			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				listCalled = true
-				return &unstructured.UnstructuredList{}, nil
-			},
-		}
-		_, err := getMTCDaemonSet(context.Background(), dynClient, "gke-managed-checkpointing")
-		if err == nil {
-			t.Fatalf("expected context.Canceled error, got nil")
-		}
-		if listCalled {
-			t.Errorf("expected List NOT to be called when Get returns context.Canceled")
-		}
-	})
-
-	t.Run("Transient network error on Get returns error without calling List", func(t *testing.T) {
-		listCalled := false
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, fmt.Errorf("connection refused")
-			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				listCalled = true
-				return &unstructured.UnstructuredList{}, nil
-			},
-		}
-		_, err := getMTCDaemonSet(context.Background(), dynClient, "gke-managed-checkpointing")
-		if err == nil {
-			t.Fatalf("expected network error, got nil")
-		}
-		if listCalled {
-			t.Errorf("expected List NOT to be called when Get returns network error")
-		}
-	})
-
-	t.Run("Filters unrelated DaemonSets and matches by label", func(t *testing.T) {
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name)
-			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				return &unstructured.UnstructuredList{
-					Items: []unstructured.Unstructured{
-						{
-							Object: map[string]interface{}{
-								"metadata": map[string]interface{}{
-									"name": "unrelated-daemonset",
-								},
-							},
-						},
-						{
-							Object: map[string]interface{}{
-								"metadata": map[string]interface{}{
-									"name": "custom-checkpoint-driver",
-									"labels": map[string]interface{}{
-										"k8s-app": "high-scale-checkpointing",
-									},
-								},
-							},
-						},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name": "default",
+						"uid":  "uid-123",
 					},
-				}, nil
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
 			},
-		}
-		ds, err := getMTCDaemonSet(context.Background(), dynClient, "gke-managed-checkpointing")
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-		if ds.GetName() != "custom-checkpoint-driver" {
-			t.Errorf("expected custom-checkpoint-driver, got %s", ds.GetName())
-		}
-	})
-}
-
-func TestRestartMTCDriverPods_DynamicName(t *testing.T) {
-	oldInterval := daemonSetPollInterval
-	daemonSetPollInterval = 1 * time.Millisecond
-	defer func() { daemonSetPollInterval = oldInterval }()
-
-	patchedName := ""
-	dynClient := &mockDynamicClient{
-		getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-			if name == "multitier-driver-8f2c7adf-1b1e-47e4-ba2e-104ffa2c846b" {
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				transientAPICallCount++
+				if transientAPICallCount == 1 {
+					return nil, apierrors.NewServiceUnavailable("apiserver temporarily unavailable")
+				}
+				return readyDaemonSet, nil
+			},
+			wantErr: false,
+		},
+		{
+			name: "observedGeneration < generation polls until generation is observed",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name": "default",
+						"uid":  "uid-123",
+					},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				obsGenCallCount++
+				obsGen := int64(1)
+				if obsGenCallCount > 1 {
+					obsGen = 2
+				}
 				return &unstructured.Unstructured{
 					Object: map[string]interface{}{
 						"metadata": map[string]interface{}{
-							"name":       "multitier-driver-8f2c7adf-1b1e-47e4-ba2e-104ffa2c846b",
-							"generation": int64(1),
+							"name":       name,
+							"generation": int64(2),
 						},
 						"status": map[string]interface{}{
-							"observedGeneration":     int64(1),
+							"observedGeneration":     obsGen,
 							"desiredNumberScheduled": int64(4),
 							"numberReady":            int64(4),
 							"updatedNumberScheduled": int64(4),
 						},
 					},
 				}, nil
-			}
-			return nil, apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name)
+			},
+			wantErr: false,
 		},
-		listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-			return &unstructured.UnstructuredList{
-				Items: []unstructured.Unstructured{
+		{
+			name: "matching GPU toleration and ready DaemonSet passes",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "a3-highgpu-8g",
+			},
+			clusterDesc: gkeCluster{NodePools: []gkeJobNodePool{gpuPool}},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name": "default",
+						"uid":  "uid-123",
+					},
+					"spec": map[string]interface{}{
+						"nodeSelector": map[string]interface{}{
+							"node.kubernetes.io/instance-type": "a3-highgpu-8g",
+						},
+						"tolerations": []interface{}{gpuToleration},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return readyDaemonSet, nil
+			},
+			wantErr: false,
+		},
+		{
+			name: "CheckpointConfiguration pinned to the second node pool with the job's machine type passes",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{
+					{Name: "tpu-np-0", Config: gkeNodePoolConfig{MachineType: "ct6e-standard-4t"}},
+					{Name: "tpu-np-1", Config: gkeNodePoolConfig{MachineType: "ct6e-standard-4t"}},
+				},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec": map[string]interface{}{
+						"nodeSelector": map[string]interface{}{"cloud.google.com/gke-nodepool": "tpu-np-1"},
+						"tolerations":  []interface{}{tpuToleration},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return readyDaemonSet, nil
+			},
+			wantErr: false,
+		},
+		{
+			name: "multi-pool: surfaces missing toleration error from pool matching nodeSelector instead of nodeSelector error from second pool",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{
+					{Name: "tpu-np-0", Config: gkeNodePoolConfig{MachineType: "ct6e-standard-4t"}},
+					{Name: "tpu-np-1", Config: gkeNodePoolConfig{MachineType: "ct6e-standard-4t"}},
+				},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec": map[string]interface{}{
+						"nodeSelector": map[string]interface{}{"cloud.google.com/gke-nodepool": "tpu-np-0"},
+					},
+				},
+			},
+			wantErr:       true,
+			wantErrSubstr: `missing a toleration for taint "google.com/tpu=present:NoSchedule"`,
+		},
+		{
+			name: "multi-pool: desired=0 fails when covered pool is fixed-size even if uncovered pool scales from zero",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{
 					{
-						Object: map[string]interface{}{
-							"metadata": map[string]interface{}{
-								"name": "multitier-driver-8f2c7adf-1b1e-47e4-ba2e-104ffa2c846b",
-								"labels": map[string]interface{}{
-									"k8s-app": "high-scale-checkpointing",
-								},
-							},
+						Name:        "tpu-np-0",
+						Config:      gkeNodePoolConfig{MachineType: "ct6e-standard-4t"},
+						Autoscaling: gkeAutoscaling{Enabled: true, MinNodeCount: 0},
+					},
+					{
+						Name:        "tpu-np-1",
+						Config:      gkeNodePoolConfig{MachineType: "ct6e-standard-4t"},
+						Autoscaling: gkeAutoscaling{Enabled: false},
+					},
+				},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec": map[string]interface{}{
+						"nodeSelector": map[string]interface{}{"cloud.google.com/gke-nodepool": "tpu-np-1"},
+						"tolerations":  []interface{}{tpuToleration},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return &unstructured.Unstructured{
+					Object: map[string]interface{}{
+						"metadata": map[string]interface{}{"name": name},
+						"status": map[string]interface{}{
+							"desiredNumberScheduled": int64(0),
+							"numberReady":            int64(0),
+						},
+					},
+				}, nil
+			},
+			wantErr:       true,
+			wantErrSubstr: "has 0 desired pods (desiredNumberScheduled=0)",
+		},
+		{
+			name: "403 Forbidden on DaemonSet Get proceeds with warning",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name": "default",
+						"uid":  "uid-123",
+					},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name, fmt.Errorf("forbidden"))
+			},
+			wantErr: false,
+		},
+		{
+			name: "updatedNumberScheduled < desiredNumberScheduled fails after timeout",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name": "default",
+						"uid":  "uid-123",
+					},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{tpuToleration},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return &unstructured.Unstructured{
+					Object: map[string]interface{}{
+						"metadata": map[string]interface{}{"name": name},
+						"status": map[string]interface{}{
+							"desiredNumberScheduled": int64(4),
+							"numberReady":            int64(4),
+							"updatedNumberScheduled": int64(2),
+						},
+					},
+				}, nil
+			},
+			wantErr:       true,
+			wantErrSubstr: "has only 2 of 4 pods updated to the latest version; wait for the rollout to finish",
+		},
+		{
+			name: "omitted updatedNumberScheduled (zero value) fails readiness",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec":     map[string]interface{}{"tolerations": []interface{}{tpuToleration}},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return &unstructured.Unstructured{
+					Object: map[string]interface{}{
+						"metadata": map[string]interface{}{"name": name},
+						"status": map[string]interface{}{
+							"desiredNumberScheduled": int64(4),
+							"numberReady":            int64(4),
+						},
+					},
+				}, nil
+			},
+			wantErr:       true,
+			wantErrSubstr: "has only 0 of 4 pods updated to the latest version; wait for the rollout to finish",
+		},
+		{
+			name: "GKE NO_SCHEDULE and NO_EXECUTE node pool taints normalize to Kubernetes toleration effects",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{{
+					Name:             "tpu-tainted",
+					InitialNodeCount: 1,
+					Config: gkeNodePoolConfig{
+						MachineType: "ct6e-standard-4t",
+						Taints: []gkeTaint{
+							{Key: "google.com/tpu", Value: "present", Effect: "NO_SCHEDULE"},
+							{Key: "team.io/dedicated", Value: "ml", Effect: "NO_EXECUTE"},
+						},
+					},
+				}},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{
+							tpuToleration,
+							map[string]interface{}{"key": "team.io/dedicated", "operator": "Equal", "value": "ml", "effect": "NoExecute"},
 						},
 					},
 				},
-			}, nil
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return readyDaemonSet, nil
+			},
+			wantErr: false,
 		},
-		patchFunc: func(ctx context.Context, name string, pt types.PatchType, data []byte, options metav1.PatchOptions, subresources ...string) (*unstructured.Unstructured, error) {
-			patchedName = name
-			return &unstructured.Unstructured{}, nil
+		{
+			name: "GKE NO_SCHEDULE node pool taint without matching toleration is rejected",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{{
+					Name:             "tpu-tainted",
+					InitialNodeCount: 1,
+					Config: gkeNodePoolConfig{
+						MachineType: "ct6e-standard-4t",
+						Taints: []gkeTaint{
+							{Key: "google.com/tpu", Value: "present", Effect: "NO_SCHEDULE"},
+						},
+					},
+				}},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec":     map[string]interface{}{},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return readyDaemonSet, nil
+			},
+			wantErr:       true,
+			wantErrSubstr: "google.com/tpu=present:NoSchedule",
 		},
 	}
 
-	restartMTCDriverPods(context.Background(), dynClient, "gke-managed-checkpointing")
-	expectedName := "multitier-driver-8f2c7adf-1b1e-47e4-ba2e-104ffa2c846b"
-	if patchedName != expectedName {
-		t.Errorf("expected patched DaemonSet name %s, got %s", expectedName, patchedName)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clusterDesc := tt.clusterDesc
+			clusterDesc.AddonsConfig = &gkeAddonsConfig{
+				HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
+			}
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+				o.clusterDesc = clusterDesc
+				o.machineCapCache = tt.machineCaps
+				o.client.DynClient = newMTCTestDynamicClient(tt.cr, tt.getDS)
+				o.client.KubeconfigLoader = k8stest.StaticLoader(clientcmdapi.NewConfig())
+			})
+
+			err := orc.validateMTCConfig(tt.job)
+			if tt.checkCalls != nil {
+				tt.checkCalls(t)
+			}
+			assertWantErrSubstr(t, err, tt.wantErr, tt.wantErrSubstr)
+		})
 	}
 }
 
-func TestRestartMTCDriverPods_ForbiddenAndNotFound(t *testing.T) {
-	oldInterval := daemonSetPollInterval
-	daemonSetPollInterval = 1 * time.Millisecond
-	defer func() { daemonSetPollInterval = oldInterval }()
+func newMTCTestDynamicClient(
+	cr *unstructured.Unstructured,
+	getDS func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error),
+) dynamic.Interface {
+	return &k8stest.MockDynamicClient{
+		ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+			return &unstructured.UnstructuredList{Items: []unstructured.Unstructured{*cr}}, nil
+		},
+		GetFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+			if strings.HasPrefix(name, "multitier-driver") && getDS != nil {
+				return getDS(ctx, name, options, subresources...)
+			}
+			return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "serviceaccounts"}, name)
+		},
+	}
+}
 
-	t.Run("403 Forbidden on Patch skips pod deletion fallback", func(t *testing.T) {
-		deleteCalled := false
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return &unstructured.Unstructured{
-					Object: map[string]interface{}{
-						"metadata": map[string]interface{}{"name": "multitier-driver"},
-					},
-				}, nil
-			},
-			patchFunc: func(ctx context.Context, name string, pt types.PatchType, data []byte, options metav1.PatchOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name, fmt.Errorf("forbidden"))
-			},
-			deleteFunc: func(ctx context.Context, name string, options metav1.DeleteOptions, subresources ...string) error {
-				deleteCalled = true
-				return nil
+func assertWantErrSubstr(t *testing.T, err error, wantErr bool, wantErrSubstr string) {
+	t.Helper()
+	if wantErr {
+		if err == nil {
+			t.Fatalf("expected error containing %q, got nil", wantErrSubstr)
+		}
+		if !strings.Contains(err.Error(), wantErrSubstr) {
+			t.Errorf("expected error containing %q, got: %v", wantErrSubstr, err)
+		}
+	} else if err != nil {
+		t.Errorf("expected no error, got: %v", err)
+	}
+}
+
+const applyManifestTestJobSet = `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: ns-apply
+spec:
+  replicatedJobs:
+  - name: main-job
+    replicas: 1
+    template:
+      spec:
+        template:
+          spec:
+            restartPolicy: Never
+            containers:
+            - name: workload-container
+              image: busybox
+`
+
+// applyManifestTestJobSetWithPVC is the shape SubmitJob produces for a job with a storage mount: an unnamespaced
+// JobSet followed by a PVC document that declares the resolved namespace.
+const applyManifestTestJobSetWithPVC = applyManifestTestJobSet + `---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ns-apply-data
+  namespace: team-a
+spec:
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 5Gi
+`
+
+// applyManifest must target the namespace SubmitJob resolved (--gke-namespace or the pinned context's
+// namespace) even when the manifest declares none, which is the case for custom templates extracted before
+// metadata.namespace was rendered; every read path already uses that namespace.
+func TestApplyManifest_AppliesInTargetNamespace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	manifestPath := filepath.Join(home, ".gcluster", "generated", "ns-apply.yaml")
+
+	cases := []struct {
+		name          string
+		namespace     string
+		manifest      string
+		wantAppliedNS []string
+	}{
+		{
+			name:          "resolved namespace",
+			namespace:     "team-a",
+			manifest:      applyManifestTestJobSet,
+			wantAppliedNS: []string{"team-a"},
+		},
+		{
+			name:          "no resolved namespace keeps the context default",
+			namespace:     "",
+			manifest:      applyManifestTestJobSet,
+			wantAppliedNS: []string{"default"},
+		},
+		{
+			// A multi-document manifest is written verbatim and applied sequentially; objects that
+			// declare the same namespace as g.namespace succeed and unnamespaced objects adopt it.
+			name:          "multi-document manifest with a namespaced PVC",
+			namespace:     "team-a",
+			manifest:      applyManifestTestJobSetWithPVC,
+			wantAppliedNS: []string{"team-a", "team-a"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mockExec := k8stest.NewMockExecutor(nil)
+			kc := &k8stest.MockKubeClient{Namespace: "default"}
+			orc := newTestGKEOrchestrator(mockExec)
+			orc.client.KubeClient = kc
+			orc.client.KubeContext = jobSetTestKubeContext
+			orc.client.Namespace = tc.namespace
+			if err := orc.applyManifest(tc.manifest, "", "ns-apply"); err != nil {
+				t.Fatalf("applyManifest() error = %v", err)
+			}
+			if got := commandsWithPrefix(mockExec, "kubectl apply"); len(got) != 0 {
+				t.Errorf("expected 0 kubectl apply subprocesses, got %v", got)
+			}
+			var gotNS []string
+			for _, a := range kc.Applied {
+				gotNS = append(gotNS, a.Namespace)
+			}
+			if !slices.Equal(gotNS, tc.wantAppliedNS) {
+				t.Errorf("applied namespaces = %v, want %v", gotNS, tc.wantAppliedNS)
+			}
+			written, readErr := os.ReadFile(manifestPath)
+			if readErr != nil {
+				t.Fatalf("generated manifest not written: %v", readErr)
+			}
+			if string(written) != tc.manifest {
+				t.Errorf("generated manifest was altered before apply:\n%s", string(written))
+			}
+		})
+	}
+}
+
+func TestApplyManifest_ErrorFormatting(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	cases := []struct {
+		name      string
+		namespace string
+		applyErr  error
+		wantErr   []string
+	}{
+		{
+			name:      "apply failure names the namespace and resource",
+			namespace: "team-a",
+			applyErr:  apierrors.NewForbidden(k8s.JobSetGVR.GroupResource(), "ns-apply", errors.New("jobsets.jobset.x-k8s.io is forbidden")),
+			wantErr:   []string{`failed to apply JobSet "ns-apply" in namespace "team-a"`, "jobsets.jobset.x-k8s.io is forbidden"},
+		},
+		{
+			name:      "apply failure without an explicit namespace surfaces fallback namespace and error",
+			namespace: "",
+			applyErr:  errors.New("connection refused"),
+			wantErr:   []string{`failed to apply JobSet "ns-apply" in namespace "default"`, "connection refused"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mockExec := k8stest.NewMockExecutor(nil)
+			orc := newTestGKEOrchestrator(mockExec)
+			orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default", ApplyErr: tc.applyErr}
+			orc.client.KubeContext = jobSetTestKubeContext
+			orc.client.Namespace = tc.namespace
+			err := orc.applyManifest(applyManifestTestJobSet, "", "ns-apply")
+			for _, want := range tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("applyManifest() error = %v, want substring %q", err, want)
+				}
+			}
+			if err != nil && strings.HasSuffix(err.Error(), "\n") {
+				t.Errorf("error message has a trailing newline: %q", err.Error())
+			}
+		})
+	}
+}
+
+type testAddonState int
+
+const (
+	testAddonMissing testAddonState = iota
+	testAddonInstalled
+	testAddonPartial
+)
+
+func makeAddonMatrixKubeClient(jsState, kueueState testAddonState) *k8stest.MockKubeClient {
+	objs := map[string][]unstructured.Unstructured{
+		"namespaces":      {k8stest.NamespaceObject("default")},
+		"priorityclasses": {testPriorityClassObject("high")},
+	}
+	var crds, endpoints, deps []unstructured.Unstructured
+	switch jsState {
+	case testAddonInstalled:
+		crds = append(crds, testCRDObject("jobsets.jobset.x-k8s.io"))
+		endpoints = append(endpoints, testEndpointSliceObject("jobset-system", "jobset-webhook-service", true, "10.0.0.2"))
+	case testAddonPartial:
+		crds = append(crds, testCRDObject("jobsets.jobset.x-k8s.io"))
+	case testAddonMissing:
+		// Ready post-install endpoints (only read after kubectl apply when CRD was missing).
+		endpoints = append(endpoints, testEndpointSliceObject("jobset-system", "jobset-webhook-service", true, "10.0.0.2"))
+	}
+	switch kueueState {
+	case testAddonInstalled:
+		crds = append(crds, testCRDObject(k8s.KueueCRDName))
+		deps = append(deps, testKueueDeploymentObject("v0.16.0", 1, 1))
+		endpoints = append(endpoints, testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.3"))
+	case testAddonPartial:
+		crds = append(crds, testCRDObject(k8s.KueueCRDName))
+	case testAddonMissing:
+		// Ready post-install endpoints (only read after kubectl apply when CRD was missing).
+		endpoints = append(endpoints, testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.3"))
+	}
+	if len(crds) > 0 {
+		objs["customresourcedefinitions"] = crds
+	}
+	if len(deps) > 0 {
+		objs["deployments"] = deps
+	}
+	if len(endpoints) > 0 {
+		objs["endpointslices"] = endpoints
+	}
+	return &k8stest.MockKubeClient{
+		Namespace:    "default",
+		Objects:      objs,
+		FilterLabels: true,
+	}
+}
+
+func makeAddonMatrixResponses(canIAllowed bool) map[string][]shell.CommandResult {
+	canIOut := "no\n"
+	if canIAllowed {
+		canIOut = "yes\n"
+	}
+	return map[string][]shell.CommandResult{
+		"kubectl auth can-i":     slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: canIOut}}, 12),
+		"kubectl apply":          slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "applied"}}, 8),
+		"kubectl rollout status": slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "rolled out"}}, 4),
+		"kubectl delete -f":      slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 4),
+	}
+}
+
+func makeInstallReadyAddonOrchestrator(t *testing.T, jsState, kueueState testAddonState) (*GKEOrchestrator, *k8stest.MockExecutor) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	mockExec := k8stest.NewMockExecutor(makeAddonMatrixResponses(true))
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.client.KubeContext = "test-ctx"
+	orc.client.KubeClient = makeAddonMatrixKubeClient(jsState, kueueState)
+	const addonBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n"
+	addonSum := sha256.Sum256([]byte(addonBody))
+	addonDigest := hex.EncodeToString(addonSum[:])
+	orc.client.ManifestSHA256 = map[string]string{
+		k8s.DefaultJobSetManifestURL: addonDigest,
+		k8s.DefaultKueueManifestURL:  addonDigest,
+	}
+	orc.client.HTTPClient = &k8stest.MockHTTPClient{
+		GetFunc: func(string) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(addonBody)),
+			}, nil
+		},
+	}
+	return orc, mockExec
+}
+
+type addonMatrixCase struct {
+	name           string
+	computeType    string
+	jsState        testAddonState
+	kueueState     testAddonState
+	interactive    bool
+	promptAnswers  []string
+	promptEOF      bool
+	connected      bool
+	airGapped      bool
+	dryRun         bool
+	wantErr        string
+	wantJobSet     bool
+	wantKueue      bool
+	wantPrompts    int
+	wantProbes     int
+	wantApplyCount int
+}
+
+func runAddonMatrixCase(t *testing.T, tc addonMatrixCase) {
+	t.Helper()
+	t.Cleanup(func() { shell.SetDefaultAirGapped(false) })
+	shell.SetDefaultAirGapped(false)
+	orc, mockExec := makeInstallReadyAddonOrchestrator(t, tc.jsState, tc.kueueState)
+	probeCalls := 0
+	promptCalls := 0
+	orc.client.Connectivity = &k8s.ConnectivityChecker{
+		Getenv: func(k string) string {
+			if k == shell.AirGappedEnvVar && tc.airGapped {
+				return "true"
+			}
+			return ""
+		},
+		Probe: func(context.Context) bool {
+			probeCalls++
+			return tc.connected
+		},
+	}
+	orc.client.IsInteractiveFunc = func() bool { return tc.interactive }
+	orc.client.PromptLineFunc = func(string) (string, bool) {
+		idx := promptCalls
+		promptCalls++
+		if tc.promptEOF || idx >= len(tc.promptAnswers) {
+			return "", false
+		}
+		return tc.promptAnswers[idx], true
+	}
+
+	err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "test-cluster", ComputeType: tc.computeType}, tc.dryRun)
+	assertAddonMatrixOutcome(t, tc, orc, mockExec, err, promptCalls, probeCalls)
+}
+
+func assertAddonMatrixOutcome(t *testing.T, tc addonMatrixCase, orc *GKEOrchestrator, mockExec *k8stest.MockExecutor, err error, promptCalls, probeCalls int) {
+	t.Helper()
+	if promptCalls != tc.wantPrompts || probeCalls != tc.wantProbes {
+		t.Errorf("promptCalls=%d probeCalls=%d, want (%d, %d)", promptCalls, probeCalls, tc.wantPrompts, tc.wantProbes)
+	}
+	if tc.wantErr != "" {
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Fatalf("resolveClusterAddons() err = %v, want substring %q", err, tc.wantErr)
+		}
+		if got := len(commandsWithPrefix(mockExec, "kubectl apply")); got != 0 {
+			t.Errorf("kubectl apply called %d times on error case, want 0", got)
+		}
+		if got := len(commandsWithPrefix(mockExec, "kubectl delete")); got != 0 {
+			t.Errorf("kubectl delete called %d times on error case, want 0", got)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("resolveClusterAddons() unexpected err = %v", err)
+	}
+	if orc.client.JobSetEnabled() != tc.wantJobSet || orc.client.KueueEnabled() != tc.wantKueue {
+		t.Errorf("enabled = (jobset=%v, kueue=%v), want (%v, %v)", orc.client.JobSetEnabled(), orc.client.KueueEnabled(), tc.wantJobSet, tc.wantKueue)
+	}
+	if got := len(commandsWithPrefix(mockExec, "kubectl apply")); got != tc.wantApplyCount {
+		t.Errorf("kubectl apply calls = %d, want %d (all calls: %v)", got, tc.wantApplyCount, mockExec.Calls)
+	}
+}
+
+func TestResolveClusterAddons_PolicyMatrix(t *testing.T) {
+	cases := []addonMatrixCase{
+		{
+			name:    "both_installed_zero_prompts_zero_probes",
+			jsState: testAddonInstalled, kueueState: testAddonInstalled,
+			interactive: true, connected: true, wantJobSet: true, wantKueue: true,
+		},
+		{
+			name:    "partial_kueue_fails_fast_without_apply",
+			jsState: testAddonInstalled, kueueState: testAddonPartial,
+			interactive: true, connected: true, wantErr: "Kueue is only partly installed",
+		},
+		{
+			name:    "interactive_connected_gke_both_missing_choice_cancel",
+			jsState: testAddonMissing, kueueState: testAddonMissing,
+			interactive: true, promptAnswers: []string{"3"}, connected: true,
+			wantErr: "canceled by user", wantPrompts: 1, wantProbes: 1,
+		},
+		{
+			name:    "interactive_prompt_eof_on_gke_cancels_fail_closed",
+			jsState: testAddonMissing, kueueState: testAddonInstalled,
+			interactive: true, promptEOF: true, connected: true,
+			wantErr: "canceled by user", wantPrompts: 1, wantProbes: 1,
+		},
+		{
+			name:    "noninteractive_connected_gke_missing_installs_fresh_cluster",
+			jsState: testAddonMissing, kueueState: testAddonInstalled,
+			interactive: false, connected: true,
+			wantJobSet: true, wantKueue: true, wantProbes: 1, wantApplyCount: 1,
+		},
+		{
+			name:    "airgapped_gke_missing_continues_without_probe_or_install",
+			jsState: testAddonMissing, kueueState: testAddonMissing,
+			interactive: true, connected: true, airGapped: true,
+			wantJobSet: false, wantKueue: false, wantProbes: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runAddonMatrixCase(t, tc)
+		})
+	}
+}
+
+// resolveAddonOnlyForTest exercises the production resolveClusterAddons path for single-addon unit tests
+// by disabling the companion add-on via env hook and keeping stdin non-interactive.
+func resolveAddonOnlyForTest(orc *GKEOrchestrator, disableEnv, clusterName string) error {
+	var origGetenv func(string) string
+	var origProbe func(context.Context) bool
+	if orc.client.Connectivity != nil {
+		origGetenv = orc.client.Connectivity.Getenv
+		origProbe = orc.client.Connectivity.Probe
+	}
+	if origProbe == nil {
+		origProbe = func(context.Context) bool { return true }
+	}
+	orc.client.Connectivity = &k8s.ConnectivityChecker{
+		Getenv: func(k string) string {
+			if k == disableEnv {
+				return "1"
+			}
+			if origGetenv != nil {
+				return origGetenv(k)
+			}
+			return ""
+		},
+		Probe: origProbe,
+	}
+	orc.client.IsInteractiveFunc = func() bool { return false }
+	orc.client.Addons = k8s.AddonPlan{}
+	return orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: clusterName}, false)
+}
+
+func resolveKueueOnlyForTest(orc *GKEOrchestrator, clusterName string) error {
+	return resolveAddonOnlyForTest(orc, k8s.DisableJobSetEnvVar, clusterName)
+}
+
+func TestResolveClusterAddons_ContinueSkipsDestructiveKueueUpgradeAndProbeRetries(t *testing.T) {
+	mockExec := k8stest.NewMockExecutor(nil)
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.client.KubeClient = &k8stest.MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"customresourcedefinitions": {testCRDObject(k8s.KueueCRDName)},
+			"deployments":               {testKueueDeploymentObject("v0.10.2", 1, 1)},
+			"endpointslices":            {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.3")},
+		},
+		FilterLabels: true,
+	}
+	orc.client.IsInteractiveFunc = func() bool { return true }
+	var capturedPrompt string
+	orc.client.PromptLineFunc = func(p string) (string, bool) {
+		capturedPrompt = p
+		return "2", true
+	}
+	orc.client.Connectivity = &k8s.ConnectivityChecker{
+		Getenv: func(string) string { return "" },
+		Probe:  func(context.Context) bool { return true },
+	}
+	origYesNo := shell.PromptYesNo
+	t.Cleanup(func() { shell.PromptYesNo = origYesNo })
+	shell.PromptYesNo = func(string) bool {
+		t.Fatal("destructive Kueue reinstall prompt must not run when user chose [2] Continue")
+		return false
+	}
+	if err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, false); err != nil {
+		t.Fatalf("resolveClusterAddons([2] Continue with old Kueue) err = %v", err)
+	}
+	if !strings.Contains(capturedPrompt, "upgrade Kueue (v0.10.2 ->") || !strings.Contains(capturedPrompt, "keeping Kueue v0.10.2") {
+		t.Errorf("prompt must disclose Kueue upgrade in [1]/[2], got:\n%s", capturedPrompt)
+	}
+	if orc.client.JobSetEnabled() || !orc.client.KueueEnabled() {
+		t.Errorf("addons = (jobSet=%v kueue=%v), want (false, true)", orc.client.JobSetEnabled(), orc.client.KueueEnabled())
+	}
+
+}
+
+func TestValidateTier3Workload_GKECoSchedulingAndOfflineProbeWarn(t *testing.T) {
+	gkeTier3 := newTestOrchestrator(func(o *GKEOrchestrator) {
+		o.submissionSession = submissionSession{}
+		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
+	})
+	multiHostJob := orchestrator.JobDefinition{MachineType: "ct6e-standard-4t", Topology: "2x4", NodesPerSlice: 2, NumSlices: 1}
+	if err := gkeTier3.validatePostHardwareChecks(gkeTier3.newStorageManager(), &multiHostJob, k8s.JobProfile{IsTPU: true}); err == nil || !strings.Contains(err.Error(), k8s.GKENodePoolLabel) {
+		t.Fatalf("validatePostHardwareChecks(multi-host GKE unpinned) err = %v, want nodepool pinning error", err)
+	}
+	if err := gkeTier3.validateTier3Workload(&multiHostJob, true); err == nil || !strings.Contains(err.Error(), k8s.GKENodePoolLabel) {
+		t.Fatalf("validateTier3Workload(multi-host GKE unpinned) err = %v, want nodepool pinning error", err)
+	}
+	multiHostJob.NodeConstraint = map[string]string{k8s.GKENodePoolLabel: "tpu-np-1|tpu-np-2"}
+	if err := gkeTier3.validateTier3Workload(&multiHostJob, true); err == nil || !strings.Contains(err.Error(), k8s.GKENodePoolLabel) {
+		t.Fatalf("validateTier3Workload(multi-host GKE pipe-delimited pools) err = %v, want rejection", err)
+	}
+	multiHostJob.NodeConstraint = map[string]string{k8s.GKENodePoolLabel: "tpu-np-1"}
+	if err := gkeTier3.validateTier3Workload(&multiHostJob, true); err != nil {
+		t.Fatalf("validateTier3Workload(multi-host GKE pinned) err = %v, want nil", err)
+	}
+
+}
+
+func TestResolveClusterAddons_OfflineOutdatedKueueWarnsAndContinues(t *testing.T) {
+	mockExec := k8stest.NewMockExecutor(nil)
+	orc := newTestGKEOrchestrator(mockExec)
+	kc := testHealthyAddonsKubeClient("default")
+	kc.Objects["deployments"] = []unstructured.Unstructured{testKueueDeploymentObject("v0.10.2", 1, 1)}
+	orc.client.KubeClient = kc
+	orc.client.Connectivity = &k8s.ConnectivityChecker{
+		Getenv: func(k string) string {
+			if k == shell.AirGappedEnvVar {
+				return "true"
+			}
+			return ""
+		},
+	}
+	if err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, false); err != nil {
+		t.Fatalf("resolveClusterAddons(air-gapped older Kueue) err = %v, want nil", err)
+	}
+	if len(commandsWithPrefix(mockExec, "kubectl delete")) != 0 || len(commandsWithPrefix(mockExec, "kubectl apply")) != 0 {
+		t.Errorf("air-gapped older Kueue must not delete or reinstall: calls=%v", mockExec.Calls)
+	}
+}
+
+func TestResolveClusterAddons_OutdatedKueueDeclinedBeforeJobSetInstallAndCRDPreserved(t *testing.T) {
+	t.Run("declining_outdated_kueue_aborts_before_installing_jobset", func(t *testing.T) {
+		origPrompt := shell.PromptYesNo
+		t.Cleanup(func() { shell.PromptYesNo = origPrompt })
+		shell.PromptYesNo = func(string) bool { return false }
+
+		canIYes := slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "yes"}}, 10)
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"kubectl auth can-i": canIYes,
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.client.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			Objects: map[string][]unstructured.Unstructured{
+				"customresourcedefinitions": {testCRDObject(k8s.KueueCRDName)},
+				"deployments":               {testKueueDeploymentObject("v0.10.2", 1, 0)},
 			},
 		}
-
-		restartMTCDriverPods(context.Background(), dynClient, "gke-managed-checkpointing")
-		if deleteCalled {
-			t.Errorf("expected delete fallback NOT to be called when patch returns 403 Forbidden")
+		orc.client.IsInteractiveFunc = func() bool { return false }
+		orc.client.Connectivity = &k8s.ConnectivityChecker{
+			Getenv: func(string) string { return "" },
+			Probe:  func(context.Context) bool { return true },
+		}
+		err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, false)
+		if err == nil || !strings.Contains(err.Error(), "user declined to re-install Kueue") {
+			t.Fatalf("resolveClusterAddons() err = %v, want declined Kueue reinstall", err)
+		}
+		if len(commandsWithPrefix(mockExec, "kubectl apply")) != 0 {
+			t.Errorf("must not install JobSet before outdated Kueue reinstall is confirmed; calls=%v", mockExec.Calls)
 		}
 	})
+}
 
-	t.Run("404 NotFound on getMTCDaemonSet skips pod deletion fallback", func(t *testing.T) {
-		deleteCalled := false
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, name)
-			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				return &unstructured.UnstructuredList{Items: []unstructured.Unstructured{}}, nil
-			},
-			deleteFunc: func(ctx context.Context, name string, options metav1.DeleteOptions, subresources ...string) error {
-				deleteCalled = true
-				return nil
-			},
+func TestAddonAndTier3EdgeCases(t *testing.T) {
+	t.Run("configureClusterEnvironment_unqueued_clears_queue_and_warns", func(t *testing.T) {
+		orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+			o.client.Namespace = "default"
+			o.submissionSession = submissionSession{}
+			o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: false}
+		})
+		job := orchestrator.JobDefinition{KueueQueueName: "team-q"}
+		if err := orc.configureClusterEnvironment(&job); err != nil {
+			t.Fatalf("configureClusterEnvironment(!kueueEnabled) err = %v", err)
 		}
-
-		restartMTCDriverPods(context.Background(), dynClient, "gke-managed-checkpointing")
-		if deleteCalled {
-			t.Errorf("expected delete fallback NOT to be called when DaemonSet is not found")
+		if job.KueueQueueName != "" {
+			t.Errorf("expected KueueQueueName cleared when Kueue is disabled, got %q", job.KueueQueueName)
 		}
 	})
+}
 
-	t.Run("Unexpected error on getMTCDaemonSet skips pod deletion fallback", func(t *testing.T) {
-		deleteCalled := false
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, fmt.Errorf("connection timeout")
-			},
-			deleteFunc: func(ctx context.Context, name string, options metav1.DeleteOptions, subresources ...string) error {
-				deleteCalled = true
-				return nil
-			},
-		}
-
-		restartMTCDriverPods(context.Background(), dynClient, "gke-managed-checkpointing")
-		if deleteCalled {
-			t.Errorf("expected delete fallback NOT to be called when getMTCDaemonSet returns unexpected error")
-		}
+func TestValidateGKETier3Flags_RejectsPathways(t *testing.T) {
+	t.Parallel()
+	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
 	})
+	if err := orc.validateGKETier3Flags(&orchestrator.JobDefinition{IsPathwaysJob: true}, false); err == nil || !strings.Contains(err.Error(), "Pathways workloads") {
+		t.Errorf("validateGKETier3Flags(IsPathwaysJob) = %v, want Pathways error", err)
+	}
+	if err := orc.validateGKETier3Flags(&orchestrator.JobDefinition{Pathways: orchestrator.PathwaysJobDefinition{RunSPSWorkload: "sps-1"}}, false); err == nil || !strings.Contains(err.Error(), "Pathways workloads") {
+		t.Errorf("validateGKETier3Flags(RunSPSWorkload) = %v, want Pathways error", err)
+	}
+}
 
-	t.Run("Non-forbidden error on Patch triggers pod deletion fallback", func(t *testing.T) {
-		deleteCalled := false
-		dynClient := &mockDynamicClient{
-			getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return &unstructured.Unstructured{
-					Object: map[string]interface{}{
-						"metadata": map[string]interface{}{
-							"name": "multitier-driver",
-						},
-						"status": map[string]interface{}{
-							"observedGeneration":     int64(1),
-							"desiredNumberScheduled": int64(1),
-							"numberReady":            int64(1),
-							"updatedNumberScheduled": int64(1),
-						},
-					},
-				}, nil
-			},
-			patchFunc: func(ctx context.Context, name string, pt types.PatchType, data []byte, options metav1.PatchOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				return nil, fmt.Errorf("internal patch error")
-			},
-			listFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				return &unstructured.UnstructuredList{
-					Items: []unstructured.Unstructured{
-						{
-							Object: map[string]interface{}{
-								"metadata": map[string]interface{}{"name": "multitier-driver-pod-1"},
-							},
-						},
-					},
-				}, nil
-			},
-			deleteFunc: func(ctx context.Context, name string, options metav1.DeleteOptions, subresources ...string) error {
-				deleteCalled = true
-				return nil
-			},
-		}
+func TestExecuteGKEAddonActions_ResetsGKECachesOnUpgradeFailure(t *testing.T) {
+	origPrompt := shell.PromptYesNo
+	shell.PromptYesNo = func(string) bool { return false }
+	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
 
-		restartMTCDriverPods(context.Background(), dynClient, "gke-managed-checkpointing")
-		if !deleteCalled {
-			t.Errorf("expected delete fallback to be called when patch fails with non-forbidden error")
-		}
-	})
+	mockExec := k8stest.NewMockExecutor(makeAddonMatrixResponses(true))
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
+	orc.dynamicSlicingCache["tpu7x:2x2x1"] = true
+	orc.slicingTopologiesChecked = true
+
+	err := orc.executeGKEAddonActions("gke-clus", k8s.AddonDecision{UpgradeKueue: true})
+	if err == nil || !strings.Contains(err.Error(), "user declined") {
+		t.Fatalf("executeGKEAddonActions(UpgradeKueue decline) err = %v", err)
+	}
+	if len(orc.dynamicSlicingCache) != 0 || orc.slicingTopologiesChecked {
+		t.Errorf("expected GKE slicing caches reset even when UpgradeKueue fails, got cache=%v checked=%v", orc.dynamicSlicingCache, orc.slicingTopologiesChecked)
+	}
 }

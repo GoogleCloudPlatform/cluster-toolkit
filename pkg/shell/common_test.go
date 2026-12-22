@@ -19,13 +19,18 @@ package shell
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/logging"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"testing/iotest"
 	"time"
+	"unicode/utf8"
 
 	. "gopkg.in/check.v1"
 )
@@ -195,6 +200,50 @@ func (s *MySuite) TestRandomString(c *C) {
 	c.Assert(res, Not(Equals), res2)
 }
 
+func (s *MySuite) TestExtractRegionIsZoneIsRegion(c *C) {
+	tests := []struct {
+		location string
+		region   string
+		isZone   bool
+		isRegion bool
+	}{
+		// Standard regions and zones.
+		{"us-central1", "us-central1", false, true},
+		{"us-central1-a", "us-central1", true, false},
+		{"europe-west4-b", "europe-west4", true, false},
+		{"northamerica-northeast1", "northamerica-northeast1", false, true},
+		{"northamerica-northeast1-b", "northamerica-northeast1", true, false},
+		// Sovereign regions and zones have an extra leading segment.
+		{"u-france-east1", "u-france-east1", false, true},
+		{"u-france-east1-a", "u-france-east1", true, false},
+		{"u-france-east1-ai1a", "u-france-east1", true, false},
+		// AI zones have a multi-character suffix.
+		{"us-central1-ai1a", "us-central1", true, false},
+		{"europe-west4-ai1a", "europe-west4", true, false},
+		{"us-south1-ai1b", "us-south1", true, false},
+		// Case is preserved.
+		{"US-CENTRAL1-A", "US-CENTRAL1", true, false},
+		{"US-CENTRAL1", "US-CENTRAL1", false, true},
+		// Single-segment tokens are neither regions nor zones (dual-regions, machine families).
+		{"nam4", "nam4", false, false},
+		{"nam4-a", "nam4-a", false, false},
+		{"n2-standard", "n2-standard", false, false},
+		{"e2-micro", "e2-micro", false, false},
+		// Anything else is returned unchanged.
+		{"", "", false, false},
+		{"us", "us", false, false},
+		{"not-a-zone", "not-a-zone", false, false},
+		{"us-central1-", "us-central1-", false, false},
+		{"us-central1-1", "us-central1-1", false, false},
+		{"projects/p/zones/us-central1-a", "projects/p/zones/us-central1-a", false, false},
+	}
+	for _, tc := range tests {
+		c.Check(ExtractRegion(tc.location), Equals, tc.region, Commentf("ExtractRegion(%q)", tc.location))
+		c.Check(IsZone(tc.location), Equals, tc.isZone, Commentf("IsZone(%q)", tc.location))
+		c.Check(IsRegion(tc.location), Equals, tc.isRegion, Commentf("IsRegion(%q)", tc.location))
+	}
+}
+
 func (s *MySuite) TestAskForConfirmation_Yes(c *C) {
 	pipeRead, pipeWrite, err := os.Pipe()
 	c.Assert(err, IsNil)
@@ -229,6 +278,177 @@ func (s *MySuite) TestAskForConfirmation_No(c *C) {
 
 	got := PromptYesNo("Test prompt")
 	c.Assert(got, Equals, false)
+}
+
+// failOnExit makes logging.Exit panic so a regression to logging.Fatal fails the test
+// instead of exiting the test binary (or looping, if Exit returned). Call the returned
+// func to restore logging.Exit.
+func failOnExit() (restore func()) {
+	origExit := logging.Exit
+	logging.Exit = func(code int) { panic(fmt.Sprintf("logging.Exit(%d) called", code)) }
+	return func() { logging.Exit = origExit }
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read([]byte) (int, error) { return 0, nil }
+
+// transientZeroReader returns zerosBeforeByte (0, nil) reads before each byte in data, so
+// readLine must both tolerate transient empty reads and reset its retry counter after a byte.
+type transientZeroReader struct {
+	data            string
+	zerosBeforeByte int
+	zerosRemaining  int
+	hangAtEnd       bool
+}
+
+func (r *transientZeroReader) Read(p []byte) (int, error) {
+	if r.data == "" {
+		if r.hangAtEnd {
+			return 0, nil
+		}
+		return 0, io.EOF
+	}
+	if r.zerosRemaining > 0 {
+		r.zerosRemaining--
+		return 0, nil
+	}
+	p[0] = r.data[0]
+	r.data = r.data[1:]
+	r.zerosRemaining = r.zerosBeforeByte
+	return 1, nil
+}
+
+func (s *MySuite) TestReadLine(c *C) {
+	errBoom := errors.New("boom")
+	tests := []struct {
+		name     string
+		r        io.Reader
+		wantLine string
+		wantErr  error
+	}{
+		{"newline", strings.NewReader("y\n"), "y", nil},
+		{"crlf keeps carriage return", strings.NewReader("y\r\n"), "y\r", nil},
+		{"empty line", strings.NewReader("\n"), "", nil},
+		{"eof without newline", strings.NewReader("y"), "y", io.EOF},
+		{"eof without data", strings.NewReader(""), "", io.EOF},
+		{"one byte reader", iotest.OneByteReader(strings.NewReader("yes\n")), "yes", nil},
+		{"data with eof", iotest.DataErrReader(strings.NewReader("y")), "y", io.EOF},
+		{"newline with eof", iotest.DataErrReader(strings.NewReader("y\n")), "y", nil},
+		{"read error", iotest.ErrReader(errBoom), "", errBoom},
+		{"data then read error", io.MultiReader(strings.NewReader("y"), iotest.ErrReader(errBoom)), "y", errBoom},
+		{"transient zero reads reset after progress", &transientZeroReader{data: "y\n", zerosBeforeByte: 99, zerosRemaining: 99}, "y", nil},
+		{"data then no progress", &transientZeroReader{data: "y", zerosBeforeByte: 5, zerosRemaining: 5, hangAtEnd: true}, "y", io.ErrNoProgress},
+		{"no progress", zeroReader{}, "", io.ErrNoProgress},
+	}
+	for _, tc := range tests {
+		line, err := readLine(tc.r)
+		c.Check(line, Equals, tc.wantLine, Commentf(tc.name))
+		c.Check(err, Equals, tc.wantErr, Commentf(tc.name))
+	}
+}
+
+func (s *MySuite) TestReadLine_LeavesRemainingInputUnread(c *C) {
+	r := strings.NewReader("n\ny\n")
+	first, err := readLine(r)
+	c.Assert(err, IsNil)
+	c.Check(first, Equals, "n")
+	second, err := readLine(r)
+	c.Assert(err, IsNil)
+	c.Check(second, Equals, "y")
+}
+
+func (s *MySuite) TestPromptYesNo_Answers(c *C) {
+	defer failOnExit()()
+	tests := []struct {
+		input string
+		want  bool
+	}{
+		{"y\n", true},
+		{"YES\n", true},
+		{"n\n", false},
+		{"No\ny\n", false},
+		{"\n", true},
+		{"y\r\n", true},
+		{"\r\n", true},
+		{"\uFEFFn\r\ny\r\n", false},
+		{"\uFEFFy\n", true},
+		{" n \r\n", false},
+		{"y", true},
+		{"no", false},
+		{"", false},
+		{"maybe", false},
+		{"maybe\n", false},
+		{"maybe\ny\n", true},
+		{"maybe\n\n", true},
+	}
+	for _, tc := range tests {
+		got := promptYesNo(strings.NewReader(tc.input), "Test prompt")
+		c.Check(got, Equals, tc.want, Commentf("input %q", tc.input))
+	}
+}
+
+func (s *MySuite) TestPromptYesNo_ReadErrorsDecline(c *C) {
+	defer failOnExit()()
+	errBoom := errors.New("boom")
+	c.Check(promptYesNo(iotest.ErrReader(errBoom), "Test prompt"), Equals, false)
+	// A partial answer is honored only when input ends with EOF, not on other read errors.
+	c.Check(promptYesNo(io.MultiReader(strings.NewReader("y"), iotest.ErrReader(errBoom)), "Test prompt"), Equals, false)
+	c.Check(promptYesNo(zeroReader{}, "Test prompt"), Equals, false)
+}
+
+func (s *MySuite) TestPromptYesNo_SuccessivePromptsReadOneLineEach(c *C) {
+	defer failOnExit()()
+	for _, input := range []string{"n\ny\n", "n\r\ny\r\n"} {
+		r := strings.NewReader(input)
+		c.Check(promptYesNo(r, "First"), Equals, false, Commentf("input %q", input))
+		c.Check(promptYesNo(r, "Second"), Equals, true, Commentf("input %q", input))
+	}
+}
+
+func (s *MySuite) TestAskForConfirmation_ClosedStdinDeclines(c *C) {
+	defer failOnExit()()
+	pipeRead, pipeWrite, err := os.Pipe()
+	c.Assert(err, IsNil)
+	defer func() { _ = pipeRead.Close() }()
+	c.Assert(pipeWrite.Close(), IsNil)
+
+	origStdin := os.Stdin
+	os.Stdin = pipeRead
+	defer func() { os.Stdin = origStdin }()
+
+	c.Assert(PromptYesNo("Test prompt"), Equals, false)
+}
+
+func (s *MySuite) TestAskForConfirmation_UnreadableStdinDeclines(c *C) {
+	defer failOnExit()()
+	pipeRead, pipeWrite, err := os.Pipe()
+	c.Assert(err, IsNil)
+	defer func() { _ = pipeWrite.Close() }()
+	c.Assert(pipeRead.Close(), IsNil)
+
+	origStdin := os.Stdin
+	os.Stdin = pipeRead
+	defer func() { os.Stdin = origStdin }()
+
+	c.Assert(PromptYesNo("Test prompt"), Equals, false)
+}
+
+func (s *MySuite) TestAskForConfirmation_PipedAnswersSuccessivePrompts(c *C) {
+	defer failOnExit()()
+	pipeRead, pipeWrite, err := os.Pipe()
+	c.Assert(err, IsNil)
+	defer func() { _ = pipeRead.Close() }()
+	_, err = pipeWrite.Write([]byte("n\ny\n"))
+	c.Assert(err, IsNil)
+	c.Assert(pipeWrite.Close(), IsNil)
+
+	origStdin := os.Stdin
+	os.Stdin = pipeRead
+	defer func() { os.Stdin = origStdin }()
+
+	c.Check(PromptYesNo("First"), Equals, false)
+	c.Check(PromptYesNo("Second"), Equals, true)
 }
 
 func (s *MySuite) TestExecuteCommandWithTimeout_SuccessfulExecution(c *C) {
@@ -317,4 +537,72 @@ func (s *MySuite) TestHandleExecError(c *C) {
 
 	exitErrRes := CommandResult{ExitCode: 42, Stderr: "some cli error", Err: errors.New("exit status 42")}
 	c.Assert(HandleExecError(exitErrRes, "gcloud", timeoutMsg), IsNil)
+}
+
+func (s *MySuite) TestPromptLine(c *C) {
+	line, ok := promptLine(strings.NewReader("  2 \n"), "Select: ")
+	c.Assert(ok, Equals, true)
+	c.Assert(line, Equals, "2")
+
+	line, ok = promptLine(strings.NewReader("\uFEFF1"), "Select: ")
+	c.Assert(ok, Equals, true)
+	c.Assert(line, Equals, "1")
+
+	line, ok = promptLine(strings.NewReader(""), "Select: ")
+	c.Assert(ok, Equals, false)
+	c.Assert(line, Equals, "")
+
+	pipeRead, pipeWrite, err := os.Pipe()
+	c.Assert(err, IsNil)
+	defer func() { _ = pipeWrite.Close() }()
+	c.Assert(pipeRead.Close(), IsNil)
+
+	line, ok = promptLine(pipeRead, "Select: ")
+	c.Assert(ok, Equals, false)
+	c.Assert(line, Equals, "")
+}
+
+func (s *MySuite) TestIsInteractive_NonTerminalPipe(c *C) {
+	pipeRead, pipeWrite, err := os.Pipe()
+	c.Assert(err, IsNil)
+	defer func() {
+		_ = pipeRead.Close()
+		_ = pipeWrite.Close()
+	}()
+	origStdin := os.Stdin
+	os.Stdin = pipeRead
+	defer func() { os.Stdin = origStdin }()
+
+	c.Assert(IsInteractive(), Equals, false)
+}
+
+func (s *MySuite) TestIsInteractive_PipedStdoutReturnsFalse(c *C) {
+	c.Assert(isInteractiveWith(0, 1, func(fd int) bool { return fd == 0 }), Equals, false)
+	c.Assert(isInteractiveWith(0, 1, func(fd int) bool { return fd == 1 }), Equals, false)
+	c.Assert(isInteractiveWith(0, 1, func(int) bool { return false }), Equals, false)
+	c.Assert(isInteractiveWith(0, 1, func(int) bool { return true }), Equals, true)
+}
+
+func (s *MySuite) TestCmdErrorText(c *C) {
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 2}), Equals, "exit code 2")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Err: errors.New("boom")}), Equals, "boom")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "permission denied", Err: errors.New("boom")}), Equals, "permission denied")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "  \n\t ", Err: errors.New("boom")}), Equals, "boom")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "Authorization: Bearer tok-secret-value-123456 failed"}), Equals, "Authorization: Bearer [REDACTED] failed")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Err: errors.New("token Bearer eyJhbGciOiJIUzI1NiJ9.abcdef1234567890 rejected")}), Equals, "token Bearer [REDACTED] rejected")
+	longWithTrailer := strings.Repeat("x", maxSanitizedErrorBytes+64) + " /computemetadata/ invalid_grant"
+	c.Assert(strings.HasSuffix(CmdErrorText(CommandResult{ExitCode: 1, Stderr: longWithTrailer}), "/computemetadata/ invalid_grant"), Equals, true)
+}
+
+func (s *MySuite) TestSanitizeErrorText_TruncatesAtUTF8Boundary(c *C) {
+	c.Assert(SanitizeErrorText("Authorization: bearer shorttok"), Equals, "Authorization: bearer [REDACTED]")
+	c.Assert(SanitizeErrorText("bearer tok-abcdefghijklmnopqrstuvwxyz"), Equals, "bearer [REDACTED]")
+	// 3-byte UTF-8 rune ("€", 4096%3 == 1) repeated past the 4 KiB cap forces UTF-8 boundary walk-back.
+	long := strings.Repeat("€", maxSanitizedErrorBytes)
+	got := SanitizeErrorText(long)
+	c.Assert(strings.HasSuffix(got, "... (truncated)"), Equals, true)
+	prefix := strings.TrimSuffix(got, "... (truncated)")
+	c.Assert(utf8.ValidString(prefix), Equals, true)
+	c.Assert(len(prefix) <= maxSanitizedErrorBytes, Equals, true)
+	c.Assert(len(prefix)%len("€"), Equals, 0)
 }

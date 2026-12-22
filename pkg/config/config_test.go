@@ -133,6 +133,8 @@ func (s *zeroSuite) TestExpand(c *C) {
 	}
 
 	c.Check(bp.Expand(), IsNil)
+	c.Check(bp.ExportToClusterDirectorEnabled(), Equals, true)
+	c.Check(bp.ListUnusedVariables(), DeepEquals, []string{})
 }
 
 func (s *zeroSuite) TestCheckModulesAndGroups(c *C) {
@@ -397,6 +399,32 @@ terraform_backend_defaults:
 					"bucket": cty.StringVal("ds-tf-state-bucket"),
 				}),
 			}})
+	}
+
+	{ // ai_assisted: true
+		ds, _, err := h(`
+ai_assisted: true
+vars:
+  project_id: ds-ai-project
+`)
+		c.Assert(err, IsNil)
+		c.Check(ds, DeepEquals, DeploymentSettings{
+			AIAssisted: true,
+			Vars:       NewDict(map[string]cty.Value{"project_id": cty.StringVal("ds-ai-project")}),
+		})
+	}
+
+	{ // ai_assisted: false
+		ds, _, err := h(`
+ai_assisted: false
+vars:
+  project_id: ds-manual-project
+`)
+		c.Assert(err, IsNil)
+		c.Check(ds, DeepEquals, DeploymentSettings{
+			AIAssisted: false,
+			Vars:       NewDict(map[string]cty.Value{"project_id": cty.StringVal("ds-manual-project")}),
+		})
 	}
 
 	{ // empty
@@ -963,6 +991,18 @@ func (s *zeroSuite) TestValidateSlurmClusterName(c *C) {
 		c.Check(errors.As(err, &e), Equals, true)
 		c.Check(err, ErrorMatches, ".*lowercase letter.*")
 	}
+}
+
+func (s *zeroSuite) TestValidateExportToClusterDirector(c *C) {
+	c.Check((&Blueprint{}).ExportToClusterDirectorEnabled(), Equals, true)
+
+	tr := true
+	bpTrue := Blueprint{ExportToClusterDirector: &tr}
+	c.Check(bpTrue.ExportToClusterDirectorEnabled(), Equals, true)
+
+	f := false
+	bpFalse := Blueprint{ExportToClusterDirector: &f}
+	c.Check(bpFalse.ExportToClusterDirectorEnabled(), Equals, false)
 }
 
 // mockTransport intercepts HTTP calls and returns predefined responses.

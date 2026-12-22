@@ -33,6 +33,8 @@ from django.dispatch import receiver
 from rest_framework.authtoken.models import Token
 from django import template
 
+from .cluster_manager.utils import new_state_namespace, validate_spack_dir
+
 register = template.Library()
 
 logger = logging.getLogger(__name__)
@@ -67,12 +69,11 @@ def RESTRICT_IF_CLOUD_ACTIVE(
 # What else would I call it?
 def RFC1035Validator(maxLength, message):  # pylint: disable=invalid-name
     if not maxLength:
-        regex = re.compile("^[a-z][-a-z0-9]*[a-z0-9])$")
+        regex = re.compile(r"^[a-z]([-a-z0-9]*[a-z0-9])?\Z")
     elif maxLength < 2:
         raise ValueError("Max Length must be >= 2")
-    # regex = re.compile(f'[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])')
     else:
-        regex = f"^[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])$"
+        regex = rf"^[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])?\Z"
     return RegexValidator(regex, message=message)
 
 
@@ -92,6 +93,12 @@ def CIDRValidator(value):
         )
 
     return value
+
+
+def SpackDirValidator(value):  # pylint: disable=invalid-name
+    error = validate_spack_dir(value)
+    if error:
+        raise ValidationError(error)
 
 
 class Role(models.Model):
@@ -723,6 +730,7 @@ class Cluster(CloudResource):
         verbose_name="Spack directory",
         default="/opt/cluster/spack",
         help_text="Specify where Spack install applications on the cluster",
+        validators=[SpackDirValidator],
     )
     shared_fs = models.ForeignKey(
         Filesystem,
@@ -1950,6 +1958,8 @@ class Workbench(CloudResource):
         ("r-latest-cpu-experimental-ubuntu-2004", "R (Experimental)"),
     )
     # pylint: enable=line-too-long
+    # Unused: Workbench Instances use the default image, so this is neither
+    # shown in the UI nor passed to Terraform. Kept to avoid a schema migration.
     image_family = models.CharField(
         max_length=64,
         choices=WORKBENCH_IMAGEFAMILIES,
@@ -2004,3 +2014,21 @@ class WorkbenchMountPoint(models.Model):
 
     def __str__(self):
         return f"{self.mount_path} on {self.workbench}"
+
+
+class StateNamespace(models.Model):
+    """This database's namespace in the Terraform state bucket (one row).
+
+    Created once per database so a fresh database cannot reuse an earlier
+    database's state prefixes.
+    """
+
+    namespace = models.CharField(max_length=32, unique=True, editable=False)
+    created = models.DateTimeField(auto_now_add=True)
+
+    @classmethod
+    def current(cls):
+        obj, _ = cls.objects.get_or_create(
+            pk=1, defaults={"namespace": new_state_namespace()}
+        )
+        return obj.namespace

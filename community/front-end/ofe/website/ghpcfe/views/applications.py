@@ -22,6 +22,10 @@ from django.urls import reverse
 from django.urls import reverse_lazy
 from django.views import generic
 from rest_framework import viewsets
+from rest_framework.authentication import (
+    SessionAuthentication,
+    TokenAuthentication,
+)
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -39,6 +43,11 @@ from ..models import Cluster
 from ..models import CustomInstallationApplication
 from ..models import SpackApplication
 from ..models import ContainerApplication
+from ..permissions import (
+    ClusterAdminRequiredMixin,
+    filter_applications_for_user,
+    is_cluster_admin,
+)
 from ..serializers import ApplicationSerializer
 from .view_utils import GCSFile
 from .view_utils import StreamingFileView
@@ -55,7 +64,7 @@ class ApplicationListView(LoginRequiredMixin, generic.ListView):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        if self.request.user.has_admin_role():
+        if is_cluster_admin(self.request.user):
             pass
         else:
             wanted_items = set()
@@ -81,12 +90,16 @@ class ApplicationListView(LoginRequiredMixin, generic.ListView):
 
     def get_context_data(self, *args, **kwargs):
         loading = 0
-        for application in Application.objects.all():
+        apps = getattr(self, "object_list", None)
+        if apps is None:
+            apps = self.get_queryset()
+        for application in apps:
             if application.status in ["p", "q", "i"]:
                 loading = 1
                 break
         context = super().get_context_data(*args, **kwargs)
         context["loading"] = loading
+        context["admin_view"] = 1 if is_cluster_admin(self.request.user) else 0
         context["navtab"] = "application"
         short_status_messages = {
             "n": "Newly configured",
@@ -101,11 +114,16 @@ class ApplicationListView(LoginRequiredMixin, generic.ListView):
         return context
 
 
-class ApplicationDetailView(generic.DetailView):
+class ApplicationDetailView(LoginRequiredMixin, generic.DetailView):
     """Custom DetailView for Application model"""
 
     model = Application
     template_name = "application/detail.html"
+
+    def get_queryset(self):
+        return filter_applications_for_user(
+            super().get_queryset(), self.request.user
+        )
 
     def get_template_names(self):
         logger.debug(
@@ -118,9 +136,7 @@ class ApplicationDetailView(generic.DetailView):
         return super().get_template_names()
 
     def get_context_data(self, **kwargs):
-        admin_view = 0
-        if self.request.user.has_admin_role():
-            admin_view = 1
+        admin_view = 1 if is_cluster_admin(self.request.user) else 0
 
         context = super().get_context_data(**kwargs)
 
@@ -168,7 +184,7 @@ class ApplicationDetailView(generic.DetailView):
         return context
 
 
-class ApplicationCreateSelectView(LoginRequiredMixin, generic.ListView):
+class ApplicationCreateSelectView(ClusterAdminRequiredMixin, generic.ListView):
     """Custom view to select application install types"""
 
     model = Cluster
@@ -199,7 +215,7 @@ class ApplicationCreateSelectView(LoginRequiredMixin, generic.ListView):
         )
 
 
-class ApplicationCreateView(LoginRequiredMixin, generic.CreateView):
+class ApplicationCreateView(ClusterAdminRequiredMixin, generic.CreateView):
     """Custom CreateView for Application model"""
 
     success_url = reverse_lazy("applications")
@@ -226,7 +242,7 @@ class ApplicationCreateView(LoginRequiredMixin, generic.CreateView):
         return HttpResponseRedirect(self.get_success_url())
 
 
-class CustomInstallationApplicationCreateView(LoginRequiredMixin, generic.CreateView):  # pylint: disable=line-too-long
+class CustomInstallationApplicationCreateView(ClusterAdminRequiredMixin, generic.CreateView):  # pylint: disable=line-too-long
     """CreateView for Custom Installation of Application"""
 
     template_name = "application/custom_install_create_form.html"
@@ -264,7 +280,7 @@ class CustomInstallationApplicationCreateView(LoginRequiredMixin, generic.Create
         return HttpResponseRedirect(self.get_success_url())
 
 
-class SpackApplicationCreateView(LoginRequiredMixin, generic.CreateView):
+class SpackApplicationCreateView(ClusterAdminRequiredMixin, generic.CreateView):
     """Custom CreateView for Application model"""
 
     # success_url = reverse_lazy('applications'})
@@ -313,7 +329,7 @@ class SpackApplicationCreateView(LoginRequiredMixin, generic.CreateView):
         return HttpResponseRedirect(self.get_success_url())
 
 
-class ContainerApplicationCreateView(LoginRequiredMixin, generic.CreateView):
+class ContainerApplicationCreateView(ClusterAdminRequiredMixin, generic.CreateView):
     """CreateView for Containerised Applications"""
 
     template_name = "application/container_create_form.html"
@@ -360,7 +376,7 @@ class ContainerApplicationCreateView(LoginRequiredMixin, generic.CreateView):
         return reverse("application-detail", kwargs={"pk": self.object.pk})
 
 
-class ApplicationUpdateView(LoginRequiredMixin, generic.UpdateView):
+class ApplicationUpdateView(ClusterAdminRequiredMixin, generic.UpdateView):
     """Custom UpdateView for Application model"""
 
     model = Application
@@ -376,7 +392,7 @@ class ApplicationUpdateView(LoginRequiredMixin, generic.UpdateView):
         return reverse_lazy("application-detail", kwargs={"pk": self.object.pk})
 
 
-class ApplicationDeleteView(LoginRequiredMixin, generic.DeleteView):
+class ApplicationDeleteView(ClusterAdminRequiredMixin, generic.DeleteView):
     """Custom DeleteView for Application model"""
 
     model = Application
@@ -389,7 +405,7 @@ class ApplicationDeleteView(LoginRequiredMixin, generic.DeleteView):
         return context
 
 
-class ApplicationLogFileView(LoginRequiredMixin, StreamingFileView):
+class ApplicationLogFileView(ClusterAdminRequiredMixin, StreamingFileView):
     """View for application installation logs"""
 
     bucket = utils.load_config()["server"]["gcs_bucket"]
@@ -421,7 +437,7 @@ class ApplicationLogFileView(LoginRequiredMixin, StreamingFileView):
         return self._create_file_info_object(entry, *[bucket_prefix])
 
 
-class ApplicationLogView(LoginRequiredMixin, generic.DetailView):
+class ApplicationLogView(ClusterAdminRequiredMixin, generic.DetailView):
     """View to display application log files"""
 
     model = Application
@@ -440,16 +456,23 @@ class ApplicationLogView(LoginRequiredMixin, generic.DetailView):
 # For APIs
 
 
-class ApplicationViewSet(viewsets.ModelViewSet):
-    """Custom ModelViewSet for Application model"""
+class ApplicationViewSet(viewsets.ReadOnlyModelViewSet):
+    """Custom ReadOnlyModelViewSet for Application model"""
 
     permission_classes = (IsAuthenticated,)
-    queryset = Application.objects.all().order_by("name")
     serializer_class = ApplicationSerializer
 
+    def get_queryset(self):
+        return filter_applications_for_user(
+            Application.objects.all(), self.request.user
+        ).order_by("name")
 
-class SpackPackageViewSet(LoginRequiredMixin, viewsets.ViewSet):
+
+class SpackPackageViewSet(viewsets.ViewSet):
     """Download a list of Spack packages available"""
+
+    permission_classes = (IsAuthenticated,)
+    authentication_classes = [SessionAuthentication, TokenAuthentication]
 
     def list(self, request):
         return Response(spack.get_package_list())
@@ -464,7 +487,7 @@ class SpackPackageViewSet(LoginRequiredMixin, viewsets.ViewSet):
 # Other supporting views
 
 
-class BackendCustomAppInstall(LoginRequiredMixin, generic.View):
+class BackendCustomAppInstall(ClusterAdminRequiredMixin, generic.View):
     """Backend logic to launch a custom app installation"""
 
     def get(self, request, pk):
@@ -472,21 +495,24 @@ class BackendCustomAppInstall(LoginRequiredMixin, generic.View):
         app.status = "p"
         app.save()
         cluster_id = app.cluster.id
+        app_id = app.id
 
         def response(message):
             if message.get("cluster_id") != cluster_id:
                 logger.error(
                     "Cluster ID mismatch to callback: expected %s, received %s",
-                    pk,
+                    cluster_id,
                     message.get("cluster_id"),
                 )
-            if message.get("app_id") != pk:
+                return
+            if message.get("app_id") != app_id:
                 logger.error(
                     "Application ID mismatch to callback:  expected %s, "
                     "received %s",
-                    pk,
+                    app_id,
                     message.get("app_id"),
                 )
+                return
 
             if "log_message" in message:
                 logger.info("Install log message:  %s", message["log_message"])
@@ -527,7 +553,7 @@ class BackendCustomAppInstall(LoginRequiredMixin, generic.View):
         )
 
 
-class BackendSpackInstall(LoginRequiredMixin, generic.View):
+class BackendSpackInstall(ClusterAdminRequiredMixin, generic.View):
     """Backend logic to launch app installation via Spack"""
 
     def get(self, request, pk):
@@ -535,22 +561,25 @@ class BackendSpackInstall(LoginRequiredMixin, generic.View):
         app.status = "p"
         app.save()
         cluster_id = app.cluster.id
+        app_id = app.id
 
         def response(message):
             if message.get("cluster_id") != cluster_id:
                 logger.error(
                     "Cluster ID mismatch versus callback: expected %s, "
                     "received %s",
-                    pk,
+                    cluster_id,
                     message.get("cluster_id"),
                 )
-            if message.get("app_id") != pk:
+                return
+            if message.get("app_id") != app_id:
                 logger.error(
                     "Application ID mismatch versus callback: expected %s, "
                     "received %s",
-                    pk,
+                    app_id,
                     message.get("app_id"),
                 )
+                return
 
             if "log_message" in message:
                 logger.info("Install log message: %s", message["log_message"])

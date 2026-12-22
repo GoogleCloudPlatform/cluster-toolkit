@@ -14,7 +14,11 @@
 
 [Unit]
 Description=Configure Multi-NIC Lustre rails (policy routing + LNet)
-After=network-online.target google-guest-agent.service
+# Not ordered after google-guest-agent.service: the agent reports ready before
+# systemd-networkd applies its netplan reload, which briefly removes every
+# NIC's address. Ordering after the agent put the fstab Lustre mount (which is
+# ordered after this unit) inside that window, and LNet failed to start.
+After=network-online.target
 Wants=network-online.target
 # Ordered before ALL remote mount units. Before=remote-fs.target would NOT be
 # sufficient: the Lustre .mount unit is also Before=remote-fs.target, leaving

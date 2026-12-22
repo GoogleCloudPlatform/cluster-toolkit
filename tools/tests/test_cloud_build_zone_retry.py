@@ -29,7 +29,9 @@ How to run these tests:
     pre-commit run pytest-check --all-files
 """
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -120,6 +122,271 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0)
 
+    def test_check_retriable_error_matches_service_networking_compute_api_propagation(self):
+        """Test check_retriable_error.sh matches NetApp PSA tenant project Compute API race."""
+        cloud_build_dir = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "../cloud-build")
+        )
+        check_script = os.path.join(cloud_build_dir, "check_retriable_error.sh")
+        for action in ("Create", "Update"):
+            error_msg = (
+                f"Error: Error waiting for {action} Service Networking Connection: "
+                "Error code 7, message: Compute Engine API has not been used in "
+                "project 1080449625822 before or it is disabled.\n"
+            )
+            log_file = os.path.join(
+                self.test_dir, f"psa_compute_api_race_{action.lower()}_log.txt"
+            )
+            with open(log_file, "w", encoding="utf-8") as f:
+                f.write(error_msg)
+
+            res = subprocess.run(
+                ["bash", check_script, log_file],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0)
+
+        non_psa_log = os.path.join(self.test_dir, "non_psa_compute_api_log.txt")
+        with open(non_psa_log, "w", encoding="utf-8") as f:
+            f.write(
+                "Error: Compute Engine API has not been used in project "
+                "646513834877 before or it is disabled.\n"
+            )
+
+        res_non_psa = subprocess.run(
+            ["bash", check_script, non_psa_log],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_non_psa.returncode, 1)
+
+    def test_check_retriable_error_matches_netapp_zone_resource_pool_exhausted(self):
+        """Test check_retriable_error.sh matches NetApp StoragePool zone exhaustion."""
+        cloud_build_dir = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "../cloud-build")
+        )
+        check_script = os.path.join(cloud_build_dir, "check_retriable_error.sh")
+        error_msg = (
+            "Error: Error waiting to create StoragePool: Error waiting for "
+            "Creating StoragePool: Error code 14, message: unavailable: "
+            '"The zone\'s resource pool is currently exhausted with specific '
+            'constraints. Please try a different zone or resource configuration."\n'
+        )
+        log_file = os.path.join(self.test_dir, "netapp_pool_exhausted_log.txt")
+        with open(log_file, "w", encoding="utf-8") as f:
+            f.write(error_msg)
+
+        res = subprocess.run(
+            ["bash", check_script, log_file],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0)
+
+    def test_submit_script_extracts_zone_on_netapp_pool_exhaustion(self):
+        """Test submit_and_monitor_kueue_job.sh extracts failed zone on NetApp stockout."""
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        submit_script = os.path.join(
+            repo_dir, "tools", "cloud-build", "submit_and_monitor_kueue_job.sh"
+        )
+        with open(submit_script, "r", encoding="utf-8") as f:
+            submit_content = f.read()
+
+        self.assertIn("resource pool is currently exhausted", submit_content)
+
+        log_content = (
+            "+ echo 'Deploying in ZONE: us-central1-b'\n"
+            "Deploying in ZONE: us-central1-b\n"
+            "Error: Error waiting to create StoragePool: Error waiting for "
+            "Creating StoragePool: Error code 14, message: unavailable: "
+            '"The zone\'s resource pool is currently exhausted with specific '
+            'constraints. Please try a different zone or resource configuration."\n'
+        )
+        log_file = os.path.join(self.test_dir, "netapp_job_logs.txt")
+        with open(log_file, "w", encoding="utf-8") as f:
+            f.write(log_content)
+
+        # Extract the exact capacity-check line from submit_and_monitor_kueue_job.sh
+        capacity_grep_line = next(
+            line.strip()
+            for line in submit_content.splitlines()
+            if "ZONE_RESOURCE_POOL_EXHAUSTED" in line and "grep -q -i -E" in line
+        )
+        script = f"""
+        JOB_LOGS="{log_file}"
+        FAILED_ZONE=$(sed -n 's/.*resource exhausted: not enough resources available to fulfill the request in \\([a-z0-9-]*\\).*/\\1/p' "$JOB_LOGS" | tail -n 1 || true)
+        if [ -z "$FAILED_ZONE" ]; then
+            {capacity_grep_line}
+                FAILED_ZONE=$(sed -n 's/.*Deploying in ZONE: \\([a-z0-9-]*\\).*/\\1/p' "$JOB_LOGS" | tail -n 1 || true)
+            fi
+        fi
+        echo "$FAILED_ZONE"
+        """
+        result = subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, check=True
+        )
+        self.assertEqual(result.stdout.strip(), "us-central1-b")
+
+    def test_submit_script_does_not_extract_zone_on_psa_compute_api_propagation(self):
+        """Verify PSA Compute API propagation retries keep FAILED_ZONE empty."""
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        submit_script = os.path.join(
+            repo_dir, "tools", "cloud-build", "submit_and_monitor_kueue_job.sh"
+        )
+        with open(submit_script, "r", encoding="utf-8") as f:
+            submit_content = f.read()
+
+        capacity_grep_line = next(
+            line.strip()
+            for line in submit_content.splitlines()
+            if "ZONE_RESOURCE_POOL_EXHAUSTED" in line and "grep -q -i -E" in line
+        )
+
+        for action in ("Create", "Update"):
+            log_content = (
+                "+ echo 'Deploying in ZONE: us-central1-b'\n"
+                "Deploying in ZONE: us-central1-b\n"
+                f"Error: Error waiting for {action} Service Networking Connection: "
+                "Error code 7, message: Compute Engine API has not been used in "
+                "project 1080449625822 before or it is disabled.\n"
+            )
+            log_file = os.path.join(
+                self.test_dir, f"netapp_psa_{action.lower()}_job_logs.txt"
+            )
+            with open(log_file, "w", encoding="utf-8") as f:
+                f.write(log_content)
+
+            script = f"""
+            JOB_LOGS="{log_file}"
+            FAILED_ZONE=$(sed -n 's/.*resource exhausted: not enough resources available to fulfill the request in \\([a-z0-9-]*\\).*/\\1/p' "$JOB_LOGS" | tail -n 1 || true)
+            if [ -z "$FAILED_ZONE" ]; then
+                {capacity_grep_line}
+                    FAILED_ZONE=$(sed -n 's/.*Deploying in ZONE: \\([a-z0-9-]*\\).*/\\1/p' "$JOB_LOGS" | tail -n 1 || true)
+                fi
+            fi
+            echo "$FAILED_ZONE"
+            """
+            result = subprocess.run(
+                ["bash", "-c", script], capture_output=True, text=True, check=True
+            )
+            self.assertEqual(result.stdout.strip(), "")
+
+    def _render_build_job_yaml(self, build_filename):
+        """Render a Cloud Build daily test's generate-job-manifest step into job.yaml."""
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        build_yaml_path = os.path.join(
+            repo_dir,
+            "tools",
+            "cloud-build",
+            "daily-tests",
+            "builds",
+            build_filename,
+        )
+        with open(build_yaml_path, "r", encoding="utf-8") as f:
+            build_cfg = yaml.safe_load(f)
+
+        gen_step = next(
+            s for s in build_cfg["steps"] if s["id"] == "generate-job-manifest"
+        )
+        raw_script = gen_step["args"][1]
+
+        # Simulate single-pass Cloud Build substitutions on the generate-job-manifest script.
+        subs = {
+            "$$": "$",
+            "${_TEST_PREFIX}": "daily-",
+            "$PROJECT_ID": "test-project",
+            "$BUILD_ID": "0d6ef498-dd75-46c6-a110-b4acf6eaa84f",
+        }
+        rendered_cb = re.sub(
+            r"\$\$|\$\{_TEST_PREFIX\}|\$PROJECT_ID\b|\$BUILD_ID\b",
+            lambda m: subs[m.group(0)],
+            raw_script,
+        )
+        # Stub out the gcloud SA describe call so we can render job.yaml offline.
+        rendered_cb = rendered_cb.replace(
+            'SA_UNIQUE_ID=$(gcloud iam service-accounts describe "$SA_EMAIL" '
+            '--project="test-project" --format="value(uniqueId)")',
+            'SA_UNIQUE_ID="1234567890"',
+        )
+
+        env = dict(
+            os.environ,
+            SA_EMAIL="sa@test-project.iam.gserviceaccount.com",
+            GCLUSTER_GCS_PATH="gs://bucket/gcluster",
+            TRIAGE_GCS_BUCKET="triage-bucket",
+            TRIAGE_PROJECT_NUMBER="123456",
+            TRIAGE_INVOKER_SA="invoker@test-project.iam.gserviceaccount.com",
+            TRIAGE_CLOUD_RUN_URL="https://example.invalid",
+        )
+        subprocess.run(
+            ["bash", "-c", rendered_cb],
+            cwd=self.test_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        job_file = os.path.join(self.test_dir, "job.yaml")
+        with open(job_file, "r", encoding="utf-8") as f:
+            job_cfg = yaml.safe_load(f)
+        return job_file, job_cfg
+
+    def test_netapp_volumes_build_zone_selection_and_exclude_zones(self):
+        """Test netapp-volumes.yaml candidate zone selection and EXCLUDE_ZONES injection."""
+        job_file, job_cfg = self._render_build_job_yaml("netapp-volumes.yaml")
+        self.assertEqual(job_cfg["metadata"]["name"], "netapp-volumes-0d6ef4")
+
+        runner = next(
+            c
+            for c in job_cfg["spec"]["template"]["spec"]["containers"]
+            if c["name"] == "runner"
+        )
+        runner_env = {e["name"]: e["value"] for e in runner["env"]}
+        self.assertEqual(runner_env.get("CHECK_NETAPP"), "true")
+        self.assertEqual(runner_env.get("REQUIRED_NETAPP_GB"), "6144")
+        self.assertEqual(
+            runner_env.get("OPTIONS_GCS_PATH"),
+            "gs://hpc-ctk1357/netappoptions.txt",
+        )
+        self.assertEqual(runner_env.get("ENABLE_SPOT_FALLBACK"), "true")
+        self.assertNotIn("REQUIRED_NETAPP_SERVICE_LEVEL", runner_env)
+
+        runner_script = runner["args"][0]
+        self.assertIn(
+            "source /workspace/tools/cloud-build/wait_for_available_zone.sh",
+            runner_script,
+        )
+        self.assertIn('--extra-vars="region=${REGION} zone=${ZONE}"', runner_script)
+
+        # Verify update_job_exclude_zones.py cleanly injects EXCLUDE_ZONES into rendered job.yaml
+        subprocess.run(
+            [
+                "python3",
+                UPDATE_SCRIPT,
+                "--inject",
+                "--file",
+                job_file,
+                "--zones",
+                "us-central1-b",
+            ],
+            check=True,
+        )
+        with open(job_file, "r", encoding="utf-8") as f:
+            updated_job = yaml.safe_load(f)
+        updated_runner = next(
+            c
+            for c in updated_job["spec"]["template"]["spec"]["containers"]
+            if c["name"] == "runner"
+        )
+        excl_entry = next(
+            (e for e in updated_runner["env"] if e["name"] == "EXCLUDE_ZONES"),
+            None,
+        )
+        self.assertIsNotNone(excl_entry)
+        self.assertEqual(excl_entry["value"], "us-central1-b")
+
     def test_extract_failed_zone_from_spot_stockout_log(self):
         """Test extracting zone from 'Deploying in ZONE:' only on capacity error."""
         log_content = (
@@ -139,10 +406,21 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
         zone_pattern = r".*Deploying in ZONE: \([a-z0-9-]*\).*"
         capacity_pattern = (
             "ZONE_RESOURCE_POOL_EXHAUSTED|"
+            "does not have enough resources available|"
             "not enough resources available|"
             "resource exhausted|"
+            "resource pool is currently exhausted|"
             "stockout"
         )
+        submit_script = os.path.abspath(
+            os.path.join(
+                os.path.dirname(__file__),
+                "../cloud-build/submit_and_monitor_kueue_job.sh",
+            )
+        )
+        with open(submit_script, "r", encoding="utf-8") as f:
+            self.assertIn(capacity_pattern, f.read())
+
         script = f"""
         FAILED_ZONE=$(sed -n 's/{extract_pattern}/\\1/p' {log_file} |
             tail -n 1 || true)
@@ -176,8 +454,10 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
         zone_pattern = r".*Deploying in ZONE: \([a-z0-9-]*\).*"
         capacity_pattern = (
             "ZONE_RESOURCE_POOL_EXHAUSTED|"
+            "does not have enough resources available|"
             "not enough resources available|"
             "resource exhausted|"
+            "resource pool is currently exhausted|"
             "stockout"
         )
         script = f"""
@@ -219,6 +499,19 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
                 "us-west4-b",
             ),
             (
+                "Deploying in ZONE: us-central1-b, MODEL: SPOT\n"
+                "Error: googleapi: Error 400: The zone "
+                "'projects/my-proj/zones/us-central1-b' does not have enough "
+                "resources available to fulfill the request.\n",
+                "us-central1-b",
+            ),
+            (
+                "Deploying in ZONE: us-west1-a, MODEL: SPOT\n"
+                "Error: The zone DOES NOT HAVE ENOUGH RESOURCES AVAILABLE "
+                "to fulfill the request.\n",
+                "us-west1-a",
+            ),
+            (
                 "Deploying in ZONE: us-west1-c, MODEL: SPOT\n"
                 "Compute Engine does NOT ENOUGH RESOURCES AVAILABLE "
                 "in the specified zone.\n",
@@ -248,8 +541,10 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
         zone_pattern = r".*Deploying in ZONE: \([a-z0-9-]*\).*"
         capacity_pattern = (
             "ZONE_RESOURCE_POOL_EXHAUSTED|"
+            "does not have enough resources available|"
             "not enough resources available|"
             "resource exhausted|"
+            "resource pool is currently exhausted|"
             "stockout"
         )
         for log_snippet, expected_zone in cases:
@@ -767,6 +1062,570 @@ spec:
         entry = next((e for e in runner["env"] if e["name"] == "EXCLUDE_ZONES"), None)
         self.assertIsNotNone(entry)
         self.assertEqual(entry["value"], "us-west1-b us-central1-a")
+
+    def test_update_job_exclude_zones_with_preceding_comment(self):
+        """Comment directly above EXCLUDE_ZONES must not leak into previous env item."""
+        commented_job = """\
+apiVersion: batch/v1
+kind: Job
+spec:
+  template:
+    spec:
+      containers:
+      - name: runner
+        image: gcr.io/runner:latest
+        env:
+        - name: REQUIRED_FILESTORE_TIER
+          value: "BASIC_SSD"
+        # Exclude us-central1 zones to avoid contention.
+        - name: EXCLUDE_ZONES
+          value: "us-central1-a us-central1-b"
+"""
+        job_file = os.path.join(self.test_dir, "commented_job.yaml")
+        with open(job_file, "w", encoding="utf-8") as f:
+            f.write(commented_job)
+
+        res = subprocess.run(
+            ["python3", UPDATE_SCRIPT, "--extract", "--file", job_file],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(res.stdout.strip(), "us-central1-a us-central1-b")
+
+        subprocess.run(
+            [
+                "python3",
+                UPDATE_SCRIPT,
+                "--inject",
+                "--file",
+                job_file,
+                "--zones",
+                "us-central1-a us-central1-b us-west1-a",
+            ],
+            check=True,
+        )
+        with open(job_file, "r", encoding="utf-8") as f:
+            parsed = yaml.safe_load(f)
+        env_map = {
+            e["name"]: e["value"]
+            for e in parsed["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        self.assertEqual(env_map["REQUIRED_FILESTORE_TIER"], "BASIC_SSD")
+        self.assertEqual(
+            env_map["EXCLUDE_ZONES"], "us-central1-a us-central1-b us-west1-a"
+        )
+
+        # Inverted key order with an inline comment between value: and name: still works.
+        inverted_commented = """\
+apiVersion: batch/v1
+kind: Job
+spec:
+  template:
+    spec:
+      containers:
+      - name: runner
+        image: gcr.io/runner:latest
+        env:
+        - value: "us-east1-b"
+          # comment inside same item
+          name: EXCLUDE_ZONES
+"""
+        inv_file = os.path.join(self.test_dir, "inverted_commented.yaml")
+        with open(inv_file, "w", encoding="utf-8") as f:
+            f.write(inverted_commented)
+        res_inv = subprocess.run(
+            ["python3", UPDATE_SCRIPT, "--extract", "--file", inv_file],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(res_inv.stdout.strip(), "us-east1-b")
+
+    def _run_find_available_zone(
+        self,
+        zones,
+        extra_env,
+        locations=None,
+        quotas=None,
+        pools=None,
+        locations_stderr="",
+        locations_rc=0,
+        quotas_stderr="",
+        quotas_rc=0,
+        pools_stderr="",
+        pools_rc=0,
+    ):
+        """Run find_available_zone.sh with a stubbed gcloud binary."""
+        case_dir = tempfile.mkdtemp(dir=self.test_dir)
+        bin_dir = os.path.join(case_dir, "bin")
+        os.makedirs(bin_dir)
+
+        zones_file = os.path.join(case_dir, "zones.txt")
+        loc_file = os.path.join(case_dir, "locations.txt")
+        loc_err = os.path.join(case_dir, "locations.err")
+        quota_file = os.path.join(case_dir, "quotas.json")
+        quota_err = os.path.join(case_dir, "quotas.err")
+        pools_file = os.path.join(case_dir, "pools.json")
+        pools_err = os.path.join(case_dir, "pools.err")
+        log_file = os.path.join(case_dir, "gcloud.log")
+
+        with open(zones_file, "w", encoding="utf-8") as f:
+            f.write("\n".join(zones) + "\n")
+        with open(loc_file, "w", encoding="utf-8") as f:
+            if locations:
+                f.write("\n".join(locations) + "\n")
+        with open(loc_err, "w", encoding="utf-8") as f:
+            f.write(locations_stderr)
+        with open(quota_file, "w", encoding="utf-8") as f:
+            json.dump(quotas or [], f)
+        with open(quota_err, "w", encoding="utf-8") as f:
+            f.write(quotas_stderr)
+        with open(pools_file, "w", encoding="utf-8") as f:
+            json.dump(pools or [], f)
+        with open(pools_err, "w", encoding="utf-8") as f:
+            f.write(pools_stderr)
+
+        gcloud_stub = os.path.join(bin_dir, "gcloud")
+        with open(gcloud_stub, "w", encoding="utf-8") as f:
+            f.write(
+                f"""#!/bin/bash
+printf '%s\\n' "$*" >> "{log_file}"
+case "$*" in
+  "storage cat "*)
+    cat "{zones_file}"
+    ;;
+  "netapp locations list "*)
+    [[ -s "{loc_err}" ]] && cat "{loc_err}" >&2
+    cat "{loc_file}"
+    exit {locations_rc}
+    ;;
+  "beta quotas info list "*)
+    [[ -s "{quota_err}" ]] && cat "{quota_err}" >&2
+    cat "{quota_file}"
+    exit {quotas_rc}
+    ;;
+  "netapp storage-pools list "*)
+    [[ -s "{pools_err}" ]] && cat "{pools_err}" >&2
+    cat "{pools_file}"
+    exit {pools_rc}
+    ;;
+  "compute instances bulk create "*)
+    exit 0
+    ;;
+  "compute instances list "*)
+    echo "test-123456-01"
+    ;;
+  "compute instances delete "*)
+    exit 0
+    ;;
+  *)
+    echo "unexpected gcloud call: $*" >&2
+    exit 1
+    ;;
+esac
+"""
+            )
+        os.chmod(gcloud_stub, 0o755)
+
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        script_path = os.path.join(
+            repo_dir, "tools", "cloud-build", "find_available_zone.sh"
+        )
+        env = dict(
+            os.environ,
+            PATH=f"{bin_dir}:{os.environ['PATH']}",
+            PROJECT_ID="test-project",
+            BUILD_ID="123456abcdef",
+            INSTANCE_PREFIX="test",
+            OPTIONS_GCS_PATH="gs://bucket/options.txt",
+            NUM_NODES="1",
+            MIN_NODES="1",
+        )
+        for var in (
+            "EXCLUDE_ZONES",
+            "LUSTRE_EXCLUDE_ZONES",
+            "CHECK_FILESTORE",
+            "CHECK_LUSTRE",
+            "CHECK_NETAPP",
+            "REQUIRED_NETAPP_GB",
+            "REQUIRED_CPU_QUOTA",
+            "CPU_QUOTA_METRIC",
+            "ENABLE_SPOT_FALLBACK",
+            "PROBE_STANDARD_ONLY",
+        ):
+            env.pop(var, None)
+        env.update(extra_env)
+        res = subprocess.run(
+            ["bash", script_path],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        gcloud_log = ""
+        if os.path.exists(log_file):
+            with open(log_file, "r", encoding="utf-8") as f:
+                gcloud_log = f.read()
+        return res, gcloud_log
+
+    def test_find_available_zone_arm64_image_selection(self):
+        """ARM64 probes (t2a/c4a) use debian-12-arm64; x86 probes omit image flags."""
+        for machine_type in ("c4a-standard-4", "t2a-standard-4"):
+            res, gcloud_log = self._run_find_available_zone(
+                zones=["us-central1-a"],
+                extra_env={
+                    "MACHINE_TYPE": machine_type,
+                    "IMAGE_FAMILY": "ignored-family",
+                    "IMAGE_PROJECT": "ignored-project",
+                },
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("--image-family=debian-12-arm64", gcloud_log)
+            self.assertIn("--image-project=debian-cloud", gcloud_log)
+            self.assertNotIn("ignored-family", gcloud_log)
+
+        res_x86, log_x86 = self._run_find_available_zone(
+            zones=["us-central1-a"],
+            extra_env={"MACHINE_TYPE": "n2-standard-2"},
+        )
+        self.assertEqual(res_x86.returncode, 0, res_x86.stderr)
+        self.assertNotIn("--image-family=", log_x86)
+        self.assertNotIn("--image-project=", log_x86)
+
+    def test_find_available_zone_netapp_filtering_and_quota(self):
+        """NetApp exact-zone filtering, quota math, stderr isolation, and errors."""
+        # gcloud netapp locations list emits line-delimited IDs (no .metadata).
+        locations = [
+            "us-regonly",
+            "us-zero-a",
+            "us-full-a",
+            "us-ok-a",
+            "us-ok-b",
+        ]
+        quotas = [
+            {
+                "dimensionsInfos": [
+                    # Proto3-omitted zero exact match must override fallback.
+                    {"dimensions": {"region": "us-zero"}, "details": {}},
+                    {
+                        "applicableLocations": ["us-zero"],
+                        "details": {"value": "20000"},
+                    },
+                    # Mixed finite and -1 must use conservative finite min (25600).
+                    {
+                        "dimensions": {"region": "us-full"},
+                        "details": {"value": "25600"},
+                    },
+                    {
+                        "dimensions": {"region": "us-full"},
+                        "details": {"value": "-1"},
+                    },
+                    # Sufficient after summing regional + zonal FLEX pools only.
+                    {
+                        "dimensions": {"region": "us-ok"},
+                        "details": {"value": "16384"},
+                    },
+                ]
+            }
+        ]
+        pools = [
+            {
+                "name": "projects/p/locations/us-full/storagePools/reg",
+                "serviceLevel": "FLEX",
+                "capacityGib": "10000",
+            },
+            {
+                "name": "projects/p/locations/us-full-a/storagePools/zonal",
+                "serviceLevel": "FLEX",
+                "capacityGib": "10000",
+            },
+            {
+                "name": "projects/p/locations/us-ok-b/storagePools/zonal",
+                "serviceLevel": "FLEX",
+                "capacityGib": "4096",
+            },
+            {
+                "name": "projects/p/locations/us-ok/storagePools/std",
+                "serviceLevel": "STANDARD",
+                "capacityGib": "50000",
+            },
+        ]
+        res, gcloud_log = self._run_find_available_zone(
+            zones=[
+                "us-ok-a",
+                "us-regonly-a",
+                "us-zero-a",
+                "us-full-a",
+                "us-ok-b",
+            ],
+            extra_env={
+                "MACHINE_TYPE": "n2-standard-2",
+                "CHECK_NETAPP": "true",
+                "REQUIRED_NETAPP_GB": "6144",
+                "EXCLUDE_ZONES": "us-ok-a",
+            },
+            locations=locations,
+            quotas=quotas,
+            pools=pools,
+            # Stderr warnings on exit 0 must not corrupt stdout IDs or JSON.
+            locations_stderr="WARNING: transient location warning\n",
+            quotas_stderr="WARNING: beta quota API notice\n",
+            pools_stderr="WARNING: The following locations were unreachable: asia-east9\n",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Deploying in ZONE: us-ok-b, MODEL: SPOT", res.stdout)
+        self.assertIn(
+            "Skipping us-regonly-a - NetApp Volumes not available in this zone.",
+            res.stdout,
+        )
+        self.assertIn("for us-zero is explicitly 0", res.stdout)
+        self.assertIn(
+            "Insufficient NetApp quota (FLEX/FlexStoragePoolCapacityGiBPerRegion) in us-full",
+            res.stdout,
+        )
+        log_lines = gcloud_log.splitlines()
+        self.assertEqual(
+            log_lines.count(
+                "netapp locations list --project=test-project --format=value(locationId)"
+            ),
+            1,
+            gcloud_log,
+        )
+        self.assertEqual(
+            sum(
+                1
+                for line in log_lines
+                if "quotaId=FlexStoragePoolCapacityGiBPerRegion" in line
+            ),
+            1,
+            gcloud_log,
+        )
+        self.assertEqual(
+            sum(1 for line in log_lines if "--location=-" in line),
+            1,
+            gcloud_log,
+        )
+
+        # All-negative quota (-1) represents unlimited capacity.
+        res_unlim, _ = self._run_find_available_zone(
+            zones=["us-unlim-a"],
+            extra_env={
+                "MACHINE_TYPE": "n2-standard-2",
+                "CHECK_NETAPP": "true",
+                "REQUIRED_NETAPP_GB": "6144",
+            },
+            locations=["us-unlim-a"],
+            quotas=[
+                {
+                    "dimensionsInfos": [
+                        {
+                            "dimensions": {"region": "us-unlim"},
+                            "details": {"value": "-1"},
+                        }
+                    ]
+                }
+            ],
+        )
+        self.assertEqual(res_unlim.returncode, 0, res_unlim.stderr)
+        self.assertIn("Deploying in ZONE: us-unlim-a, MODEL: SPOT", res_unlim.stdout)
+
+        # Fail-closed when netapp locations list exits non-zero.
+        res_loc_err, _ = self._run_find_available_zone(
+            zones=["us-central1-b"],
+            extra_env={
+                "MACHINE_TYPE": "n2-standard-2",
+                "CHECK_NETAPP": "true",
+                "REQUIRED_NETAPP_GB": "6144",
+            },
+            locations_stderr="ERROR: permission denied\n",
+            locations_rc=1,
+        )
+        self.assertEqual(res_loc_err.returncode, 1)
+        self.assertIn(
+            "ERROR: Failed to fetch available NetApp locations: ERROR: permission denied",
+            res_loc_err.stderr,
+        )
+        self.assertNotIn("Couldn't find a zone to deploy", res_loc_err.stdout + res_loc_err.stderr)
+
+        # Fail-fast when netapp locations list exits 0 with empty output.
+        res_loc_empty, _ = self._run_find_available_zone(
+            zones=["us-central1-b"],
+            extra_env={
+                "MACHINE_TYPE": "n2-standard-2",
+                "CHECK_NETAPP": "true",
+                "REQUIRED_NETAPP_GB": "6144",
+            },
+            locations=[],
+        )
+        self.assertEqual(res_loc_empty.returncode, 1)
+        self.assertIn("ERROR: No NetApp locations returned.", res_loc_empty.stderr)
+        self.assertNotIn(
+            "Couldn't find a zone to deploy",
+            res_loc_empty.stdout + res_loc_empty.stderr,
+        )
+
+        # Fail-open with WARN when quota or storage-pools API fails.
+        res_quota_err, _ = self._run_find_available_zone(
+            zones=["us-central1-b"],
+            extra_env={
+                "MACHINE_TYPE": "n2-standard-2",
+                "CHECK_NETAPP": "true",
+                "REQUIRED_NETAPP_GB": "6144",
+            },
+            locations=["us-central1-b"],
+            quotas_stderr="ERROR: quota backend down\n",
+            quotas_rc=1,
+        )
+        self.assertEqual(res_quota_err.returncode, 0, res_quota_err.stderr)
+        self.assertIn("WARN: Failed to fetch NetApp quota info", res_quota_err.stderr)
+        self.assertIn("Deploying in ZONE: us-central1-b, MODEL: SPOT", res_quota_err.stdout)
+
+        res_pools_err, _ = self._run_find_available_zone(
+            zones=["us-central1-b"],
+            extra_env={
+                "MACHINE_TYPE": "n2-standard-2",
+                "CHECK_NETAPP": "true",
+                "REQUIRED_NETAPP_GB": "6144",
+            },
+            locations=["us-central1-b"],
+            quotas=[
+                {
+                    "dimensionsInfos": [
+                        {
+                            "applicableLocations": ["us-central1"],
+                            "details": {"value": "25600"},
+                        }
+                    ]
+                }
+            ],
+            pools_stderr="ERROR: pools backend down\n",
+            pools_rc=1,
+        )
+        self.assertEqual(res_pools_err.returncode, 0, res_pools_err.stderr)
+        self.assertIn("WARN: Failed to list NetApp storage pools", res_pools_err.stderr)
+        self.assertIn("Deploying in ZONE: us-central1-b, MODEL: SPOT", res_pools_err.stdout)
+
+    def test_find_available_zone_probe_standard_only(self):
+        """PROBE_STANDARD_ONLY=true skips SPOT and probes STANDARD directly."""
+        res, gcloud_log = self._run_find_available_zone(
+            zones=["us-central1-a"],
+            extra_env={
+                "MACHINE_TYPE": "g2-standard-4",
+                "PROBE_STANDARD_ONLY": "true",
+                "ENABLE_SPOT_FALLBACK": "true",
+            },
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Deploying in ZONE: us-central1-a, MODEL: STANDARD", res.stdout)
+        self.assertIn("--provisioning-model=STANDARD", gcloud_log)
+        self.assertIn("--on-host-maintenance=TERMINATE", gcloud_log)
+        self.assertNotIn("--provisioning-model=SPOT", gcloud_log)
+
+        for build_name in ("ml-gke.yaml", "ml-gke-e2e.yaml"):
+            _, job_cfg = self._render_build_job_yaml(build_name)
+            runner = next(
+                c
+                for c in job_cfg["spec"]["template"]["spec"]["containers"]
+                if c["name"] == "runner"
+            )
+            runner_env = {e["name"]: e["value"] for e in runner["env"]}
+            self.assertEqual(runner_env.get("PROBE_STANDARD_ONLY"), "true", build_name)
+            self.assertNotIn("ENABLE_SPOT_FALLBACK", runner_env, build_name)
+
+    def test_gke_storage_build_pinned_to_us_central1_b(self):
+        """gke-storage.yaml stays pinned to pre-existing pools in us-central1-b."""
+        _, job_cfg = self._render_build_job_yaml("gke-storage.yaml")
+        self.assertEqual(job_cfg["metadata"]["name"], "gke-storage-0d6ef4")
+
+        runner = next(
+            c
+            for c in job_cfg["spec"]["template"]["spec"]["containers"]
+            if c["name"] == "runner"
+        )
+        runner_env = {e["name"]: e["value"] for e in runner["env"]}
+        self.assertNotIn("OPTIONS_GCS_PATH", runner_env)
+        runner_script = runner["args"][0]
+        syntax_res = subprocess.run(
+            ["bash", "-n"],
+            input=runner_script,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(syntax_res.returncode, 0, syntax_res.stderr)
+        self.assertNotIn("wait_for_available_zone.sh", runner_script)
+        self.assertIn(
+            "gcloud compute storage-pools describe test-pool-balanced "
+            "--project=test-project --zone=us-central1-b",
+            runner_script,
+        )
+        self.assertIn(
+            "gcloud compute storage-pools describe test-pool-throughput "
+            "--project=test-project --zone=us-central1-b",
+            runner_script,
+        )
+        self.assertIn(
+            "--extra-vars=\"hyperdisk_balanced_pool=test-pool-balanced "
+            "hyperdisk_throughput_pool=test-pool-throughput\"",
+            runner_script,
+        )
+
+    def test_gke_managed_hyperdisk_pins_system_node_pool(self):
+        """gke-managed-hyperdisk.yaml pins system pool type and single zone."""
+        _, job_cfg = self._render_build_job_yaml("gke-managed-hyperdisk.yaml")
+        self.assertEqual(job_cfg["metadata"]["name"], "gke-managed-hyperdisk-0d6ef4")
+
+        runner = next(
+            c
+            for c in job_cfg["spec"]["template"]["spec"]["containers"]
+            if c["name"] == "runner"
+        )
+        runner_env = {e["name"]: e["value"] for e in runner["env"]}
+        self.assertEqual(runner_env.get("REQUIRED_CPU_QUOTA"), "10")
+        self.assertEqual(runner_env.get("CPU_QUOTA_METRIC"), "N2D_CPUS")
+
+        runner_script = runner["args"][0]
+        syntax_res = subprocess.run(
+            ["bash", "-n"],
+            input=runner_script,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(syntax_res.returncode, 0, syntax_res.stderr)
+
+        # Execute the rendered inline PyYAML edit against a temp copy of the blueprint.
+        match = re.search(
+            r"python3 -c '\n(.*?)\n' \"\$SG_EXAMPLE\"",
+            runner_script,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "Inline PyYAML rewrite not found")
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        src_bp = os.path.join(repo_dir, "examples", "gke-managed-hyperdisk.yaml")
+        tmp_bp = os.path.join(self.test_dir, "gke-managed-hyperdisk.yaml")
+        shutil.copyfile(src_bp, tmp_bp)
+
+        subprocess.run(
+            ["python3", "-c", match.group(1), tmp_bp],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with open(tmp_bp, "r", encoding="utf-8") as f:
+            updated_bp = yaml.safe_load(f)
+        gke_cluster = next(
+            m
+            for g in updated_bp["deployment_groups"]
+            for m in g["modules"]
+            if m["id"] == "gke_cluster"
+        )
+        self.assertEqual(
+            gke_cluster["settings"]["system_node_pool_machine_type"],
+            "n2d-standard-4",
+        )
+        self.assertEqual(
+            gke_cluster["settings"]["system_node_pool_zones"],
+            ["$(vars.zone)"],
+        )
 
 
 if __name__ == "__main__":

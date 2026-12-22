@@ -34,6 +34,9 @@ deployment_groups:
   # One service account per Slurm role. Their emails are passed to the LLDAP
   # module (client_service_accounts) so the nodes can read the LDAPS CA
   # certificate and the bind password from Secret Manager.
+  # No project-wide storage.objectViewer: it would let every node, and so every
+  # LDAP user, read the LLDAP backup bucket, whose archives hold the database
+  # and key material. The Slurm modules grant read access to their own bucket.
   - id: controller_sa
     source: modules/project/service-account
     settings:
@@ -43,7 +46,6 @@ deployment_groups:
       project_roles:
       - compute.instanceAdmin.v1
       - iam.serviceAccountUser
-      - storage.objectViewer
       - logging.logWriter
       - monitoring.metricWriter
 
@@ -56,7 +58,6 @@ deployment_groups:
       project_roles:
       - logging.logWriter
       - monitoring.metricWriter
-      - storage.objectViewer
 
   - id: compute_sa
     source: modules/project/service-account
@@ -67,7 +68,6 @@ deployment_groups:
       project_roles:
       - logging.logWriter
       - monitoring.metricWriter
-      - storage.objectViewer
 
   - id: lldap
     source: community/modules/security/lldap-server
@@ -101,21 +101,24 @@ deployment_groups:
       # 200 seconds (SSSD install, lookup check) must stay below the
       # *_startup_scripts_timeout values of the controller (900).
       client_secret_wait_seconds: 600
-      # For a throwaway test deployment, uncomment both lines so that
-      # `gcluster destroy` can delete the VM and the data disk:
+      # For a throwaway test deployment, uncomment these lines so that
+      # `gcluster destroy` can delete the VM and the data disk, and leaves no
+      # backup bucket or final snapshot to clean up by hand:
       # deletion_protection: false
       # data_disk_deletion_policy: DELETE
+      # enable_backups: false
+      # data_disk_snapshot_before_destroy: false
 
   # `use: [lldap]` sets startup_script (nodeset, login) and
   # controller_startup_script (controller) to the LDAP client setup script.
+  # `use: [<role>_sa]` sets service_account_email.
   - id: compute_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
-    use: [network, lldap]
+    use: [network, compute_sa, lldap]
     settings:
       node_count_dynamic_max: 4
       machine_type: n2-standard-2
       allow_automatic_updates: false
-      service_account_email: $(compute_sa.service_account_email)
 
   - id: compute_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
@@ -126,22 +129,21 @@ deployment_groups:
 
   - id: slurm_login
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
-    use: [network, lldap]
+    use: [network, login_sa, lldap]
     settings:
       machine_type: n2-standard-4
       enable_login_public_ips: false
-      service_account_email: $(login_sa.service_account_email)
 
   - id: slurm_controller
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     use:
     - network
+    - controller_sa
     - compute_partition
     - slurm_login
     - lldap
     settings:
       enable_controller_public_ips: false
-      service_account_email: $(controller_sa.service_account_email)
       # Installing SSSD and waiting for the LLDAP VM can exceed the
       # 300 second default.
       controller_startup_scripts_timeout: 900

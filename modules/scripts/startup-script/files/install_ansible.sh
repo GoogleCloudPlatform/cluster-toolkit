@@ -14,7 +14,7 @@
 # limitations under the License.
 
 set -ex
-REQ_PYTHON3_VERSION=9
+REQ_PYTHON3_VERSION=12
 
 # Path to hashed requirements file
 BUILD_TOOLS_REQ_FILE="$(dirname "$0")/build-tools.txt"
@@ -37,29 +37,21 @@ install_python_deps() {
 	fi
 }
 
-# Gets the name of the python executable for python starting with python3, then
-# checking python. Sets the variable to an empty string if neither are found.
+# Returns 0 if $1 is an executable Python interpreter of version >= 3.${REQ_PYTHON3_VERSION}.
+is_supported_python() {
+	[ -x "$1" ] && "$1" -c "import sys; sys.exit(0 if sys.version_info >= (3, ${REQ_PYTHON3_VERSION}) else 1)" >/dev/null 2>&1
+}
+
+# Sets python_path to the first available Python >= 3.${REQ_PYTHON3_VERSION}, or empty string if none found.
 get_python_path() {
+	for candidate in python3 "python3.${REQ_PYTHON3_VERSION}" python; do
+		candidate_path=$(command -v "${candidate}" 2>/dev/null || true)
+		if is_supported_python "${candidate_path}"; then
+			python_path="${candidate_path}"
+			return 0
+		fi
+	done
 	python_path=""
-	if command -v python3 1>/dev/null; then
-		python_path=$(command -v python3)
-	elif command -v python 1>/dev/null; then
-		python_path=$(command -v python)
-	fi
-}
-
-# Returns the python major version. If provided, it will use the first argument
-# as the python executable, otherwise it will default to simply "python".
-get_python_major_version() {
-	python_path=${1:-python}
-	python_major_version=$(${python_path} -c "import sys; print(sys.version_info.major)")
-}
-
-# Returns the python minor version. If provided, it will use the first argument
-# as the python executable, otherwise it will default to simply "python".
-get_python_minor_version() {
-	python_path=${1:-python}
-	python_minor_version=$(${python_path} -c "import sys; print(sys.version_info.minor)")
 }
 
 # Install python3 with the yum package manager. Updates python_path to the
@@ -158,16 +150,17 @@ main() {
 
 	# Get the python3 executable, or install it if not found
 	get_python_path
-	get_python_major_version "${python_path}"
-	get_python_minor_version "${python_path}"
-	if [ "${python_path}" = "" ] || [ "${python_major_version}" = "2" ] || [ "${python_minor_version}" -lt "${REQ_PYTHON3_VERSION}" ]; then
+	if [ -z "${python_path}" ]; then
 		if ! install_python3; then
 			return 1
 		fi
-		get_python_major_version "${python_path}"
-		get_python_minor_version "${python_path}"
 	else
 		install_python_deps
+	fi
+
+	if ! is_supported_python "${python_path}"; then
+		echo "Error: Python 3.${REQ_PYTHON3_VERSION} or later is required, but no compatible Python installation is available." >&2
+		return 1
 	fi
 
 	# Install OS-packaged pip
@@ -177,7 +170,20 @@ main() {
 		fi
 	fi
 
-	# Create pip virtual environment for Cluster Toolkit
+	# Create pip virtual environment for Cluster Toolkit.
+	# Recreate if an existing venv was built with Python older than 3.12.
+	if [ -z "${venv_path}" ] || [ "${venv_path}" = "/" ]; then
+		echo "Error: Invalid virtual environment path: ${venv_path}" >&2
+		return 1
+	fi
+	venv_path="${venv_path%/}"
+	if [ -d "${venv_path}" ] && ! is_supported_python "${venv_path}/bin/python3"; then
+		if [ ! -f "${venv_path}/pyvenv.cfg" ] && [ -n "$(ls -A "${venv_path}" 2>/dev/null)" ]; then
+			echo "Error: Refusing to delete non-empty non-venv directory: ${venv_path}" >&2
+			return 1
+		fi
+		rm -rf "${venv_path}"
+	fi
 	${python_path} -m venv "${venv_path}" --copies
 	venv_python_path=${venv_path}/bin/python3
 

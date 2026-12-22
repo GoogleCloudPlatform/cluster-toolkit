@@ -1,0 +1,13 @@
+{
+  "schema_version": "v1",
+  "timestamp": "",
+  "journey_id": "",
+  "report_type": "PASS_REPORT",
+  "journey_status": "CLOSED",
+  "latest_detection_result": {
+    "status": "HEALTHY",
+    "pass_count": 100,
+    "no_result_count": 0,
+    "fail_count": 0
+  }
+}

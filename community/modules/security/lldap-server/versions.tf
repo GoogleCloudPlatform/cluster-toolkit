@@ -28,7 +28,7 @@ terraform {
     }
   }
   provider_meta "google" {
-    module_name = "blueprints/terraform/hpc-toolkit:lldap-server/v1.104.0"
+    module_name = "blueprints/terraform/hpc-toolkit:lldap-server/v1.111.0"
   }
 
   required_version = ">= 1.12.2"

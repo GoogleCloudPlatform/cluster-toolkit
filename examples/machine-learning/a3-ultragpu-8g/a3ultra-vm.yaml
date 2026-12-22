@@ -18,21 +18,31 @@ blueprint_name: a3ultra-vm-instance
 
 vars:
   project_id: # supply project ID
-  deployment_name: a3ultra-vm-instance
+  deployment_name: a3ultra-vm-instance # 3-27 chars so <deployment_name>-vm stays <= 30 chars
   region: # supply region
   zone: # supply zone
   a3u_reservation_name: # supply reservation name
   number_of_vms: 2
   a3u_provisioning_model: RESERVATION_BOUND
   instance_image:
-    project: ubuntu-os-accelerator-images
-    name: ubuntu-accelerator-2204-amd64-with-nvidia-570-v20260210
+    project: advanced-compute-images
+    family: aci-gpu-u2404-cuda-132-nvidia-595-amd64
   net0_range: 192.168.0.0/19
   net1_range: 192.168.64.0/18
   filestore_ip_range: 192.168.32.0/29
   rdma_net_range: 192.168.128.0/18
   hostname_prefix: $(vars.deployment_name)-beowulf
   base_network_name: $(vars.deployment_name)
+
+  # Optional overrides (defaults shown)
+  # Size in GB of the /home Filestore instance.
+  homefs_size_gb: 2560
+  # Off by default; set to true to install and start diagon-daemon.service at
+  # boot and grant Google Cloud ML Diagnostics IAM permissions.
+  # VMs always use a dedicated service account (<deployment_name>-vm) instead of
+  # the default Compute Engine service account; workloads relying on extra
+  # default service account permissions need those roles added to vm_sa.
+  enable_ml_diagnostics_daemon: false
 
 deployment_groups:
 - group: primary
@@ -89,30 +99,47 @@ deployment_groups:
     use: [a3ultra-net-0]
     settings:
       filestore_tier: BASIC_SSD
-      size_gb: 2560
+      size_gb: $(vars.homefs_size_gb)
       local_mount: /home
       reserved_ip_range: $(vars.filestore_ip_range)
     outputs:
     - network_storage
 
+  - id: vm_sa
+    source: modules/project/service-account
+    settings:
+      name: vm
+      project_roles: >-
+        $(concat(["logging.logWriter", "monitoring.metricWriter"],
+        vars.enable_ml_diagnostics_daemon ? ["hypercomputecluster.editor"] : []))
+      conditional_project_roles:
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.objectUser
+        title: ml-diagnostics-default-bucket
+        description: Read, write, and delete objects in default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.bucketViewer
+        title: ml-diagnostics-default-bucket
+        description: Inspect default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
+
   - id: startup-script
     source: modules/scripts/startup-script
     settings:
+      enable_ml_diagnostics_daemon: $(vars.enable_ml_diagnostics_daemon)
+      bucket_viewers: [$(vm_sa.service_account_iam_email)]
       configure_ssh_host_patterns:
       - $(vars.hostname_prefix)-*
-      runners:
-      - type: shell
-        destination: install-cuda-toolkit.sh
-        content: |
-          #!/bin/bash
-          set -e -o pipefail
-          add-nvidia-repositories -y
-          apt install -y cuda-toolkit-12-8
 
   - id: a3ultra-vms
     source: modules/compute/vm-instance
-    use: [startup-script, homefs]
+    use: [startup-script, homefs, vm_sa]
     settings:
+      # Hardware-locked: the multi-NIC RDMA/GPUDirect networking and accelerator
+      # settings in this blueprint are specific to this shape. To use a different
+      # accelerator or machine series, switch to the matching blueprint in examples/
+      # (run './gcluster explain' to find it) instead of changing machine_type here.
       machine_type: a3-ultragpu-8g
       instance_count: $(vars.number_of_vms)
       name_prefix: $(vars.hostname_prefix)

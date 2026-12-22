@@ -50,7 +50,8 @@ This section guides you through the cluster creation process, ensuring that your
     gcloud storage buckets create gs://BUCKET_NAME \
     --default-storage-class=STANDARD \
     --location=COMPUTE_REGION \
-    --uniform-bucket-level-access
+    --uniform-bucket-level-access \
+    --public-access-prevention
     gcloud storage buckets update gs://BUCKET_NAME --versioning
     ```
 
@@ -65,16 +66,17 @@ This section guides you through the cluster creation process, ensuring that your
    * `region`: the compute region for the cluster (e.g., `us-central2`).
    * `zone`: the compute zone for the TPUs (e.g., `us-central2-b`).
    * `num_slices`: the number of TPU slices to create.
-   * `machine_type`: the machine type of the TPU (e.g., `ct4p-hightpu-4t`).
+   * `compute_machine_type`: the machine type of the TPU (e.g., `ct4p-hightpu-4t`).
    * `tpu_topology`: the TPU placement topology for the pod slice node pool (e.g., `2x2x2`).
    * `authorized_cidr`: The IP address range that you want to allow to connect with the cluster. This CIDR block must include the IP address of the machine running Terraform.
+   * `reservation`: The name of the Compute Engine reservation for the TPU v4 nodes.
    * `user_namespace`: The Kubernetes service account namespace where your TPU workloads will run (defaults to `default`).
 
-    > **Note:** The `static_node_count` is automatically calculated from `machine_type`, `num_slices` and `tpu_topology`. It is derived using the formula: `(total_chips_in_topology / chips_per_machine)`. For `2x2x2` (8 chips) on `ct4p-hightpu-4t` (4 chips/node), it will create 2 nodes.
+    > **Note:** The `static_node_count` is automatically calculated from `compute_machine_type`, `num_slices` and `tpu_topology`. It is derived using the formula: `(total_chips_in_topology / chips_per_machine)`. For `2x2x2` (8 chips) on `ct4p-hightpu-4t` (4 chips/node), it will create 2 nodes.
 
    To modify advanced settings, edit `examples/gke-tpu-v4/gke-tpu-v4.yaml`.
 
-1. To utilize spot instances, add `spot: true` in `gke-tpu-v4-deployment.yaml`.
+1. To utilize Spot VMs instead of a reservation, add `spot: true` under `gke-tpu-v4-pool.settings` in `examples/gke-tpu-v4/gke-tpu-v4.yaml` and comment out or remove the `reservation_affinity` block (as well as `reservation:` in `vars:`).
 
 1. Generate [Application Default Credentials (ADC)](https://cloud.google.com/docs/authentication/provide-credentials-adc#google-idp) to provide access to Terraform.
 
@@ -171,8 +173,10 @@ Submit the job to your live GKE cluster:
   --pathways \
   --pathways-gcs-location gs://YOUR_COORDINATION_BUCKET/pathways-scratch \
   --image us-docker.pkg.dev/cloud-tpu-images/jax-ai-image/tpu:latest \
-  --command "pip install -U jax jaxlib pathwaysutils && python -c 'import pathwaysutils; pathwaysutils.initialize(); import jax; print(\"JAX Device count:\", jax.device_count())'"
+  --command "pip install -U jax jaxlib && python -c 'import jax; print(\"JAX Device count:\", jax.device_count())'"
 ```
+
+*Note: `gcluster job submit --pathways` automatically sets `JAX_PLATFORMS=proxy` and `JAX_BACKEND_TARGET=grpc://localhost:29000` for JAX's built-in `'proxy'` backend. `pathwaysutils.initialize()` is only needed for Pathways-specific features (such as Orbax checkpoint persistence or profiling) and, if used, must be called before `jax.devices()`.*
 
 ### 3. Monitor and Manage the Job
 
@@ -193,6 +197,18 @@ Submit the job to your live GKE cluster:
    ```sh
    ./gcluster job cancel pathways-job-v4
    ```
+
+## Configuring ML Diagnostics
+
+[Google Cloud ML Diagnostics](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) is enabled by default (`enable_ml_diagnostics: true` on `gke-tpu-v4-cluster`, requiring GKE `1.35.0-gke.3065000` or higher). See the [SDK documentation](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/sdk) or the [ML Diagnostics Sample Workload Test README](../gke-tpu-v6e/ml-diagnostics-sample-workload-test/README.md) to run an instrumented job.
+
+### Optional: Google Cloud ML Diagnostics daemon
+
+`gke-tpu-v4.yaml` leaves `enable_ml_diagnostics_daemon: false` and `version_prefix: "1.35."` by default because TPU v4 (`ct4p-hightpu-4t`) runs in `us-central2`, where the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) is not yet supported (including for profiling). For setup details and the latest updates, see the [ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) and [ML Diagnostics with Cluster Toolkit](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/cluster-toolkit).
+
+* Leave `enable_ml_diagnostics_daemon: false` (the default) while `us-central2` is unsupported; if you need to opt in later, set `enable_ml_diagnostics_daemon: true` in the `vars` section of `examples/gke-tpu-v4/gke-tpu-v4-deployment.yaml` and keep `enable_ml_diagnostics: true` on `gke-tpu-v4-cluster`. Use `ml_diagnostics_daemon_image` on the same module to pin or mirror the image.
+* For new clusters on `gke-tpu-v4.yaml`, `version_prefix` in the `gke-tpu-v4-cluster` module settings defaults to `"1.35."`. Workload Monitoring (GA) and Auto-Capture (Preview; requires project allowlisting) require GKE `1.36.4-gke.1247000` or higher; to change the version prefix on a new cluster, edit `version_prefix` in the `gke-tpu-v4-cluster` module settings of `examples/gke-tpu-v4/gke-tpu-v4.yaml`.
+* For required APIs, Observability Analytics setup, bucket-scoped IAM roles, the reserved `diagon` namespace, networking prerequisites, and `kubectl` verification commands, see [Google Cloud ML Diagnostics daemon](../gke-tpu-7x/README.md#google-cloud-ml-diagnostics-daemon).
 
 ## Tear down the cluster
 

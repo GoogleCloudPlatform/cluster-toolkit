@@ -85,6 +85,16 @@ locals {
         - Ensure your workload pods use the Kubernetes Service Account configured with Workload Identity: '${local.k8s_service_account_name}'.
     EOT
   )
+
+  mldiagnostics_daemon_message = !var.enable_ml_diagnostics_daemon ? "" : trimspace(
+    <<-EOT
+      Google Cloud ML Diagnostics daemon has been deployed:
+        - DaemonSet 'diagon-daemon' is deployed in namespace 'diagon' (targeting x86 GPU and TPU nodes with image '${var.ml_diagnostics_daemon_image}').
+        - Verify daemon health: kubectl logs -n diagon ds/diagon-daemon --tail=50
+        - Ensure the '_Default' log bucket has Log Analytics enabled and the node pool service account has 'roles/storage.objectUser' and 'roles/storage.bucketViewer' on the project's ML Diagnostics buckets ('diagon-<project_number>-<region>-*') for daemon profile uploads.
+        - Workload Monitoring and Auto-Capture require GKE ${local.mldiagnostics_daemon_wlm_minimum_version} or higher.
+    EOT
+  )
 }
 
 output "instructions" {
@@ -100,6 +110,8 @@ output "instructions" {
       ${local.kubernetes_service_account_message}
 
       ${local.mldiagnostics_message}
+
+      ${local.mldiagnostics_daemon_message}
     EOT
   )
 }
@@ -167,4 +179,16 @@ output "boot_disk_kms_key" {
 output "node_service_account" {
   description = "The GCP Service Account email used by the GKE node pools."
   value       = local.sa_email
+}
+
+output "mtc_service_account_member" {
+  description = "Workload Identity Federation principal of the Multi-Tier Checkpointing (MTC) driver's Kubernetes service account. Grant it object access on the MTC checkpoint bucket; it is only used when enable_multi_tier_checkpointing is true."
+  # Referencing the cluster's workload pool makes IAM grants on this principal
+  # wait for the cluster, which creates the pool in a new project.
+  value = "principal://iam.googleapis.com/projects/${data.google_project.project.number}/locations/global/workloadIdentityPools/${google_container_cluster.gke_cluster.workload_identity_config[0].workload_pool}/subject/ns/gke-managed-checkpointing/sa/gke-checkpointing-multitier-node"
+}
+
+output "enable_multi_tier_checkpointing" {
+  description = "Indicates whether High Scale Checkpointing (Multi-Tier Checkpointing) is enabled."
+  value       = var.enable_multi_tier_checkpointing
 }

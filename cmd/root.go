@@ -27,6 +27,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 
 	"github.com/go-git/go-git/v5"
@@ -79,6 +81,9 @@ func init() {
 		initTelemetry(cmd, args)
 	}
 
+	cluster.OnTelemetryProjectResolved = setTelemetryProjectID
+	job.OnTelemetryProjectResolved = setTelemetryProjectID
+
 	rootCmd.AddCommand(cluster.ClusterCmd)
 	rootCmd.AddCommand(job.JobCmd)
 }
@@ -123,7 +128,8 @@ Commit info: {{index .Annotations "commitInfo"}}
 		wrapTelemetry(child)
 	}
 
-	err := rootCmd.Execute()
+	executedCmd, err := rootCmd.ExecuteC()
+	initFallbackTelemetryOnError(executedCmd, err)
 
 	// Capture Error Code
 	exitCode := 0
@@ -149,7 +155,7 @@ Commit info: {{index .Annotations "commitInfo"}}
 
 func initTelemetry(cmd *cobra.Command, args []string) {
 	if err := config.InitUserConfig(); err == nil {
-		telemetryCollector = telemetry.NewCollector(cmd, args, InstallationMode)
+		telemetryCollector = telemetry.NewCollector(cmd, telemetryArgs(args), telemetryInstallationMode())
 		userConfigExists = true
 
 		// Register the fatal hook to flush telemetry on hard failures
@@ -161,6 +167,70 @@ func initTelemetry(cmd *cobra.Command, args []string) {
 				}
 			}
 		}
+	}
+}
+
+// telemetryInstallationMode returns telemetry.PIP when the running gcluster
+// was installed with pip, uv or pipx (see installedShareDir), and the
+// installation mode set at build time otherwise. The wheels reuse the release
+// binaries, which are built as BINARY, so pip installs are detected here.
+func telemetryInstallationMode() string {
+	if installedShareDir() != "" {
+		return telemetry.PIP
+	}
+	return InstallationMode
+}
+
+// telemetryArgs returns args with an example path like examples/hpc-slurm.yaml
+// replaced by the file gcluster will use (see resolveBlueprintPath), so
+// telemetry reads the same blueprint outside a checkout. It doesn't log;
+// resolveBlueprintPath does that once. args itself is not changed.
+func telemetryArgs(args []string) []string {
+	if len(args) == 0 {
+		return args
+	}
+	if _, err := os.Lstat(args[0]); err == nil {
+		return args
+	}
+	found, ok := findExample(args[0])
+	if !ok {
+		return args
+	}
+	args = slices.Clone(args)
+	args[0] = found
+	return args
+}
+
+func initFallbackTelemetryOnError(executedCmd *cobra.Command, err error) {
+	if err == nil || telemetryCollector != nil {
+		return
+	}
+	if executedCmd == nil {
+		executedCmd = rootCmd
+	}
+	if shouldSkipFallbackTelemetry(executedCmd) {
+		return
+	}
+	initTelemetry(executedCmd, executedCmd.Flags().Args())
+}
+
+func shouldSkipFallbackTelemetry(cmd *cobra.Command) bool {
+	name := cmd.Name()
+	if name == "help" || strings.HasPrefix(name, "__complete") {
+		return true
+	}
+	return cmd == telemetryCmd || cmd.Parent() == telemetryCmd
+}
+
+func setTelemetryMetadata(key, value string) {
+	if telemetryCollector != nil {
+		telemetryCollector.SetMetadata(key, value)
+	}
+}
+
+func setTelemetryProjectID(projectID string) {
+	if telemetryCollector != nil {
+		telemetryCollector.SetProjectID(projectID)
 	}
 }
 
@@ -181,18 +251,14 @@ func wrapTelemetry(cmd *cobra.Command) {
 		if cmd.PersistentPreRunE != nil {
 			oldPreRunE := cmd.PersistentPreRunE
 			cmd.PersistentPreRunE = func(c *cobra.Command, args []string) error {
-				err := oldPreRunE(c, args)
-				if err != nil {
-					return err
-				}
 				initTelemetry(c, args)
-				return nil
+				return oldPreRunE(c, args)
 			}
 		} else if cmd.PersistentPreRun != nil {
 			oldPreRun := cmd.PersistentPreRun
 			cmd.PersistentPreRun = func(c *cobra.Command, args []string) {
-				oldPreRun(c, args)
 				initTelemetry(c, args)
+				oldPreRun(c, args)
 			}
 		}
 	}

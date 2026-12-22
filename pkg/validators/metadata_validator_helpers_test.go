@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -143,6 +143,11 @@ func (s *MetadataHelpersSuite) TestIsVarSet(c *C) {
 	c.Assert(isVarSet(nil), Equals, false)
 	c.Assert(isVarSet([]cty.Value{cty.StringVal("")}), Equals, false)
 	c.Assert(isVarSet([]cty.Value{cty.NumberIntVal(0)}), Equals, false)
+	c.Assert(isVarSet([]cty.Value{cty.NumberFloatVal(0.0)}), Equals, false)
+	c.Assert(isVarSet([]cty.Value{cty.NumberIntVal(5)}), Equals, true)
+	c.Assert(isVarSet([]cty.Value{cty.NumberIntVal(-1)}), Equals, true)
+	c.Assert(isVarSet([]cty.Value{cty.NumberIntVal(-5)}), Equals, true)
+	c.Assert(isVarSet([]cty.Value{cty.NumberFloatVal(-0.5)}), Equals, true)
 	c.Assert(isVarSet([]cty.Value{cty.BoolVal(false)}), Equals, false)
 	c.Assert(isVarSet([]cty.Value{cty.ListValEmpty(cty.String)}), Equals, false)
 	c.Assert(isVarSet([]cty.Value{cty.StringVal("foo")}), Equals, true)

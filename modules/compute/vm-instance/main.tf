@@ -31,6 +31,8 @@ locals {
   guest_accelerator = module.gpu.guest_accelerator
 
   native_fstype = []
+  # For startup_from_network_storage.tf
+  startup_script_service_account = var.service_account_email
   startup_script = local.startup_from_network_storage != null ? (
   { startup-script = local.startup_from_network_storage }) : {}
   network_storage = var.network_storage != null ? (

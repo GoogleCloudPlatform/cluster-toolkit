@@ -27,6 +27,7 @@ scripts:
 """
 
 import base64
+import http.client
 import json
 import os
 import secrets
@@ -41,7 +42,15 @@ METADATA_URL = "http://metadata.google.internal/computeMetadata/v1/"
 SECRETS_URL = "https://secretmanager.googleapis.com/v1/"
 GCS_UPLOAD_URL = "https://storage.googleapis.com/upload/storage/v1/b/"
 
+# expiry is on the time.monotonic() clock, so a wall clock step (NTP) does not
+# make a stale token look valid.
 _token_cache = {"token": None, "expiry": 0.0}
+
+# Network failures worth retrying: connection errors (URLError, including
+# DNS and refused connections), read timeouts and dropped connections, which
+# urllib raises unwrapped while reading the response.
+TRANSIENT_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError,
+                    http.client.HTTPException)
 
 
 class NotFound(Exception):
@@ -59,7 +68,7 @@ def metadata_get(path, params=None, timeout=30):
 
 
 def access_token():
-    now = time.time()
+    now = time.monotonic()
     if _token_cache["token"] and now < _token_cache["expiry"] - 60:
         return _token_cache["token"]
     body, _ = metadata_get("instance/service-accounts/default/token")
@@ -70,25 +79,35 @@ def access_token():
 
 
 def _request(method, url, data=None, headers=None, attempts=6):
-    """Authenticated request with retries on transient errors."""
+    """Authenticated request with retries on transient errors.
+
+    Retries 429 and 5xx responses and network errors, including errors while
+    getting the access token from the metadata server. On a 401 the cached
+    token is dropped and the request is retried once with a new token.
+    """
     delay = 2
+    refreshed = False
     for attempt in range(attempts):
-        hdrs = {"Authorization": "Bearer " + access_token()}
-        hdrs.update(headers or {})
-        req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
         try:
+            hdrs = {"Authorization": "Bearer " + access_token()}
+            hdrs.update(headers or {})
+            req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
             with urllib.request.urlopen(req, timeout=60) as resp:
                 return resp.read()
         except urllib.error.HTTPError as err:
             if err.code == 404:
                 raise NotFound(url) from err
+            if err.code == 401 and not refreshed:
+                refreshed = True
+                _token_cache["token"] = None
+                continue
             if err.code in (429, 500, 502, 503, 504) and attempt < attempts - 1:
                 time.sleep(delay)
                 delay = min(delay * 2, 60)
                 continue
             detail = err.read().decode("utf-8", "replace")
             raise RuntimeError(f"{method} {url}: HTTP {err.code}: {detail}") from err
-        except urllib.error.URLError as err:
+        except TRANSIENT_ERRORS as err:
             if attempt < attempts - 1:
                 time.sleep(delay)
                 delay = min(delay * 2, 60)

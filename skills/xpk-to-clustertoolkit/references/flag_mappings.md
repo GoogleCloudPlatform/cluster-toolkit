@@ -52,7 +52,7 @@ This reference provides a comprehensive mapping of commands, flags, and options 
 | `--cluster <name>` | `--cluster <name>` | Target GKE cluster name. |
 | `--project <id>` | `--project <id>` | Google Cloud project ID. |
 | `--zone <zone>` | `--location <zone>` | Google Cloud zone (e.g. `us-central1-a`). |
-| `--tpu-type <type>` | `--compute-type` + `--topology` | Hardware identifier mapped via `pkg/config/hardware.go`. |
+| `--tpu-type <type>` | `--compute-type` + `--topology` | Hardware identifier mapped via `pkg/hardware/hardware.go`. |
 | `--device-type <type>` | `--compute-type` + `--topology` | Hardware identifier (GPU or TPU). |
 | `--num-slices <n>` | `--num-slices <n>` | Number of TPU slices for multi-slice training. |
 | `--num-nodes <n>` | `--num-nodes <n>` | Node count for GPU/CPU workloads. **OMITTED** for TPU workloads (calculated from topology). |
@@ -72,7 +72,7 @@ This reference provides a comprehensive mapping of commands, flags, and options 
 | `--scheduler <name>` | `--gke-scheduler <name>` | Custom scheduler (e.g. `gke.io/topology-aware-auto`). |
 | `--use-parallel-containers=false` | `--gke-disable-parallel-containers` | Inverted boolean flag. Disables parallel container startup. |
 | `--ramdisk-directory <dir>` | `--gke-mtc-ramdisk-dir <dir>` | Directory path for Multi-Tier Checkpointing ramdisk. |
-| `--mtc-enabled` | `--gke-mtc-enabled` | Enables Multi-Tier Checkpointing sidecar/annotations. |
+| `--mtc-enabled` | `--gke-mtc-enabled` | Mounts the Multi-Tier Checkpointing RAM disk at `--gke-mtc-ramdisk-dir` and checks the cluster's MTC setup. |
 | `--wait-for-job-completion` | `--await-job-completion` | Blocks CLI until workload completes or fails. |
 | `--enable-debug-logs` | `--verbose` | Emits detailed debug logging during job submission. |
 | `--deploy-stacktrace-sidecar` | `--enable-ml-diagnostics` | Enables ML Diagnostics sidecar. |
@@ -121,7 +121,7 @@ This reference provides a comprehensive mapping of commands, flags, and options 
 | `--sub-slicing` | `enable_dynamic_slicing_for_tpus: true` (TPU 7x `vars:`) | Enables GKE Slice Controller for dynamic sub-slicing topologies. Requires GKE >= 1.35.0-gke.274500 and Kueue/JobSet. Non-7x blueprints fall back to `enable_slice_controller: true` on `gke-cluster`. Cannot be combined with `--spot`/`--flex`/`--on-demand` (see note below). |
 | `--super-slicing` | `enable_dynamic_slicing_for_tpus: true` (TPU 7x `vars:`) | Enables GKE Slice Controller for super-slicing topologies. Requires GKE >= 1.35.0-gke.274500 and Kueue/JobSet. Non-7x blueprints fall back to `enable_slice_controller: true` on `gke-cluster`. Cannot be combined with `--spot`/`--flex`/`--on-demand` (see note below). |
 | `--num-cubes <n>` | `num_slices: <n>` | xpk assigns `num_slices = num_cubes` (`xpk/src/xpk/commands/cluster.py:361`) and rejects the two being different. Only valid with `--super-slicing`. |
-| `--pathways-gce-machine-type <type>` | *(Not supported)* | Pathways CPU pool in Cluster Toolkit is hardcoded to `n4-standard-64` (`modules/scheduler/gke-cluster/main.tf:661`). |
+| `--pathways-gce-machine-type <type>` | `pathways_cpu_node_pool_machine_type: <type>` | Pathways CPU pool (`cpu-np`) in Cluster Toolkit defaults to `n4-standard-64` (`n2d-standard-64` with `enable_confidential_nodes`) and is configurable via `pathways_cpu_node_pool_machine_type`. |
 
 > [!WARNING]
 > On TPU 7x, dynamic slicing sets `accelerator_topology_mode: PROVISION_ONLY` on the node pool, which Cluster Toolkit only permits when
@@ -159,7 +159,7 @@ When migrating workload listing commands from `xpk workload list --filter-by-sta
 | XPK `--filter-by-status` Value | Cluster Toolkit `gcluster job list --status` Value |
 | :--- | :--- |
 | `RUNNING` | `Running` |
-| `QUEUED` | `Pending` |
+| `QUEUED` | `Suspended` (JobSet not yet admitted by Kueue) |
 | `SUCCESSFUL` | `Succeeded` |
 | `FAILED` | `Failed` |
 | `FINISHED` | *(Run without `--status`, or filter client-side)* |
@@ -168,7 +168,7 @@ When migrating workload listing commands from `xpk workload list --filter-by-sta
 > [!IMPORTANT]
 > The `gcluster job list --status` argument is case-sensitive and accepts **only** values in the strict allowlist (`cmd/job/list.go:35-48 (validStatuses)`):
 > `Pending`, `Running`, `Succeeded`, `Failed`, `Suspended`.
-> Passing `Success` or lowercase names produces a validation error.
+> `gcluster job list` derives status from the JobSet object, so jobs queued in Kueue report `Suspended` and admitted jobs report `Running` even while their pods are still pending (`--status Pending` currently matches nothing on GKE). Passing `Success` or lowercase names produces a validation error.
 
 ---
 

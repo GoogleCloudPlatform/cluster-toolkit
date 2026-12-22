@@ -98,7 +98,8 @@ export USER_EMAIL=<YOUR_USER_EMAIL>     # Google Cloud user email (e.g. user@exa
 And then create your GCS bucket (or skip if your bucket already exists):
 
 ```bash
-gcloud storage buckets create gs://${BUCKET_NAME} --project=${PROJECT_ID} --location=${REGION}
+gcloud storage buckets create gs://${BUCKET_NAME} --project=${PROJECT_ID} --location=${REGION} \
+    --public-access-prevention
 ```
 
 **IMPORTANT**: The bucket name has to be globally unique. If your first attempt fails, try another name.
@@ -212,8 +213,8 @@ Please open the Jupyter Notebook and follow these steps under the 'Show how chan
 2026-05-01T18:13:29Z module.show-instructions.null_resource.gcloud_commands: Creation complete after 0s [id=1881624798606908193]
 
 2026-05-01T18:13:29Z Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
-2026-05-01T18:13:29Z: Collecting terraform outputs from /home/<user>/deployment/alpha-evolve-experiment-experiment-1/show-instructions
-2026-05-01T18:13:29Z: Deployment group show-instructions contains no artifacts to export
+2026-05-01T18:13:29Z: Collecting terraform outputs from /home/<user>/deployment/ae-exp-experiment-1/instructions
+2026-05-01T18:13:29Z: Deployment group instructions contains no artifacts to export
 ```
 
 ## Run the experiment

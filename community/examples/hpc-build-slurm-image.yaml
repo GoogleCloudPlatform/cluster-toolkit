@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -21,15 +21,20 @@ vars:
   zone: us-central1-a
 
   image_build_machine_type: n2d-standard-16
-  # Rocky 8: hpc-rocky-linux-8
-  # Rocky 9: hpc-rocky-linux-9
-  build_from_image_family: hpc-rocky-linux-9
-  build_from_image_project: cloud-hpc-image-public
-  build_from_git_ref: 6.13.2
+  # Applies to both the Packer build VM and the demo cluster VMs.
+  disk_size_gb: 50
+  build_from_image_family: aci-cpu-rocky-linux-9-amd64
+  build_from_image_project: advanced-compute-images
+  build_from_git_ref: 6.13.4
   built_image_family: my-custom-slurm
   built_instance_image:
     family: $(vars.built_image_family)
     project: $(vars.project_id)
+  # Optional overrides (defaults shown)
+  # Machine type for the debug partition of the demo cluster.
+  compute_machine_type: n2d-standard-2
+  # Machine type for the controller node of the demo cluster.
+  controller_machine_type: n2d-standard-4
 
 deployment_groups:
 - group: setup
@@ -51,7 +56,7 @@ deployment_groups:
           # Slurm build will install and set python3.12 as the default python3
           dnf install -y python3.12 python3.12-pip perl-ExtUtils-MakeMaker perl-devel
           python3.12 -m pip install pip --upgrade
-          python3.12 -m pip install ansible==8.7.0
+          python3.12 -m pip install ansible==14.6.0
           export PATH=/usr/local/bin:$PATH
           ansible --version
           n=0
@@ -78,6 +83,7 @@ deployment_groups:
         content: |
           #!/bin/bash
           set -e -o pipefail
+          export PATH=/usr/local/bin:$PATH
           ansible-pull \
               -U https://github.com/GoogleCloudPlatform/slurm-gcp -C $(vars.build_from_git_ref) \
               -i localhost, --limit localhost --connection=local \
@@ -91,6 +97,7 @@ deployment_groups:
     kind: packer
     settings:
       machine_type: $(vars.image_build_machine_type)
+      disk_size: $(vars.disk_size_gb)
       source_image_family: $(vars.build_from_image_family)
       source_image_project_id: [$(vars.build_from_image_project)]
       image_family: $(vars.built_image_family)
@@ -105,7 +112,7 @@ deployment_groups:
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     use: [network]
     settings:
-      machine_type: n2d-standard-2
+      machine_type: $(vars.compute_machine_type)
       instance_image: $(vars.built_instance_image)
       allow_automatic_updates: false
 
@@ -121,5 +128,5 @@ deployment_groups:
     - network
     - debug_partition
     settings:
-      machine_type: n2d-standard-4
+      machine_type: $(vars.controller_machine_type)
       instance_image: $(vars.built_instance_image)

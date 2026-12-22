@@ -10,11 +10,9 @@ The [user guide][slurm-ug] provides detailed instructions on customizing and
 enhancing the Slurm on GCP cluster as well as recommendations on configuring the
 controller for optimal performance at different scales.
 
-[slurm\_instance\_template]: /community/modules/internal/slurm-gcp/instance_template/README.md
+[slurm\_instance\_template]: ../../internal/slurm-gcp/instance_template/README.md
 [slurm-ug]: https://goo.gle/slurm-gcp-user-guide.
 [enable\_cleanup\_compute]: #input\_enable\_cleanup\_compute
-[enable\_cleanup\_subscriptions]: #input\_enable\_cleanup\_subscriptions
-[enable\_reconfigure]: #input\_enable\_reconfigure
 
 ### Example
 
@@ -105,6 +103,7 @@ To enable High Availability:
   use:
   - network
   - homefs
+  - compute_partition
   settings:
     enable_backup_controller: true
     controller_ha_type: regional
@@ -177,6 +176,180 @@ This setup ensures that all Slurm traffic is directed exclusively to the active 
 The HA feature is **opt-in**. If `enable_backup_controller` is set to `false`
 (the default), the module deploys a standard single-controller cluster,
 preserving existing behavior.
+
+## Daemon Auto-Restart
+
+First-boot setup installs a systemd drop-in (`90-slurm-restart.conf`) for
+`slurmctld`, `slurmdbd` and `slurmrestd` on every controller, so these daemons
+restart after a crash (`Restart=on-failure`, at most 5 starts in 300 seconds).
+The limit also counts manual starts: after a crash loop, `systemctl restart` is
+refused until the 300 seconds pass, unless you first run
+`sudo systemctl reset-failed <unit>`. The drop-in is written during first-boot
+setup only, so an existing controller gets it when the controller VM is
+recreated.
+
+## Controller NFS Exports
+
+The controller shares some directories with login and compute nodes over NFS:
+the default `/home` and `/opt/apps` mounts (unless `enable_default_mounts` is
+`false`), any `network_storage` entries served by the controller, and the Slurm
+(or munge) key directory.
+
+To limit access to these shares to cluster instances, the module:
+
+* Limits NFS exports to the primary subnetwork CIDR ranges of the controller,
+  login nodes, nodesets and dynamic nodesets (`nodeset_dyn`), plus any ranges in
+  `extra_nfs_client_cidrs` and `extra_nfs_export_cidrs`. Exports are never made
+  to all hosts (`*`), and both variables accept canonical IPv4 ranges of `/8` or
+  narrower only.
+* Exports the key directory read-only.
+* Creates VPC firewall rules (when `create_nfs_firewall_rules` is `true`, the
+  default) that deny NFS traffic (TCP/UDP ports 111, 2049 and 20048) to the
+  controller from all sources at priority 999, and allow it at priority 998
+  from instances tagged with the Slurm cluster name and, when
+  `extra_nfs_client_cidrs` is non-empty, from those ranges via a separate rule
+  (`extra_nfs_export_cidrs` updates exports only and does not create a CIDR-wide
+  allow rule). The deny rule depends on the allow rules so upgrades never create
+  the deny rule before the allow rules, and is needed because the default "allow
+  internal traffic" rule created by the `vpc` module (priority 1000) admits all
+  internal traffic. Nodesets created by the `gke-nodeset` module add their own
+  priority 998 allow rule matching their GKE node network tags
+  (`node_network_tags`).
+
+The controller sets its exports during first-boot setup (and pins `rpc.mountd`
+to port `20048` via `/etc/nfs.conf.d/slurm-mountd.conf` so Debian/Ubuntu and
+Rocky images alike match the firewall rules). When the controller exports NFS
+shares to more than 128 configured clients, first-boot setup also writes
+`/etc/nfs.conf.d/slurm-nfsd.conf` to raise `rpc.nfsd` threads above the stock 8
+(one thread per 16 clients, capped at `2048` and by host RAM). Nodes of
+`schedmd-slurm-gcp-v6-nodeset-dynamic` have no configured size and are not
+counted; set the threads by hand for those (see "Existing clusters" below).
+After changing the cluster's subnetworks (for example, adding a nodeset in a
+new subnetwork),
+`extra_nfs_client_cidrs`, or `extra_nfs_export_cidrs` on a running cluster,
+re-deploy and then run this as root on the controller to update the exports:
+
+```shell
+# Optional: preview the new export list and check active TCP :2049 clients
+# (warns if any currently connected client IP would lose access; note that
+# idle NFSv3 mounts without an established TCP socket will not appear here).
+sudo /slurm/scripts/setup_network_storage.py --refresh-exports --dry-run
+
+# Apply the updated exports.
+sudo /slurm/scripts/setup_network_storage.py --refresh-exports
+```
+
+The refresh creates any newly added export directories, rewrites
+`/etc/exports.d/slurm.exports` and re-exports only if the list changed; it does
+not change permissions on existing directories.
+
+Things to check:
+
+* **Existing clusters**: first-boot setup does not run again on an existing
+  controller, and `gcluster deploy` activates the priority-999 deny firewall
+  rule immediately. Before re-deploying, regenerate the deployment directory
+  first (`./gcluster create ... -w`) so updated module wiring (such as
+  `node_network_tags` on existing `slurm-gke` setups) is applied, check
+  connected clients on the running controller
+  (`ss -Htn state established '( sport = :2049 )'`, noting that idle NFSv3
+  mounts may not have an open TCP socket), and configure
+  `extra_nfs_client_cidrs` or `create_nfs_firewall_rules: false` as needed so
+  existing clients are not cut off by the firewall during `deploy` (add ranges
+  to `extra_nfs_export_cidrs` only when clients already have firewall access
+  and only need NFS export coverage for `--refresh-exports`). When migrating a
+  CIDR from `extra_nfs_client_cidrs` to `extra_nfs_export_cidrs` on a running
+  cluster, apply the replacement tag-scoped or priority-998-or-less firewall
+  allow rule before removing the range from `extra_nfs_client_cidrs`. After
+  re-deploying, either recreate the controller, or reboot it (which loads the
+  new scripts, dropping existing TCP sockets) and then run `--refresh-exports
+  --dry-run` (which checks NFS export coverage only, not VPC firewall rules)
+  followed by `--refresh-exports` once. On existing Debian or Ubuntu controllers upgraded
+  in place, also pin `rpc.mountd` to port `20048`:
+
+  ```shell
+  sudo install -d -m 0755 /etc/nfs.conf.d && printf '[mountd]\nport = 20048\n' | sudo tee /etc/nfs.conf.d/slurm-mountd.conf && sudo systemctl restart nfs-server
+  ```
+
+  `/etc/nfs.conf.d/slurm-nfsd.conf` is also written during first-boot setup
+  only. A controller that grows past 128 clients in place gets it when the
+  controller VM is recreated, or by setting the threads by hand (one per 16
+  clients):
+
+  ```shell
+  sudo install -d -m 0755 /etc/nfs.conf.d && printf '[nfsd]\nthreads = <N>\n' | sudo tee /etc/nfs.conf.d/slurm-nfsd.conf && sudo systemctl restart nfs-server
+  ```
+
+  On HA clusters (`enable_backup_controller: true`) serving controller-hosted
+  exports, run these in-place controller steps on both the primary and backup
+  controllers.
+* **Dynamic nodesets**: `schedmd-slurm-gcp-v6-nodeset-dynamic` passes its
+  subnetwork to the controller and tags its instances with the Slurm cluster
+  name automatically. Dynamic nodes managed outside that module must carry the
+  Slurm cluster name network tag (in the controller's VPC) to pass the firewall,
+  or be listed in `extra_nfs_client_cidrs` (required if they are untagged or in
+  a peered VPC). If they are in another subnetwork of the controller's VPC and
+  carry that tag, add their subnetwork range to `extra_nfs_export_cidrs` to keep
+  the firewall tag-scoped.
+* **GKE nodesets**: `gke-nodeset` allows NFS from its GKE node network tags
+  (`node_network_tags`, wired from `gke-node-pool`; note that GKE's default
+  `gke-<cluster>-<hash>-node` tag is shared across all node pools in the GKE
+  cluster). When upgrading an existing `slurm-gke` cluster in place, regenerate
+  first (`./gcluster create ... -w`) so `node_network_tags` is wired and do a
+  two-step apply (first deploy with `create_nfs_firewall_rules: false` on the
+  controller so `gke-nodeset`'s allow rule is created, then re-deploy with
+  `create_nfs_firewall_rules: true`), because `controller_nfs_deny` does not
+  wait on downstream `gke-nodeset` modules. If the GKE subnetwork is not one of
+  the cluster's exported subnetworks, add its primary IPv4 node range (not
+  secondary Pod/Service ranges) to `extra_nfs_export_cidrs` for same-VPC
+  clusters when `create_nfs_firewall_rule` is `true` (or when covered by your
+  own priority-998-or-less allow rule) so the controller exports to it without
+  opening a CIDR-wide firewall rule (access remains restricted to
+  `gke-nodeset`'s tag-scoped allow rule). For GKE clusters connecting from a
+  peered VPC, add the primary IPv4 node range to `extra_nfs_client_cidrs`
+  instead, because `source_tags` do not cross VPC peering.
+* **Existing firewall rules**: the deny rule (priority 999) overrides any of
+  your own rules that allow NFS to the controller with a priority number of 999
+  or more (at equal priority, deny wins). Give such rules a priority number of
+  998 or less (and add their client CIDRs to `extra_nfs_export_cidrs` if they
+  are outside the cluster's exported subnetworks), or list their sources in
+  `extra_nfs_client_cidrs`.
+* **Shared VPC**: creating the firewall rules requires permission to create
+  firewall rules in the host project. If you manage firewall rules yourself, set
+  `create_nfs_firewall_rules: false` on the controller (and
+  `create_nfs_firewall_rule: false` on any `gke-nodeset` modules), create
+  equivalent rules in the host project (where `CLUSTER` is the controller's
+  `slurm_cluster_name`, plus optional allow rules for GKE node tags or
+  `extra_nfs_client_cidrs`), and consider `nfs_export_root_squash: true` if
+  root writes are not needed:
+
+  ```shell
+  gcloud compute firewall-rules create CLUSTER-controller-nfs-allow --project=HOST_PROJECT --network=NETWORK \
+    --direction=INGRESS --priority=998 --action=ALLOW \
+    --rules=tcp:111,tcp:2049,tcp:20048,udp:111,udp:2049,udp:20048 \
+    --source-tags=CLUSTER --target-tags=CLUSTER-controller
+  # Optional: add --source-tags=GKE_NODE_TAG or --source-ranges=EXTRA_CIDR
+  # priority-998 allow rules if GKE nodesets or extra_nfs_client_cidrs are used.
+  gcloud compute firewall-rules create CLUSTER-controller-nfs-deny --project=HOST_PROJECT --network=NETWORK \
+    --direction=INGRESS --priority=999 --action=DENY \
+    --rules=tcp:111,tcp:2049,tcp:20048,udp:111,udp:2049,udp:20048 \
+    --source-ranges=0.0.0.0/0 --target-tags=CLUSTER-controller
+  ```
+
+* **Scope**: the tag-based allow rule only matches instances in the
+  controller's VPC network; nodes in a peered VPC need `extra_nfs_client_cidrs`,
+  while nodes reaching the controller via a Private Service Connect
+  `controller_network_attachment` need `extra_nfs_export_cidrs` (plus firewall
+  rules in the consumer VPC). The rules, `extra_nfs_client_cidrs`, and
+  `extra_nfs_export_cidrs` cover IPv4 only. Network tags can be added by anyone
+  allowed to set tags on instances in the network, so restrict that permission
+  (`compute.instances.setTags`) accordingly.
+* **Root squashing**: `/home`, `/opt/apps` and other controller-hosted storage
+  are exported with `no_root_squash` by default, because login and compute nodes
+  write to them as root (for example, to create a user's home directory on first
+  login). Set `nfs_export_root_squash: true` to export them with `root_squash`
+  if your workflows do not need this (the Slurm key directory and GCS bucket
+  mount always remain `ro,no_root_squash`). After changing this on a running
+  cluster, re-deploy and run `--refresh-exports` on the controller.
 
 ## Custom Images
 
@@ -281,6 +454,7 @@ control the `max-distance` behavior. See the following example:
       node_count_dynamic_max: 30
       enable_placement: true
       placement_max_distance: 1
+```
 
 > [!NOTE]
 > `schedmd-slurm-gcp-v6-nodeset.settings.enable_placement: true` must also be
@@ -315,7 +489,7 @@ If the largest partition was 200 nodes, configure the blueprint as follows:
 
   - id: slurm_controller
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
-    ...
+    # ...
     settings:
       cloud_parameters:
         tree_width: 200
@@ -345,7 +519,7 @@ configure the blueprint as follows:
 
   - id: slurm_controller
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
-    ...
+    # ...
     settings:
       cloud_parameters:
         resume_rate: 100
@@ -353,6 +527,74 @@ configure the blueprint as follows:
 
 Adjust this value based on the capabilities of your shared filesystem and the
 expected scaling behavior of your cluster.
+
+## Clusters With Many Nodesets
+
+With thousands of nodesets, for example one per machine type and zone, `slurmctld`
+can take many minutes to start or reconfigure, and `slurmd` on new compute nodes
+can outlast its systemd start timeout. Two `cloud_parameters` options help:
+
+* `topology_region_switches`: in `topology/tree`, put nodes without a known
+  physical host under one switch per region instead of one per nodeset.
+  `topology/tree` builds an O(switches^3) table in `slurmctld` and every `slurmd`
+  on start, so this is the main fix. The scheduler then no longer prefers keeping
+  a multi-node job within one nodeset, so it may get nodes from different zones
+  or placement groups; leave it off if jobs rely on that. Nodesets with
+  `accelerator_topology` keep their own switch.
+* `skip_nodeset_lines`: don't define a Slurm `NodeSet` for regular nodesets,
+  partitions list their node hostlists directly. Every Slurm command parses the
+  whole config, and with ~5000 nodesets this cuts `squeue` from ~20 s to under a
+  second. Those nodeset names then can't be used as node names in Slurm
+  commands, e.g. `scontrol update nodename=<nodeset>`. Dynamic and TPU nodesets
+  keep their `NodeSet` lines.
+
+```yaml
+
+  - id: slurm_controller
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
+    # ...
+    settings:
+      cloud_parameters:
+        skip_nodeset_lines: true
+        topology_region_switches: true
+```
+
+## Large Job Counts
+
+Slurm's defaults limit job array indices to 1,000 (`MaxArraySize=1001`) and the
+controller to 10,000 jobs in memory (`MaxJobCount`). Clusters that run large
+arrays or many short jobs can raise these limits with `cloud_parameters`
+instead of replacing the whole `slurm.conf` template:
+
+* `max_array_size`: sets `MaxArraySize`. Must be one more than the largest
+  array index you need, e.g. `10001` for `--array=1-10000` (`0` disables job
+  arrays). If queuing more than 10,000 concurrent array tasks on the default
+  template, also raise `max_job_count`.
+* `max_job_count`: sets `MaxJobCount`, the number of jobs `slurmctld` keeps in
+  memory, including recently finished ones. Higher values use more controller
+  memory. Do not lower or unset it on a cluster that has jobs: after the
+  redeploy, `slurmctld` restarts and can drop jobs above the new limit.
+* `min_job_age`: sets `MinJobAge`, the seconds a finished job stays in
+  `slurmctld` memory. Lowering it frees job records sooner when running many
+  short jobs.
+
+Unset fields are omitted from `cloud.conf`, preserving Slurm's defaults or
+values from a custom `slurm_conf_tpl` or `slurm_conf_template` (such as
+`htc-slurm.conf.tpl`). Set fields are written to `cloud.conf` and override
+values earlier in `slurm.conf` (if the same key is also set in a custom
+`slurm_conf_tpl` or `slurm_conf_template`, `slurmctld` uses the `cloud.conf`
+value and logs a non-fatal `specified more than once` error).
+
+```yaml
+  - id: slurm_controller
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
+    # ...
+    settings:
+      cloud_parameters:
+        max_array_size: 10001
+        max_job_count: 500000
+        min_job_age: 60
+```
 
 ## Support
 
@@ -406,11 +648,9 @@ limitations under the License.
 | <a name="module_gpu"></a> [gpu](#module\_gpu) | ../../../../modules/internal/gpu-definition | n/a |
 | <a name="module_login"></a> [login](#module\_login) | ../../internal/slurm-gcp/login | n/a |
 | <a name="module_nodeset_cleanup"></a> [nodeset\_cleanup](#module\_nodeset\_cleanup) | ./modules/cleanup_compute | n/a |
-| <a name="module_nodeset_cleanup_tpu"></a> [nodeset\_cleanup\_tpu](#module\_nodeset\_cleanup\_tpu) | ./modules/cleanup_tpu | n/a |
 | <a name="module_slurm_controller_template"></a> [slurm\_controller\_template](#module\_slurm\_controller\_template) | ../../internal/slurm-gcp/instance_template | n/a |
 | <a name="module_slurm_files"></a> [slurm\_files](#module\_slurm\_files) | ./modules/slurm_files | n/a |
 | <a name="module_slurm_nodeset_template"></a> [slurm\_nodeset\_template](#module\_slurm\_nodeset\_template) | ../../internal/slurm-gcp/instance_template | n/a |
-| <a name="module_slurm_nodeset_tpu"></a> [slurm\_nodeset\_tpu](#module\_slurm\_nodeset\_tpu) | ../../internal/slurm-gcp/nodeset_tpu | n/a |
 
 ## Resources
 
@@ -419,6 +659,9 @@ limitations under the License.
 | [google-beta_google_compute_instance_from_template.controller](https://registry.terraform.io/providers/hashicorp/google-beta/latest/docs/resources/google_compute_instance_from_template) | resource |
 | [google_compute_address.controller_ips](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/compute_address) | resource |
 | [google_compute_disk.controller_disk](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/compute_disk) | resource |
+| [google_compute_firewall.controller_nfs_allow](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/compute_firewall) | resource |
+| [google_compute_firewall.controller_nfs_allow_extra](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/compute_firewall) | resource |
+| [google_compute_firewall.controller_nfs_deny](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/compute_firewall) | resource |
 | [google_compute_firewall.health_check_firewall_rule](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/compute_firewall) | resource |
 | [google_compute_forwarding_rule.slurm_controller_vip](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/compute_forwarding_rule) | resource |
 | [google_compute_health_check.controller_health_check](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/compute_health_check) | resource |
@@ -438,6 +681,7 @@ limitations under the License.
 | [google_storage_bucket_object.partition_config](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/storage_bucket_object) | resource |
 | [local_file.hybrid_install](https://registry.terraform.io/providers/hashicorp/local/latest/docs/resources/file) | resource |
 | [google_compute_subnetwork.controller_subnetwork](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/compute_subnetwork) | data source |
+| [google_compute_subnetwork.nfs_clients](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/compute_subnetwork) | data source |
 | [google_compute_zones.available](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/compute_zones) | data source |
 | [google_project.controller_project](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/project) | data source |
 
@@ -455,7 +699,7 @@ limitations under the License.
 | <a name="input_bucket_name"></a> [bucket\_name](#input\_bucket\_name) | Name of GCS bucket.<br/>Ignored when 'create\_bucket' is true. | `string` | `null` | no |
 | <a name="input_can_ip_forward"></a> [can\_ip\_forward](#input\_can\_ip\_forward) | Enable IP forwarding, for NAT instances for example. | `bool` | `false` | no |
 | <a name="input_cgroup_conf_tpl"></a> [cgroup\_conf\_tpl](#input\_cgroup\_conf\_tpl) | Slurm cgroup.conf template file path. | `string` | `null` | no |
-| <a name="input_cloud_parameters"></a> [cloud\_parameters](#input\_cloud\_parameters) | cloud.conf options. Defaults inherited from [Slurm GCP repo](https://github.com/GoogleCloudPlatform/slurm-gcp/blob/master/terraform/slurm_cluster/modules/slurm_files/README_TF.md#input_cloud_parameters) | <pre>object({<br/>    no_comma_params         = optional(bool, false)<br/>    private_data            = optional(list(string))<br/>    scheduler_parameters    = optional(list(string))<br/>    resume_rate             = optional(number)<br/>    resume_timeout          = optional(number)<br/>    suspend_rate            = optional(number)<br/>    suspend_timeout         = optional(number)<br/>    slurmd_timeout          = optional(number)<br/>    unkillable_step_timeout = optional(number)<br/>    topology_plugin         = optional(string)<br/>    topology_param          = optional(string)<br/>    tree_width              = optional(number)<br/>    prolog_flags            = optional(string)<br/>    switch_type             = optional(string)<br/>  })</pre> | `{}` | no |
+| <a name="input_cloud_parameters"></a> [cloud\_parameters](#input\_cloud\_parameters) | cloud.conf options. Defaults inherited from [Slurm GCP repo](https://github.com/GoogleCloudPlatform/slurm-gcp/blob/master/terraform/slurm_cluster/modules/slurm_files/README_TF.md#input_cloud_parameters) | <pre>object({<br/>    no_comma_params          = optional(bool, false)<br/>    private_data             = optional(list(string))<br/>    scheduler_parameters     = optional(list(string))<br/>    resume_rate              = optional(number)<br/>    resume_timeout           = optional(number)<br/>    suspend_rate             = optional(number)<br/>    suspend_timeout          = optional(number)<br/>    slurmd_timeout           = optional(number)<br/>    unkillable_step_timeout  = optional(number)<br/>    topology_plugin          = optional(string)<br/>    topology_param           = optional(string)<br/>    tree_width               = optional(number)<br/>    prolog_flags             = optional(string)<br/>    switch_type              = optional(string)<br/>    skip_nodeset_lines       = optional(bool, false)<br/>    topology_region_switches = optional(bool, false)<br/>    max_array_size           = optional(number)<br/>    max_job_count            = optional(number)<br/>    min_job_age              = optional(number)<br/>  })</pre> | `{}` | no |
 | <a name="input_cloudsql"></a> [cloudsql](#input\_cloudsql) | Use this database instead of the one on the controller.<br/>  server\_ip : Address of the database server.<br/>  user      : The user to access the database as.<br/>  password  : The password, given the user, to access the given database. (sensitive)<br/>  db\_name   : The database to access.<br/>  user\_managed\_replication : The list of location and (optional) kms\_key\_name for secret | <pre>object({<br/>    server_ip = string<br/>    user      = string<br/>    password  = string # sensitive<br/>    db_name   = string<br/>    user_managed_replication = optional(list(object({<br/>      location     = string<br/>      kms_key_name = optional(string)<br/>    })), [])<br/>  })</pre> | `null` | no |
 | <a name="input_compute_startup_script"></a> [compute\_startup\_script](#input\_compute\_startup\_script) | DEPRECATED: `compute_startup_script` has been deprecated.<br/>Use `startup_script` of nodeset module instead. | `any` | `null` | no |
 | <a name="input_compute_startup_scripts_timeout"></a> [compute\_startup\_scripts\_timeout](#input\_compute\_startup\_scripts\_timeout) | The timeout (seconds) applied to each startup script in compute nodes. If<br/>any script exceeds this timeout, then the instance setup process is considered<br/>failed and handled accordingly.<br/><br/>NOTE: When set to 0, the timeout is considered infinite and thus disabled. | `number` | `300` | no |
@@ -467,6 +711,7 @@ limitations under the License.
 | <a name="input_controller_startup_scripts_timeout"></a> [controller\_startup\_scripts\_timeout](#input\_controller\_startup\_scripts\_timeout) | The timeout (seconds) applied to each script in controller\_startup\_scripts. If<br/>any script exceeds this timeout, then the instance setup process is considered<br/>failed and handled accordingly.<br/><br/>NOTE: When set to 0, the timeout is considered infinite and thus disabled. | `number` | `300` | no |
 | <a name="input_controller_state_disk"></a> [controller\_state\_disk](#input\_controller\_state\_disk) | A disk that will be attached to the controller instance template to save state of slurm. The disk is created and used by default.<br/>  To disable this feature, set this variable to null.<br/><br/>  NOTE: This will not save the contents at /opt/apps and /home. To preserve those, they must be saved externally. | <pre>object({<br/>    type                        = string<br/>    size                        = number<br/>    storage_pool                = optional(string)<br/>    disk_provisioned_iops       = optional(number)<br/>    disk_provisioned_throughput = optional(number)<br/>    provisioned_iops            = optional(number)<br/>    provisioned_throughput      = optional(number)<br/>  })</pre> | <pre>{<br/>  "size": 50,<br/>  "type": "pd-ssd"<br/>}</pre> | no |
 | <a name="input_create_bucket"></a> [create\_bucket](#input\_create\_bucket) | Create GCS bucket instead of using an existing one. | `bool` | `true` | no |
+| <a name="input_create_nfs_firewall_rules"></a> [create\_nfs\_firewall\_rules](#input\_create\_nfs\_firewall\_rules) | If true, create VPC firewall rules that allow NFS traffic (TCP/UDP ports<br/>111, 2049 and 20048) to the controller only from instances tagged with the<br/>Slurm cluster name and from `extra_nfs_client_cidrs`, and deny it from all<br/>other sources (ranges in `extra_nfs_export_cidrs` are added to NFS exports<br/>only, without a CIDR-wide firewall allow rule). Set to false if you manage<br/>firewall rules yourself, for example in a Shared VPC where the deployer<br/>cannot create firewall rules in the host project. | `bool` | `true` | no |
 | <a name="input_deployment_name"></a> [deployment\_name](#input\_deployment\_name) | Name of the deployment. | `string` | n/a | yes |
 | <a name="input_disable_controller_public_ips"></a> [disable\_controller\_public\_ips](#input\_disable\_controller\_public\_ips) | DEPRECATED: Use `enable_controller_public_ips` instead. | `bool` | `null` | no |
 | <a name="input_disable_default_mounts"></a> [disable\_default\_mounts](#input\_disable\_default\_mounts) | DEPRECATED: Use `enable_default_mounts` instead. | `bool` | `null` | no |
@@ -506,6 +751,8 @@ limitations under the License.
 | <a name="input_epilog_scripts"></a> [epilog\_scripts](#input\_epilog\_scripts) | List of scripts to be used for Epilog. Programs for the slurmd to execute<br/>on every node when a user's job completes.<br/>See https://slurm.schedmd.com/slurm.conf.html#OPT_Epilog. | <pre>list(object({<br/>    filename = string<br/>    content  = optional(string)<br/>    source   = optional(string)<br/>  }))</pre> | `[]` | no |
 | <a name="input_experimental"></a> [experimental](#input\_experimental) | Experimental Slurm settings. These features are subject to change and may be modified in future releases. | <pre>object({<br/>    enable_async_reply = optional(bool, false)<br/>  })</pre> | `{}` | no |
 | <a name="input_extra_logging_flags"></a> [extra\_logging\_flags](#input\_extra\_logging\_flags) | The only available flag is `trace_api` | `map(bool)` | `{}` | no |
+| <a name="input_extra_nfs_client_cidrs"></a> [extra\_nfs\_client\_cidrs](#input\_extra\_nfs\_client\_cidrs) | Additional IPv4 CIDR ranges allowed to mount NFS exports from the controller<br/>(/home, /opt/apps, the Slurm key directory and other controller-hosted<br/>network storage) and, when `create_nfs_firewall_rules` is `true`, allowed<br/>through a CIDR-wide priority-998 VPC firewall allow rule on the controller's<br/>primary VPC (`nic0`). By default exports are limited to the primary<br/>subnetwork ranges of the controller, login nodes, nodesets and dynamic<br/>nodesets (`nodeset_dyn`). Add ranges here for clients that need both NFS<br/>export access and a CIDR-wide priority-998 firewall allow rule, such as<br/>untagged externally managed dynamic nodes or hosts in peered VPCs (including<br/>peered GKE clusters, since `source_tags` do not cross VPC peering). For<br/>clients already covered by a same-VPC tag-scoped firewall rule (such as<br/>same-VPC GKE nodesets in a separate subnetwork or tagged dynamic nodes), or<br/>for Private Service Connect consumer networks reaching the controller via<br/>`controller_network_attachment` (which arrives on `nic1` and is governed by<br/>consumer-VPC firewall rules), use `extra_nfs_export_cidrs` instead so no<br/>CIDR-wide firewall rule is opened on the controller's primary VPC. Listing a<br/>range in both variables still opens the firewall allow rule when<br/>`create_nfs_firewall_rules` is `true`. Entries must be canonical IPv4 CIDR<br/>ranges of /8 or narrower (no host bits or leading zeros). After changing<br/>this on a running cluster, redeploy and then run<br/>`sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the<br/>controller to update its exports. | `list(string)` | `[]` | no |
+| <a name="input_extra_nfs_export_cidrs"></a> [extra\_nfs\_export\_cidrs](#input\_extra\_nfs\_export\_cidrs) | Additional IPv4 CIDR ranges added to the controller's NFS exports<br/>(`/etc/exports.d/slurm.exports`) without creating a CIDR-wide VPC firewall<br/>allow rule. Use this when clients live outside the cluster's exported<br/>subnetworks and either already have same-VPC tag-scoped or operator-managed<br/>(priority 998 or less) firewall access to the controller — such as a<br/>same-VPC `gke-nodeset` in a separate subnetwork (add its primary IPv4 node<br/>range, not secondary Pod/Service ranges, when `create_nfs_firewall_rule` is<br/>`true` or covered by your own allow rule) or externally managed dynamic<br/>nodes in the controller's VPC tagged with the Slurm cluster name — or reach<br/>the controller over a Private Service Connect `controller_network_attachment`<br/>(which arrives on `nic1` and is governed by consumer-VPC firewall rules).<br/>Clients in peered VPCs cannot use `source_tags` and still require<br/>`extra_nfs_client_cidrs`. Listing a range in both `extra_nfs_export_cidrs`<br/>and `extra_nfs_client_cidrs` still opens the firewall allow rule when<br/>`create_nfs_firewall_rules` is `true`. Entries must be canonical IPv4 CIDR<br/>ranges of /8 or narrower (no host bits or leading zeros). After changing<br/>this on a running cluster, redeploy and then run<br/>`sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the<br/>controller to update its exports. | `list(string)` | `[]` | no |
 | <a name="input_gcloud_path_override"></a> [gcloud\_path\_override](#input\_gcloud\_path\_override) | Directory of the gcloud executable to be used during cleanup | `string` | `""` | no |
 | <a name="input_guest_accelerator"></a> [guest\_accelerator](#input\_guest\_accelerator) | List of the type and count of accelerator cards attached to the instance. | <pre>list(object({<br/>    type  = string,<br/>    count = number<br/>  }))</pre> | `[]` | no |
 | <a name="input_health_check"></a> [health\_check](#input\_health\_check) | Health check and autohealing configuration for controller HA instance groups. | <pre>object({<br/>    type                 = optional(string, "tcp")<br/>    port                 = optional(number, 6818)<br/>    initial_delay_sec    = optional(number, 900)<br/>    check_interval_sec   = optional(number, 60)<br/>    timeout_sec          = optional(number, 10)<br/>    healthy_threshold    = optional(number, 2)<br/>    unhealthy_threshold  = optional(number, 5)<br/>    enable_logging       = optional(bool, true)<br/>    request_path         = optional(string, "/healthz")<br/>    create_firewall_rule = optional(bool, true)<br/>    port_name            = optional(string, "slurmctld")<br/>  })</pre> | `{}` | no |
@@ -525,12 +772,12 @@ limitations under the License.
 | <a name="input_munge_mount"></a> [munge\_mount](#input\_munge\_mount) | Remote munge mount for compute and login nodes to acquire the munge.key.<br/>By default, the munge mount server will be assumed to be the<br/>`var.slurm_control_host` (or `var.slurm_control_addr` if non-null) when<br/>`server_ip=null`. | <pre>object({<br/>    server_ip     = string<br/>    remote_mount  = string<br/>    fs_type       = string<br/>    mount_options = string<br/>  })</pre> | <pre>{<br/>  "fs_type": "nfs",<br/>  "mount_options": "",<br/>  "remote_mount": "/etc/munge/",<br/>  "server_ip": null<br/>}</pre> | no |
 | <a name="input_named_ports"></a> [named\_ports](#input\_named\_ports) | Named ports for the controller instance group. | <pre>list(object({<br/>    name = string<br/>    port = number<br/>  }))</pre> | `[]` | no |
 | <a name="input_network_storage"></a> [network\_storage](#input\_network\_storage) | An array of network attached storage mounts to be configured on all instances. | <pre>list(object({<br/>    server_ip               = string,<br/>    remote_mount            = string,<br/>    local_mount             = string,<br/>    local_mount_owner       = optional(string)<br/>    local_mount_permissions = optional(string)<br/>    fs_type                 = string,<br/>    mount_options           = string,<br/>    client_install_runner   = optional(map(string))<br/>    mount_runner            = optional(map(string))<br/>  }))</pre> | `[]` | no |
+| <a name="input_nfs_export_root_squash"></a> [nfs\_export\_root\_squash](#input\_nfs\_export\_root\_squash) | If true, export cluster-internal controller mounts (/home, /opt/apps and<br/>other controller-hosted network storage) with root\_squash instead of<br/>no\_root\_squash. Root on login and compute nodes then cannot write to these<br/>mounts as root, which breaks tasks such as creating home directories on first<br/>login or installing software into /opt/apps as root. The Slurm key directory<br/>and GCS bucket mount always remain exported `ro,no_root_squash`. After<br/>changing this on a running cluster, redeploy and then run<br/>`sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the<br/>controller to update its exports. | `bool` | `false` | no |
 | <a name="input_nodeset"></a> [nodeset](#input\_nodeset) | Define nodesets, as a list. | <pre>list(object({<br/>    node_count_static      = optional(number, 0)<br/>    node_count_dynamic_max = optional(number, 1)<br/>    node_conf              = optional(map(string), {})<br/>    nodeset_name           = string<br/>    additional_disks = optional(list(object({<br/>      disk_name                   = optional(string)<br/>      device_name                 = optional(string)<br/>      disk_size_gb                = optional(number)<br/>      disk_type                   = optional(string)<br/>      disk_storage_pool           = optional(string)<br/>      disk_provisioned_iops       = optional(number)<br/>      disk_provisioned_throughput = optional(number)<br/>      disk_labels                 = optional(map(string), {})<br/>      auto_delete                 = optional(bool, true)<br/>      boot                        = optional(bool, false)<br/>      disk_resource_manager_tags  = optional(map(string), {})<br/>    })), [])<br/>    bandwidth_tier                      = optional(string, "platform_default")<br/>    can_ip_forward                      = optional(bool, false)<br/>    disk_auto_delete                    = optional(bool, true)<br/>    disk_labels                         = optional(map(string), {})<br/>    disk_resource_manager_tags          = optional(map(string), {})<br/>    disk_size_gb                        = optional(number)<br/>    disk_type                           = optional(string)<br/>    disk_storage_pool                   = optional(string)<br/>    disk_provisioned_iops               = optional(number)<br/>    disk_provisioned_throughput         = optional(number)<br/>    disk_encryption_key                 = optional(string)<br/>    disk_encryption_key_service_account = optional(string)<br/>    enable_confidential_vm              = optional(bool, false)<br/>    confidential_instance_type          = optional(string)<br/>    enable_placement                    = optional(bool, false)<br/>    placement_max_distance              = optional(number, null)<br/>    enable_oslogin                      = optional(bool, true)<br/>    enable_shielded_vm                  = optional(bool, false)<br/>    enable_maintenance_reservation      = optional(bool, false)<br/>    enable_opportunistic_maintenance    = optional(bool, false)<br/>    gpu = optional(object({<br/>      count = number<br/>      type  = string<br/>    }))<br/>    # Resolved GPU count per VM, used to derive accelerator topology slice sizes.<br/>    # Declared explicitly so it is not dropped during object type conversion.<br/>    gpu_count            = optional(number)<br/>    accelerator_topology = optional(string, null)<br/>    dws_flex = object({<br/>      enabled          = bool<br/>      max_run_duration = number<br/>      use_job_duration = bool<br/>      use_bulk_insert  = bool<br/>    })<br/>    provisioning_engine = optional(string, "AUTO")<br/>    labels              = optional(map(string), {})<br/>    machine_type        = optional(string)<br/>    advanced_machine_features = object({<br/>      enable_nested_virtualization = optional(bool)<br/>      threads_per_core             = optional(number)<br/>      turbo_mode                   = optional(string)<br/>      visible_core_count           = optional(number)<br/>      performance_monitoring_unit  = optional(string)<br/>      enable_uefi_networking       = optional(bool)<br/>    })<br/>    maintenance_interval     = optional(string)<br/>    instance_properties_json = string<br/>    metadata                 = optional(map(string), {})<br/>    min_cpu_platform         = optional(string)<br/>    network_tier             = optional(string, "STANDARD")<br/>    network_storage = optional(list(object({<br/>      server_ip               = string<br/>      remote_mount            = string<br/>      local_mount             = string<br/>      local_mount_owner       = optional(string)<br/>      local_mount_permissions = optional(string)<br/>      fs_type                 = string<br/>      mount_options           = string<br/>      client_install_runner   = optional(map(string))<br/>      mount_runner            = optional(map(string))<br/>    })), [])<br/>    on_host_maintenance   = optional(string)<br/>    preemptible           = optional(bool, false)<br/>    region                = optional(string)<br/>    resource_manager_tags = optional(map(string), {})<br/>    service_account = optional(object({<br/>      email  = optional(string)<br/>      scopes = optional(list(string), ["https://www.googleapis.com/auth/cloud-platform"])<br/>    }))<br/>    shielded_instance_config = optional(object({<br/>      enable_integrity_monitoring = optional(bool, true)<br/>      enable_secure_boot          = optional(bool, true)<br/>      enable_vtpm                 = optional(bool, true)<br/>    }))<br/>    source_image_family  = optional(string)<br/>    source_image_project = optional(string)<br/>    source_image         = optional(string)<br/>    subnetwork_self_link = string<br/>    additional_networks = optional(list(object({<br/>      network            = optional(string)<br/>      subnetwork         = optional(string)<br/>      subnetwork_project = optional(string)<br/>      network_attachment = optional(string)<br/>      network_ip         = optional(string, "")<br/>      nic_type           = optional(string)<br/>      stack_type         = optional(string)<br/>      queue_count        = optional(number)<br/>      access_config = optional(list(object({<br/>        nat_ip       = string<br/>        network_tier = string<br/>      })), [])<br/>      ipv6_access_config = optional(list(object({<br/>        network_tier = string<br/>      })), [])<br/>      alias_ip_range = optional(list(object({<br/>        ip_cidr_range         = string<br/>        subnetwork_range_name = string<br/>      })), [])<br/>    })), [])<br/>    access_config = optional(list(object({<br/>      nat_ip       = string<br/>      network_tier = string<br/>    })))<br/>    spot               = optional(bool, false)<br/>    tags               = optional(list(string), [])<br/>    termination_action = optional(string)<br/>    reservation_name   = optional(string)<br/>    future_reservation = string<br/>    startup_script = optional(list(object({<br/>      filename = string<br/>    content = string })), [])<br/><br/>    zone_target_shape = string<br/>    zone_policy_allow = set(string)<br/>    zone_policy_deny  = set(string)<br/><br/>    instance_flexibility_policy = optional(object({<br/>      instance_selections = list(object({<br/>        name          = optional(string)<br/>        rank          = optional(number, 1)<br/>        machine_types = set(string)<br/>      }))<br/>    }))<br/>  }))</pre> | `[]` | no |
-| <a name="input_nodeset_dyn"></a> [nodeset\_dyn](#input\_nodeset\_dyn) | Defines dynamic nodesets, as a list. | <pre>list(object({<br/>    nodeset_name    = string<br/>    nodeset_feature = string<br/>  }))</pre> | `[]` | no |
-| <a name="input_nodeset_tpu"></a> [nodeset\_tpu](#input\_nodeset\_tpu) | Define TPU nodesets, as a list. | <pre>list(object({<br/>    node_count_static      = optional(number, 0)<br/>    node_count_dynamic_max = optional(number, 5)<br/>    nodeset_name           = string<br/>    enable_public_ip       = optional(bool, false)<br/>    node_type              = string<br/>    accelerator_config = optional(object({<br/>      topology = string<br/>      version  = string<br/>      }), {<br/>      topology = ""<br/>      version  = ""<br/>    })<br/>    tf_version   = string<br/>    preemptible  = optional(bool, false)<br/>    preserve_tpu = optional(bool, false)<br/>    zone         = string<br/>    data_disks   = optional(list(string), [])<br/>    docker_image = optional(string, "")<br/>    network_storage = optional(list(object({<br/>      server_ip               = string<br/>      remote_mount            = string<br/>      local_mount             = string<br/>      local_mount_owner       = optional(string)<br/>      local_mount_permissions = optional(string)<br/>      fs_type                 = string<br/>      mount_options           = string<br/>      client_install_runner   = optional(map(string))<br/>      mount_runner            = optional(map(string))<br/>    })), [])<br/>    subnetwork = string<br/>    service_account = optional(object({<br/>      email  = optional(string)<br/>      scopes = optional(list(string), ["https://www.googleapis.com/auth/cloud-platform"])<br/>    }))<br/>    project_id = string<br/>    reserved   = optional(string, false)<br/>  }))</pre> | `[]` | no |
+| <a name="input_nodeset_dyn"></a> [nodeset\_dyn](#input\_nodeset\_dyn) | Defines dynamic nodesets, as a list. | <pre>list(object({<br/>    nodeset_name         = string<br/>    nodeset_feature      = string<br/>    subnetwork_self_link = optional(string)<br/>  }))</pre> | `[]` | no |
 | <a name="input_on_host_maintenance"></a> [on\_host\_maintenance](#input\_on\_host\_maintenance) | Instance availability Policy. | `string` | `"MIGRATE"` | no |
 | <a name="input_output_dir"></a> [output\_dir](#input\_output\_dir) | Directory where this module will write its files to. These files include:<br/>cloud.conf; cloud\_gres.conf; config.yaml; resume.py; suspend.py; and util.py. | `string` | `null` | no |
-| <a name="input_partitions"></a> [partitions](#input\_partitions) | Cluster partitions as a list. See module slurm\_partition. | <pre>list(object({<br/>    partition_name        = string<br/>    partition_conf        = optional(map(string), {})<br/>    partition_nodeset     = optional(list(string), [])<br/>    partition_nodeset_dyn = optional(list(string), [])<br/>    partition_nodeset_tpu = optional(list(string), [])<br/>    enable_job_exclusive  = optional(bool, false)<br/>  }))</pre> | `[]` | no |
+| <a name="input_partitions"></a> [partitions](#input\_partitions) | Cluster partitions as a list. See module slurm\_partition. | <pre>list(object({<br/>    partition_name        = string<br/>    partition_conf        = optional(map(string), {})<br/>    partition_nodeset     = optional(list(string), [])<br/>    partition_nodeset_dyn = optional(list(string), [])<br/>    enable_job_exclusive  = optional(bool, false)<br/>  }))</pre> | `[]` | no |
 | <a name="input_preemptible"></a> [preemptible](#input\_preemptible) | Allow the instance to be preempted. | `bool` | `false` | no |
 | <a name="input_project_id"></a> [project\_id](#input\_project\_id) | Project ID to create resources in. | `string` | n/a | yes |
 | <a name="input_prolog_scripts"></a> [prolog\_scripts](#input\_prolog\_scripts) | List of scripts to be used for Prolog. Programs for the slurmd to execute<br/>whenever it is asked to run a job step from a new job allocation.<br/>See https://slurm.schedmd.com/slurm.conf.html#OPT_Prolog. | <pre>list(object({<br/>    filename = string<br/>    content  = optional(string)<br/>    source   = optional(string)<br/>  }))</pre> | `[]` | no |

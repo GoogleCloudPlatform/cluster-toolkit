@@ -20,10 +20,13 @@ import (
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/gke"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,18 +34,12 @@ import (
 	"golang.org/x/oauth2/google"
 )
 
-type PrereqStore interface {
-	Load() PrereqState
-	Save(PrereqState)
-}
-
-type FilePrereqStore struct{}
-
-func (f *FilePrereqStore) Load() PrereqState {
-	filePath, err := stateFilePath()
+// load reads the persisted prerequisite state from disk, returning a zero value on missing or corrupt files.
+func (f *filePrereqStore) load() prereqState {
+	filePath, err := gclusterStateFilePath(stateFileName)
 	if err != nil {
 		logging.Error("Failed to get state file path for loading: %v", err)
-		return PrereqState{}
+		return prereqState{}
 	}
 
 	data, err := os.ReadFile(filePath)
@@ -50,19 +47,20 @@ func (f *FilePrereqStore) Load() PrereqState {
 		if !os.IsNotExist(err) {
 			logging.Error("Failed to read prerequisite state from %s: %v", filePath, err)
 		}
-		return PrereqState{}
+		return prereqState{}
 	}
 
-	var state PrereqState
+	var state prereqState
 	if err := json.Unmarshal(data, &state); err != nil {
 		logging.Error("Failed to unmarshal prerequisite state from %s: %v. Starting with fresh state.", filePath, err)
-		return PrereqState{}
+		return prereqState{}
 	}
 	return state
 }
 
-func (f *FilePrereqStore) Save(state PrereqState) {
-	filePath, err := stateFilePath()
+// save writes state as formatted JSON to the user's prerequisite state file.
+func (f *filePrereqStore) save(state prereqState) {
+	filePath, err := gclusterStateFilePath(stateFileName)
 	if err != nil {
 		logging.Error("Failed to get state file path for saving: %v", err)
 		return
@@ -74,36 +72,43 @@ func (f *FilePrereqStore) Save(state PrereqState) {
 		return
 	}
 
-	if err := os.WriteFile(filePath, data, 0644); err != nil {
+	if err := os.WriteFile(filePath, data, 0600); err != nil {
 		logging.Error("Failed to write prerequisite state to %s: %v", filePath, err)
+		return
 	}
+	_ = os.Chmod(filePath, 0600)
 }
 
-var store PrereqStore = &FilePrereqStore{}
+var store prereqStore = &filePrereqStore{}
 
-// stateFilePath returns the full path to the prerequisite state file.
-func stateFilePath() (string, error) {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("could not get user home directory: %w", err)
-	}
-	stateDir := filepath.Join(homeDir, stateDirName)
-	if err := os.MkdirAll(stateDir, 0755); err != nil {
-		return "", fmt.Errorf("could not create state directory %s: %w", stateDir, err)
-	}
-	return filepath.Join(stateDir, stateFileName), nil
+func isTimestampExpired(state prereqState) bool {
+	return state.LastCheckedTimestamp.IsZero() || time.Since(state.LastCheckedTimestamp) > stateFreshness
 }
 
 // isStateStale checks if the loaded state is older than the defined freshness threshold
 // or if the project ID has changed.
-func isStateStale(state PrereqState, currentProjectID string) bool {
-	if time.Since(state.LastCheckedTimestamp) > stateFreshness {
-		return true
+func isStateStale(state prereqState, currentProjectID string) bool {
+	return isTimestampExpired(state) || state.LastCheckedProjectID != currentProjectID
+}
+
+func expireStalePrereqState(state prereqState) prereqState {
+	if !isTimestampExpired(state) {
+		return state
 	}
-	if state.LastCheckedProjectID != currentProjectID {
-		return true
+	return prereqState{}
+}
+
+func prepareBasicPrereqState(state prereqState, projectID string) prereqState {
+	state = expireStalePrereqState(state)
+	// Preserve legacy single-project AR cache ownership before switching cluster projects.
+	if state.ArtifactRegistryAPIEnabled && state.LastCheckedARProjectID == "" && state.LastCheckedProjectID != "" {
+		state.LastCheckedARProjectID = state.LastCheckedProjectID
 	}
-	return false
+	if state.LastCheckedProjectID != projectID {
+		state.GCloudProjectConfigured = false
+		state.LastCheckedProjectID = ""
+	}
+	return state
 }
 
 const gcloudRequiredMsg = "Google Cloud SDK (gcloud) is required to run prerequisite checks. Aborting job submission.\nPlease install it from https://cloud.google.com/sdk/docs/install and ensure it's in your PATH.\nAfter installation, please run 'gcloud auth login' to authenticate."
@@ -146,7 +151,9 @@ var getADCSetupCommandFunc = getADCSetupCommand
 
 // getADCSetupCommand checks if Application Default Credentials are valid and returns the setup command if not.
 func getADCSetupCommand() string {
-	creds, err := google.FindDefaultCredentials(context.Background(), "https://www.googleapis.com/auth/cloud-platform")
+	ctx, cancel := context.WithTimeout(context.Background(), shell.DefaultCloudAPITimeout)
+	defer cancel()
+	creds, err := google.FindDefaultCredentials(ctx, "https://www.googleapis.com/auth/cloud-platform")
 	if err != nil {
 		return "gcloud auth application-default login"
 	}
@@ -158,6 +165,36 @@ func getADCSetupCommand() string {
 	}
 
 	return ""
+}
+
+func ensureGCloudAuthAndADC(state *prereqState, missing *[]missingPrereq) (bool, error) {
+	if !state.GCloudSDKInstalled {
+		if err := ensureGCloudSDKInstalled(); err != nil {
+			return false, err
+		}
+		state.GCloudSDKInstalled = true
+	}
+	checkedAuth := false
+	if !state.GCloudAuthenticated {
+		checkedAuth = true
+		if err := ensureGCloudAuthenticated(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return false, err
+			}
+			*missing = append(*missing, missingPrereq{name: "Google Cloud Authentication", commands: []string{"gcloud auth login"}})
+		} else {
+			state.GCloudAuthenticated = true
+		}
+	}
+	if !state.ADCConfigured {
+		checkedAuth = true
+		if adcCmd := getADCSetupCommandFunc(); adcCmd != "" {
+			*missing = append(*missing, missingPrereq{name: "Application Default Credentials (ADC)", commands: []string{adcCmd}})
+		} else {
+			state.ADCConfigured = true
+		}
+	}
+	return checkedAuth, nil
 }
 
 func printMissingPrereqs(cmd *cobra.Command, missing []missingPrereq) {
@@ -176,7 +213,7 @@ func printMissingPrereqs(cmd *cobra.Command, missing []missingPrereq) {
 	fmt.Fprintln(cmd.OutOrStdout())
 }
 
-func checkLocalCLI(name string, checkArgs []string, installedFlag *bool, missing *[]missingPrereq) {
+func checkLocalCLI(name string, checkArgs []string, installHints []string, installedFlag *bool, missing *[]missingPrereq) {
 	res := shell.ExecuteCommandWithTimeout(shell.DefaultLocalCommandTimeout, name, checkArgs...)
 	if errors.Is(res.Err, context.DeadlineExceeded) {
 		logging.Warn("Command timeout while checking %s. Please verify the binary is responsive.", name)
@@ -187,76 +224,48 @@ func checkLocalCLI(name string, checkArgs []string, installedFlag *bool, missing
 		return
 	}
 	if res.ExitCode != 0 {
-		*missing = append(*missing, missingPrereq{
-			name: name,
-			commands: []string{
+		if len(installHints) == 0 {
+			installHints = []string{
 				fmt.Sprintf("gcloud components install %s --quiet   # gcloud from Google's installer", name),
-				fmt.Sprintf("# or install %s with your OS package manager (apt/dnf/brew) if gcloud came from there", name),
-			},
-		})
+				fmt.Sprintf("# or install %s with your OS package manager (apt/dnf/brew on Linux/macOS, winget/choco on Windows) if gcloud came from there", name),
+			}
+		}
+		*missing = append(*missing, missingPrereq{name: name, commands: installHints})
 		return
 	}
 	*installedFlag = true
 }
 
-func checkK8sDependencies(state *PrereqState, missing *[]missingPrereq) {
-	checkLocalCLI("kubectl", []string{"version", "--client", "--output=json"}, &state.KubectlInstalled, missing)
-	checkLocalCLI("gke-gcloud-auth-plugin", []string{"--version"}, &state.GKEGCloudAuthPluginInstalled, missing)
-}
-
-// isDockerCredsConfigured reports whether Docker is configured to authenticate
-// against the given Artifact Registry host via a GCP credential helper (gcloud or gcr)
-// or an explicit docker login entry in auths.
-func isDockerCredsConfigured(registry string) bool {
-	configDir := os.Getenv("DOCKER_CONFIG")
-	if configDir == "" {
-		homeDir, err := os.UserHomeDir()
-		if err != nil {
-			return false
+func checkK8sDependencies(state *prereqState, missing *[]missingPrereq) {
+	if !state.KubectlInstalled {
+		checkLocalCLI("kubectl", []string{"version", "--client", "--output=json"}, nil, &state.KubectlInstalled, missing)
+	}
+	if !state.GKEGCloudAuthPluginInstalled {
+		pluginHints := []string{
+			"gcloud components install gke-gcloud-auth-plugin --quiet   # gcloud from Google's installer, Homebrew, or Windows SDK",
+			"# or install google-cloud-cli-gke-gcloud-auth-plugin with apt/dnf on Linux if gcloud came from a system package",
 		}
-		configDir = filepath.Join(homeDir, ".docker")
+		checkLocalCLI(k8s.GKEAuthPluginBinary, []string{"--version"}, pluginHints, &state.GKEGCloudAuthPluginInstalled, missing)
 	}
-	configPath := filepath.Join(configDir, "config.json")
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return false
-	}
-
-	var config dockerConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		logging.Error("Failed to unmarshal Docker config from %s: %v", configPath, err)
-		return false
-	}
-
-	helper, hasHelper := config.CredHelpers[registry]
-	if !hasHelper {
-		helper = config.CredsStore
-	}
-	if helper == "gcloud" || helper == "gcr" {
-		return true
-	}
-
-	for _, key := range []string{registry, "https://" + registry} {
-		if config.Auths[key] != (dockerAuthEntry{}) {
-			return true
-		}
-	}
-	return false
 }
 
 // isPermissionDeniedError checks if the error indicates a 403 / permission denied response.
 func isPermissionDeniedError(stderr string, projectID string) bool {
+	if strings.Contains(strings.ToLower(stderr), "/computemetadata/") || gke.IsGCloudUnauthenticated(stderr) {
+		return false
+	}
 	safeStderr := stderr
 	if projectID != "" {
 		safeStderr = strings.ReplaceAll(stderr, projectID, "")
 	}
+	if gke.IsGCloudForbidden(safeStderr) {
+		return true
+	}
 	lower := strings.ToLower(safeStderr)
-	return strings.Contains(lower, "permission_denied") ||
-		strings.Contains(lower, "permission") ||
+	return strings.Contains(lower, "permission") ||
 		strings.Contains(lower, "forbidden") ||
 		strings.Contains(lower, "not authorized") ||
-		strings.Contains(lower, "access denied") ||
-		strings.Contains(lower, "403")
+		strings.Contains(lower, "access denied")
 }
 
 // ensureProjectExists checks if the project exists and is accessible.
@@ -278,82 +287,96 @@ func ensureProjectExists(projectID string) error {
 	return nil
 }
 
-// ensureBasicPrerequisites checks for gcloud, auth, project existence, and kubectl.
-func ensureBasicPrerequisites(cmd *cobra.Command, projectID string) error {
-	if dryRunManifest != "" {
-		return nil
-	}
-
-	state := store.Load()
-
-	if !isStateStale(state, projectID) {
-		logging.Info("Skipping basic checks; prerequisites are fresh (project: %s, checked: %v ago).", state.LastCheckedProjectID, time.Since(state.LastCheckedTimestamp).Round(time.Second))
-		return nil
-	}
-
-	state = PrereqState{}
-
-	var missing []missingPrereq
-
-	// Hard dependency: gcloud must be installed
-	if err := ensureGCloudSDKInstalled(); err != nil {
-		return err
-	}
-
-	// Check GCloud Auth
-	gcloudAuthOK := false
-	if err := ensureGCloudAuthenticated(); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
-		missing = append(missing, missingPrereq{name: "Google Cloud Authentication", commands: []string{"gcloud auth login"}})
-	} else {
-		gcloudAuthOK = true
-	}
-
-	// Check ADC
-	adcCmd := getADCSetupCommandFunc()
-	if adcCmd != "" {
-		missing = append(missing, missingPrereq{name: "Application Default Credentials (ADC)", commands: []string{adcCmd}})
-	}
-
-	checkK8sDependencies(&state, &missing)
-
-	// Run project validation if auth is OK, regardless of other missing checks
-	var projectErr error
-	if gcloudAuthOK && projectID != "" {
-		projectErr = ensureProjectExists(projectID)
-	}
-
-	// Now decide what to return
+func reportBasicPrereqFailure(cmd *cobra.Command, projectID string, projectErr error, missing []missingPrereq) error {
 	if projectErr != nil {
 		if len(missing) > 0 {
 			printMissingPrereqs(cmd, missing)
 		}
 		return fmt.Errorf("project %q is invalid or inaccessible: %w", projectID, projectErr)
 	}
+	if len(missing) > 0 {
+		printMissingPrereqs(cmd, missing)
+		return fmt.Errorf("some basic prerequisites are missing")
+	}
+	return nil
+}
 
+// ensureBasicPrerequisitesFor runs only the basic prerequisites declared by orchType.
+func ensureBasicPrerequisitesFor(cmd *cobra.Command, orchType orchestrator.Type, projectID string) error {
+	if dryRunManifest != "" {
+		return nil
+	}
+	kinds := orchestrator.BasicPrerequisites(orchType)
+	switch {
+	case slices.Contains(kinds, orchestrator.PrereqGKE):
+		return ensureGKEBasicPrerequisites(cmd, projectID)
+	case slices.Contains(kinds, orchestrator.PrereqKubectl):
+		return ensureK8sOnlyBasicPrerequisites(cmd)
+	default:
+		return nil
+	}
+}
+
+func ensureGKEBasicPrerequisites(cmd *cobra.Command, projectID string) error {
+	state := store.load()
+	if hasPassedBasicPrerequisites(state, projectID) {
+		logging.Info("Skipping basic checks; prerequisites are fresh (project: %s, checked: %v ago).", state.LastCheckedProjectID, time.Since(state.LastCheckedTimestamp).Round(time.Second))
+		return nil
+	}
+
+	state = prepareBasicPrereqState(state, projectID)
+
+	var missing []missingPrereq
+	checkedAuth, err := ensureGCloudAuthAndADC(&state, &missing)
+	if err != nil {
+		return err
+	}
+
+	checkK8sDependencies(&state, &missing)
+
+	var projectErr error
+	if state.GCloudAuthenticated && !state.GCloudProjectConfigured && projectID != "" {
+		projectErr = ensureProjectExists(projectID)
+	}
+
+	if failErr := reportBasicPrereqFailure(cmd, projectID, projectErr, missing); failErr != nil {
+		return failErr
+	}
+
+	state.GCloudProjectConfigured = true
+	state.LastCheckedProjectID = projectID
+	if checkedAuth || state.LastCheckedTimestamp.IsZero() {
+		state.LastCheckedTimestamp = time.Now()
+	}
+	store.save(state)
+	return nil
+}
+
+func ensureK8sOnlyBasicPrerequisites(cmd *cobra.Command) error {
+	state := store.load()
+	if !isTimestampExpired(state) && state.KubectlInstalled {
+		logging.Info("Skipping basic checks; cached kubectl prerequisite is fresh.")
+		return nil
+	}
+	state = expireStalePrereqState(state)
+
+	var missing []missingPrereq
+	kubectlHints := []string{"# Install kubectl with your OS package manager or offline bundle and ensure it is in your PATH"}
+	checkLocalCLI("kubectl", []string{"version", "--client", "--output=json"}, kubectlHints, &state.KubectlInstalled, &missing)
 	if len(missing) > 0 {
 		printMissingPrereqs(cmd, missing)
 		return fmt.Errorf("some basic prerequisites are missing")
 	}
 
-	// All basic checks passed! Save state.
-	state.GCloudSDKInstalled = true
-	state.GCloudProjectConfigured = true
-	state.GCloudAuthenticated = true
-	state.ADCConfigured = (adcCmd == "")
-	// state.KubectlInstalled and state.GKEGCloudAuthPluginInstalled are already set inside checkK8sDependencies
-
-	state.LastCheckedTimestamp = time.Now()
-	state.LastCheckedProjectID = projectID
-	store.Save(state)
-
+	if state.LastCheckedTimestamp.IsZero() {
+		state.LastCheckedTimestamp = time.Now()
+	}
+	store.save(state)
 	return nil
 }
 
-// hasPassedBasicPrerequisites checks if all basic prerequisite checks are fresh and marked as passed.
-func hasPassedBasicPrerequisites(state PrereqState, projectID string) bool {
+// hasPassedBasicPrerequisites checks if all GKE basic prerequisite checks are fresh and marked as passed.
+func hasPassedBasicPrerequisites(state prereqState, projectID string) bool {
 	if isStateStale(state, projectID) {
 		return false
 	}
@@ -363,86 +386,4 @@ func hasPassedBasicPrerequisites(state PrereqState, projectID string) bool {
 		state.ADCConfigured &&
 		state.KubectlInstalled &&
 		state.GKEGCloudAuthPluginInstalled
-}
-
-func checkArtifactRegistryAPI(projectID string, state *PrereqState, missing *[]missingPrereq) {
-	if projectID == "" {
-		return
-	}
-
-	apiResult := shell.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "services", "list", "--filter=NAME:artifactregistry.googleapis.com", "--format=value(STATE)", "--project", projectID)
-
-	if errors.Is(apiResult.Err, context.DeadlineExceeded) {
-		logging.Warn("Network timeout while checking Artifact Registry API state. Assuming it needs verification.")
-
-		*missing = append(*missing, missingPrereq{
-			name:     fmt.Sprintf("Artifact Registry API (verification timed out after %v)", shell.DefaultCloudAPITimeout),
-			commands: []string{fmt.Sprintf("gcloud services enable artifactregistry.googleapis.com --project %s --quiet", projectID)},
-		})
-		return
-	}
-
-	if strings.TrimSpace(apiResult.Stdout) != "ENABLED" {
-		*missing = append(*missing, missingPrereq{
-			name:     "Artifact Registry API",
-			commands: []string{fmt.Sprintf("gcloud services enable artifactregistry.googleapis.com --project %s --quiet", projectID)},
-		})
-	} else {
-		state.ArtifactRegistryAPIEnabled = true
-	}
-}
-
-// checkDockerCredentials verifies Docker uses gcloud credentials for the registry a
-// Crane build pushes to, <cluster-region>-docker.pkg.dev (see imagebuilder.GenerateImageName).
-func checkDockerCredentials(registry string, missing *[]missingPrereq) {
-	if !isDockerCredsConfigured(registry) {
-		*missing = append(*missing, missingPrereq{
-			name:     "Docker Credentials",
-			commands: []string{fmt.Sprintf("gcloud auth configure-docker %s --quiet", registry)},
-		})
-	}
-}
-
-// ensureBuildPrerequisites checks what a Crane build needs beyond the basic prerequisites.
-// The image is pushed to Artifact Registry in the cluster's project and region, so that API
-// must be enabled and Docker must hold gcloud credentials for that regional registry.
-func ensureBuildPrerequisites(cmd *cobra.Command, projectID string, location string) error {
-	if dryRunManifest != "" {
-		return nil
-	}
-
-	registry := shell.ExtractRegion(location) + "-docker.pkg.dev"
-	state := store.Load()
-
-	// The Docker config is a local file and the registry depends on the cluster's region,
-	// so it is read on every build; only the Artifact Registry API lookup is cached.
-	if !isStateStale(state, projectID) && state.ArtifactRegistryAPIEnabled && isDockerCredsConfigured(registry) {
-		logging.Info("Skipping checks; prerequisites are fresh (project: %s, checked: %v ago).", state.LastCheckedProjectID, time.Since(state.LastCheckedTimestamp).Round(time.Second))
-		return nil
-	}
-
-	// Safety check: if basic checks haven't run or are not recorded as passed, run them now.
-	if !hasPassedBasicPrerequisites(state, projectID) {
-		if err := ensureBasicPrerequisites(cmd, projectID); err != nil {
-			return err
-		}
-		state = store.Load() // Reload the state updated by ensureBasicPrerequisites
-	}
-
-	var missing []missingPrereq
-
-	checkArtifactRegistryAPI(projectID, &state, &missing)
-	checkDockerCredentials(registry, &missing)
-
-	if len(missing) > 0 {
-		printMissingPrereqs(cmd, missing)
-		return fmt.Errorf("job could not be submitted because some prerequisites are missing")
-	}
-
-	state.LastCheckedTimestamp = time.Now()
-	state.LastCheckedProjectID = projectID
-	store.Save(state)
-
-	logging.Info("Prerequisites checked successfully.")
-	return nil
 }

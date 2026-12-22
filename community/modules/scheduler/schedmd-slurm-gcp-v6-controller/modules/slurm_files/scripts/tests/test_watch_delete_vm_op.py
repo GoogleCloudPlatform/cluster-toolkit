@@ -700,3 +700,18 @@ def test_daemon_thread_pool_executor_py38_fallback():
     assert f_pending.cancelled() is True
     unblock.set()
     assert f_running.result(timeout=2) == "done"
+
+
+def test_watch_delete_vm_op_nacks_on_ephemeral_port_exhaustion():
+    import errno
+
+    lkp = MagicMock()
+    lkp.instance.return_value = MagicMock(status="RUNNING")
+    port_err = RuntimeError("RefreshError: [Errno 99] Cannot assign requested address")
+    port_err.__cause__ = OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+    op_req = MagicMock()
+    op_req.execute.side_effect = port_err
+
+    msg = WatchDeleteVmOp_Message(op_name="op-del-1", zone="us-central1-a", node="c-n-0")
+    with patch("util.get_operation_req", return_value=op_req):
+        assert _watch_op(lkp, msg) is False

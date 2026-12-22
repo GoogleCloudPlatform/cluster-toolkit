@@ -15,6 +15,7 @@
 package gke
 
 import (
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"testing"
 )
 
@@ -71,9 +72,9 @@ func TestExtractURIPart(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := extractURIPart(tt.uri, tt.key)
+			got := k8s.ExtractURIPart(tt.uri, tt.key)
 			if got != tt.expected {
-				t.Errorf("extractURIPart(%q, %q) = %q, want %q", tt.uri, tt.key, got, tt.expected)
+				t.Errorf("k8s.ExtractURIPart(%q, %q) = %q, want %q", tt.uri, tt.key, got, tt.expected)
 			}
 		})
 	}
@@ -126,6 +127,16 @@ func TestIsPermissionDenied(t *testing.T) {
 			expected: false,
 		},
 		{
+			name:     "Metadata server 403 returns false",
+			errStr:   "ERROR: (gcloud.compute.reservations.describe) GET http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token: 403 Forbidden",
+			expected: false,
+		},
+		{
+			name:     "Unauthenticated gcloud error with 403 returns false",
+			errStr:   "ERROR: (gcloud.compute.reservations.describe) You do not currently have an active account selected. 403 Forbidden",
+			expected: false,
+		},
+		{
 			name:     "Empty error returns false",
 			errStr:   "",
 			expected: false,
@@ -137,6 +148,29 @@ func TestIsPermissionDenied(t *testing.T) {
 			got := isPermissionDenied(tt.errStr)
 			if got != tt.expected {
 				t.Errorf("isPermissionDenied(%q) = %v, want %v", tt.errStr, got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestEnvVarsHas(t *testing.T) {
+	env := k8s.EnvVars{{Name: "JAX_PLATFORMS", Value: "proxy,cpu"}, {Name: "ABSL_FLAGS"}}
+	tests := []struct {
+		name string
+		list k8s.EnvVars
+		key  string
+		want bool
+	}{
+		{name: "nil list", list: nil, key: "JAX_PLATFORMS", want: false},
+		{name: "present", list: env, key: "JAX_PLATFORMS", want: true},
+		{name: "present with empty value", list: env, key: "ABSL_FLAGS", want: true},
+		{name: "absent", list: env, key: "PATHWAYS_HEAD", want: false},
+		{name: "names are case-sensitive", list: env, key: "jax_platforms", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.list.Has(tt.key); got != tt.want {
+				t.Errorf("k8s.EnvVars%v.Has(%q) = %v, want %v", tt.list, tt.key, got, tt.want)
 			}
 		})
 	}

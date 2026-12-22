@@ -374,3 +374,172 @@ def test_user_password_not_published_when_membership_fails(env):
     sync.apply(copy.deepcopy(BASE_CFG))
     assert fake.secret_values["sec-alice"].decode() == fake.passwords["alice"]
     assert not pending.exists()
+
+
+def test_uid_of_a_retained_user_is_not_reused(env):
+    sync, fake, _ = env
+    # "manual" is in LLDAP but not in the config (kept: cleanup is off).
+    fake.users["manual"]["attrs"]["uidnumber"] = ["30001"]
+    with pytest.raises(RuntimeError, match="user alice"):
+        sync.apply(copy.deepcopy(BASE_CFG))
+    assert "alice" not in fake.users
+    assert "sec-alice" not in fake.secret_values
+    assert "bob" in fake.users  # other users are still synced
+
+
+def test_uid_of_a_retained_user_blocks_an_update(env):
+    sync, fake, _ = env
+    cfg = copy.deepcopy(BASE_CFG)
+    sync.apply(cfg)
+    fake.users["manual"]["attrs"]["uidnumber"] = ["30009"]
+    cfg["users"]["alice"]["uid"] = 30009
+    with pytest.raises(RuntimeError, match="user alice"):
+        sync.apply(cfg)
+    assert fake.users["alice"]["attrs"]["uidnumber"] == ["30001"]
+
+
+def test_gid_of_a_retained_group_is_not_reused(env):
+    sync, fake, _ = env
+    fake.groups[fake.gid("stale")]["attrs"]["gidnumber"] = ["20001"]
+    with pytest.raises(RuntimeError, match="group hpc"):
+        sync.apply(copy.deepcopy(BASE_CFG))
+    assert "hpc" not in {g["name"] for g in fake.groups.values()}
+
+
+def test_ids_can_be_swapped_between_declared_entries(env):
+    sync, fake, _ = env
+    cfg = copy.deepcopy(BASE_CFG)
+    cfg["groups"]["other"] = {"gid": 20002}
+    sync.apply(cfg)
+    cfg["users"]["alice"]["uid"], cfg["users"]["bob"]["uid"] = 30002, 30001
+    cfg["groups"]["hpc"]["gid"], cfg["groups"]["other"]["gid"] = 20002, 20001
+    sync.apply(cfg)
+    assert fake.users["alice"]["attrs"]["uidnumber"] == ["30002"]
+    assert fake.users["bob"]["attrs"]["uidnumber"] == ["30001"]
+    assert fake.groups[fake.gid("hpc")]["attrs"]["gidnumber"] == ["20002"]
+
+
+def test_cleanup_frees_a_retained_uid_on_the_next_run(env):
+    sync, fake, _ = env
+    cfg = copy.deepcopy(BASE_CFG)
+    cfg["cleanup"] = True
+    fake.users["manual"]["attrs"]["uidnumber"] = ["30001"]
+    with pytest.raises(RuntimeError, match="user alice"):
+        sync.apply(cfg)
+    assert "manual" not in fake.users
+    sync.apply(cfg)
+    assert fake.users["alice"]["attrs"]["uidnumber"] == ["30001"]
+
+
+def test_changed_attributes_update_the_user(env):
+    sync, fake, _ = env
+    cfg = copy.deepcopy(BASE_CFG)
+    sync.apply(cfg)
+    fake.calls.clear()
+    fake.password_sets.clear()
+    cfg["users"]["alice"].update(uid=30011, gid=10000, shell="/bin/zsh",
+                                 email="Alice@New.io", display_name="Alice N")
+    sync.apply(cfg)
+    alice = fake.users["alice"]
+    assert ("update_user", "alice") in fake.calls
+    assert alice["attrs"]["uidnumber"] == ["30011"]
+    assert alice["attrs"]["gidnumber"] == ["10000"]
+    assert alice["attrs"]["unixshell"] == ["/bin/zsh"]
+    assert alice["email"] == "Alice@New.io" and alice["displayName"] == "Alice N"
+    assert fake.password_sets == []
+
+
+def test_email_case_change_alone_does_not_update(env):
+    sync, fake, _ = env
+    cfg = copy.deepcopy(BASE_CFG)
+    sync.apply(cfg)
+    fake.calls.clear()
+    cfg["users"]["alice"]["email"] = "ALICE@x.io"
+    sync.apply(cfg)
+    assert ("update_user", "alice") not in fake.calls
+
+
+def test_memberships_removed_only_from_managed_groups(env):
+    sync, fake, _ = env
+    cfg = copy.deepcopy(BASE_CFG)
+    sync.apply(cfg)
+    fake.users["alice"]["groups"].add("stale")  # unmanaged group, added by hand
+    cfg["users"]["alice"]["groups"] = ["cluster_users"]
+    sync.apply(cfg)
+    assert fake.users["alice"]["groups"] == {"cluster_users", "stale"}
+
+
+def test_disabling_a_user_removes_the_access_group(env):
+    sync, fake, _ = env
+    cfg = copy.deepcopy(BASE_CFG)
+    sync.apply(cfg)
+    cfg["users"]["alice"].update(disabled=True, groups=["hpc"])
+    sync.apply(cfg)
+    assert fake.users["alice"]["groups"] == {"hpc"}
+
+
+# --- Api: the GraphQL requests themselves --------------------------------
+
+@pytest.fixture(name="gql")
+def fixture_gql(monkeypatch):
+    monkeypatch.setenv("LLDAP_PROJECT", "p")
+    import lldap_sync  # pylint: disable=import-outside-toplevel
+    sync = importlib.reload(lldap_sync)
+    sent = []
+    replies = []
+
+    def post_json(url, body, token=None):
+        sent.append((url, body, token))
+        return replies.pop(0) if replies else {"data": {}}
+
+    monkeypatch.setattr(sync, "_post_json", post_json)
+    return sync.Api("jwt"), sent, replies
+
+
+def test_api_sends_query_variables_and_token(gql):
+    api, sent, replies = gql
+    replies.append({"data": {"createGroupWithDetails": {"id": 7}}})
+    assert api.create_group("hpc", [{"name": "gidNumber", "value": ["20001"]}]) == 7
+    url, body, token = sent[0]
+    assert url == "http://127.0.0.1:17170/api/graphql" and token == "jwt"
+    assert "createGroupWithDetails" in body["query"]
+    assert body["variables"] == {"r": {"displayName": "hpc",
+                                       "attributes": [{"name": "gidNumber", "value": ["20001"]}]}}
+
+
+def test_api_raises_on_graphql_errors(gql):
+    api, _, replies = gql
+    replies.append({"errors": [{"message": "no such user"}, {"message": "again"}]})
+    with pytest.raises(RuntimeError, match="GraphQL error: no such user; again"):
+        api.delete_user("ghost")
+
+
+@pytest.mark.parametrize("call,field,variables", [
+    (lambda a: a.add_member("alice", 4), "addUserToGroup", {"u": "alice", "g": 4}),
+    (lambda a: a.remove_member("alice", 4), "removeUserFromGroup", {"u": "alice", "g": 4}),
+    (lambda a: a.delete_user("alice"), "deleteUser", {"id": "alice"}),
+    (lambda a: a.delete_group(5), "deleteGroup", {"id": 5}),
+    (lambda a: a.update_group(5, []), "updateGroup", {"g": {"id": 5, "insertAttributes": []}}),
+    (lambda a: a.create_user({"id": "alice"}), "createUser", {"u": {"id": "alice"}}),
+    (lambda a: a.update_user({"id": "alice"}), "updateUser", {"u": {"id": "alice"}}),
+    (lambda a: a.add_attribute("user", "uidNumber", "INTEGER"), "addUserAttribute",
+     {"name": "uidNumber", "type": "INTEGER"}),
+    (lambda a: a.add_attribute("group", "gidNumber", "INTEGER"), "addGroupAttribute",
+     {"name": "gidNumber", "type": "INTEGER"}),
+], ids=["add_member", "remove_member", "delete_user", "delete_group", "update_group",
+        "create_user", "update_user", "add_user_attribute", "add_group_attribute"])
+def test_api_mutations(gql, call, field, variables):
+    api, sent, _ = gql
+    call(api)
+    _, body, _ = sent[0]
+    assert body["query"].startswith("mutation") and field in body["query"]
+    assert body["variables"] == variables
+
+
+def test_api_queries_return_lists(gql):
+    api, sent, replies = gql
+    replies.append({"data": {"users": [{"id": "alice"}]}})
+    replies.append({"data": {"groups": [{"id": 1}]}})
+    assert api.users() == [{"id": "alice"}]
+    assert api.groups() == [{"id": 1}]
+    assert all(not body["query"].startswith("mutation") for _, body, _ in sent)

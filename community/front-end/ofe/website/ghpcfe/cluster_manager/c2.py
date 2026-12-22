@@ -12,11 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Cluster Manager Backend for GHPCFE"""
+import functools
 import json
 import logging
+import re
+import threading
+import time
 import uuid
 
-from google.api_core.exceptions import AlreadyExists
+from google.api_core.exceptions import Aborted, AlreadyExists, NotFound
 from google.cloud import pubsub
 
 from . import utils
@@ -29,12 +33,18 @@ from . import utils
 
 logger = logging.getLogger(__name__)
 
+_CLUSTER_SUB_ID_RE = re.compile(r"^cluster_[0-9]+$")
+
 # Current design:
-#  1 topic for our overall system
-#  Subscription for FE is set with a filter of messages WITHOUT a "target"
-#  attribute.  Subscriptions for Clusters each have a filter for a "target"
-#  attribute that matches the cluster's ID.  (ideally, should rather be
-#  something less guessable, like a hash or a unique key.)
+#  - Dedicated per-cluster command topic (<c2_topic>-cmd-cluster_<id>) and
+#    subscription (<c2_topic>-cluster_<id>) for FE -> cluster commands. Only
+#    the FE SA publishes to command topics; each cluster SA receives ONLY
+#    roles/pubsub.subscriber on its own command subscription.
+#  - Dedicated per-cluster response topic (<c2_topic>-resp-cluster_<id>) and
+#    FE subscription (<c2_topic>-c2resp-cluster_<id>) for cluster -> FE replies.
+#    Each cluster SA receives roles/pubsub.publisher ONLY on its own response
+#    topic, and the FE binds expected_source to each response subscription so a
+#    compromised cluster cannot spoof another cluster's status or callbacks.
 
 # Message data should be json-encoded.
 # Message attributes are used by the C2-infrastructure - data is for programmer
@@ -57,6 +67,11 @@ _c2_callbackMap = {}
 
 def c2_ping(message, source_id):
     # Expect source_id in the form of 'cluster_{id}'
+    if not isinstance(source_id, str) or not _CLUSTER_SUB_ID_RE.fullmatch(
+        source_id
+    ):
+        logger.warning("Ignoring PING with invalid source_id %r", source_id)
+        return True
     if "id" in message:
         pid = message["id"]
         logger.info(
@@ -90,7 +105,12 @@ def cb_ack(message, source_id):
         logger.error("No ackid in ACK.  Ignoring")
         return True
     try:
-        entry = C2Callback.objects.get(ackid=uuid.UUID(ackid))
+        ack_uuid = uuid.UUID(str(ackid))
+    except (ValueError, TypeError):
+        logger.warning("Invalid ackid %r in ACK.  Ignoring", ackid)
+        return True
+    try:
+        entry = C2Callback.objects.get(ackid=ack_uuid)
         logger.info("Calling Callback registered for this ACK")
         cb = entry.callback
         entry.delete()
@@ -113,7 +133,12 @@ def cb_update(message, source_id):
         return True
     logger.info("Received UPDATE to message %s from %s", ackid, source_id)
     try:
-        entry = C2Callback.objects.get(ackid=uuid.UUID(ackid))
+        ack_uuid = uuid.UUID(str(ackid))
+    except (ValueError, TypeError):
+        logger.warning("Invalid ackid %r in UPDATE.  Ignoring", ackid)
+        return True
+    try:
+        entry = C2Callback.objects.get(ackid=ack_uuid)
         logger.info("Calling Callback registered for this UPDATE")
         cb = entry.callback
         cb(message)
@@ -131,7 +156,7 @@ def cb_cluster_status(message, source_id):
         cid = message["cluster_id"]
         if f"cluster_{cid}" != source_id:
             raise ValueError(
-                "Message comes from {source_id}, but claims cluster {cid}. "
+                f"Message comes from {source_id}, but claims cluster {cid}. "
                 "Ignoring."
             )
 
@@ -149,7 +174,7 @@ def cb_cluster_status(message, source_id):
     return True
 
 
-def _c2_response_callback(message):
+def _c2_response_callback(message, expected_source=None):
     logger.debug("Received message %s ", message)
 
     cmd = message.attributes.get("command", None)
@@ -157,9 +182,47 @@ def _c2_response_callback(message):
         source = message.attributes.get("source", None)
         if not source:
             logger.error("Message had no Source ID")
+            if expected_source:
+                message.ack()
+                return
+
+        if expected_source and source != expected_source:
+            logger.warning(
+                "Discarding C2 response with mismatched source %r "
+                "(expected %r)",
+                source,
+                expected_source,
+            )
+            message.ack()
+            return
 
         callback = _c2_callbackMap[cmd]
-        if callback(json.loads(message.data), source_id=source):
+        try:
+            payload = json.loads(message.data)
+        except (ValueError, TypeError) as err:
+            logger.warning(
+                "Discarding C2 response with malformed JSON payload: %s", err
+            )
+            message.ack()
+            return
+        if not isinstance(payload, dict):
+            logger.warning(
+                "Discarding C2 response with non-object JSON payload"
+            )
+            message.ack()
+            return
+        if expected_source and "cluster_id" in payload:
+            if f"cluster_{payload['cluster_id']}" != expected_source:
+                logger.warning(
+                    "Discarding C2 response with mismatched payload "
+                    "cluster_id %r (expected %r)",
+                    payload["cluster_id"],
+                    expected_source,
+                )
+                message.ack()
+                return
+        authenticated_source = expected_source or source
+        if callback(payload, source_id=authenticated_source):
             message.ack()
         else:
             message.nack()
@@ -182,10 +245,11 @@ class _C2State:
     def __init__(self):
         self._pub_client = None
         self._sub_client = None
-        self._streaming_pull_future = None
+        self._resp_futures = {}
+        self._lock = threading.Lock()
         self._project_id = None
         self._topic = None
-        self._topic_path = None
+        self._resp_topic_path = None
 
     @property
     def sub_client(self):
@@ -199,33 +263,168 @@ class _C2State:
             self._pub_client = pubsub.PublisherClient()
         return self._pub_client
 
+    def _ensure_topic(self, topic_path):
+        try:
+            self.pub_client.create_topic(request={"name": topic_path})
+            logger.info("PubSub Topic %s created", topic_path)
+        except AlreadyExists:
+            logger.info("PubSub Topic %s already exists", topic_path)
+        return topic_path
+
+    def get_command_topic_path(self, sub_id):
+        topic_id = f"{self._topic}-cmd-{sub_id}"
+        return self.pub_client.topic_path(self._project_id, topic_id)
+
+    def get_response_topic_path(self, sub_id):
+        topic_id = f"{self._topic}-resp-{sub_id}"
+        return self.pub_client.topic_path(self._project_id, topic_id)
+
+    def get_response_subscription_path(self, sub_id):
+        return self.get_subscription_path(f"c2resp-{sub_id}")
+
+    def _cancel_response_listener(self, sub_id):
+        with self._lock:
+            fut = self._resp_futures.pop(sub_id, None)
+        if fut is not None:
+            try:
+                fut.cancel()
+            except Exception as err:  # pylint: disable=broad-except
+                logger.warning(
+                    "Error cancelling response pull future for %s: %s",
+                    sub_id,
+                    err,
+                )
+
+    def _start_cluster_response_listener(self, sub_id, resp_sub_path):
+        with self._lock:
+            existing = self._resp_futures.get(sub_id)
+            if existing is not None and not existing.done():
+                return
+            fut = self.sub_client.subscribe(
+                resp_sub_path,
+                callback=functools.partial(
+                    _c2_response_callback, expected_source=sub_id
+                ),
+            )
+            self._resp_futures[sub_id] = fut
+
+        def _on_done(done_fut):
+            with self._lock:
+                if self._resp_futures.get(sub_id) is done_fut:
+                    self._resp_futures.pop(sub_id, None)
+            if not done_fut.cancelled():
+                try:
+                    done_fut.result()
+                except Exception as err:  # pylint: disable=broad-except
+                    logger.error(
+                        "C2 response listener for %s stopped unexpectedly: %s",
+                        resp_sub_path,
+                        err,
+                    )
+
+        fut.add_done_callback(_on_done)
+
+    def _ensure_cluster_response_channel(self, sub_id):
+        if not isinstance(sub_id, str) or not _CLUSTER_SUB_ID_RE.fullmatch(
+            sub_id
+        ):
+            raise ValueError(f"Invalid C2 cluster sub_id: {sub_id!r}")
+        resp_topic_path = self._ensure_topic(
+            self.get_response_topic_path(sub_id)
+        )
+        resp_sub_path = self.get_or_create_subscription(
+            f"c2resp-{sub_id}",
+            filter_target=False,
+            topic_path=resp_topic_path,
+        )
+        self._start_cluster_response_listener(sub_id, resp_sub_path)
+        return resp_topic_path
+
     def startup(self):
         conf = utils.load_config()
         self._project_id = conf["server"]["gcp_project"]
         self._topic = conf["server"]["c2_topic"]
-        self._topic_path = self.pub_client.topic_path(
-            self._project_id, self._topic
+        self._resp_topic_path = self.pub_client.topic_path(
+            self._project_id, f"{self._topic}-c2resp"
         )
-
-        sub_path = self.get_or_create_subscription(
-            "c2resp", filter_target=False
-        )
-
-        self._streaming_pull_future = self.sub_client.subscribe(
-            sub_path, callback=_c2_response_callback
-        )
+        self._discover_cluster_response_subscriptions()
+        self._warn_if_legacy_topic_exists()
         # TODO: Currently no clean shutdown method
+
+    def _discover_cluster_response_subscriptions(self):
+        pattern = re.compile(
+            rf"^projects/[^/]+/subscriptions/{re.escape(self._topic)}-c2resp-(cluster_[0-9]+)$"
+        )
+        try:
+            subs = self.sub_client.list_subscriptions(
+                request={"project": f"projects/{self._project_id}"}
+            )
+            for sub in subs:
+                sub_name = getattr(sub, "name", "")
+                if getattr(sub, "topic", "") == "_deleted-topic_":
+                    continue
+                match = pattern.fullmatch(sub_name)
+                if match:
+                    try:
+                        self._start_cluster_response_listener(
+                            match.group(1), sub_name
+                        )
+                    except Exception as err:  # pylint: disable=broad-except
+                        logger.warning(
+                            "Could not start C2 response listener for %s: %s",
+                            sub_name,
+                            err,
+                        )
+        except Exception as err:  # pylint: disable=broad-except
+            logger.warning(
+                "Could not list existing per-cluster C2 response "
+                "subscriptions on startup: %s",
+                err,
+            )
+
+    def _warn_if_legacy_topic_exists(self):
+        for legacy_name in (self._topic, f"{self._topic}-c2resp"):
+            legacy_topic_path = self.pub_client.topic_path(
+                self._project_id, legacy_name
+            )
+            try:
+                self.pub_client.get_topic(request={"topic": legacy_topic_path})
+            except NotFound:
+                continue
+            except Exception as err:  # pylint: disable=broad-except
+                logger.warning(
+                    "Could not check for legacy C2 topic %s: %s",
+                    legacy_topic_path,
+                    err,
+                )
+                continue
+            logger.critical(
+                "Legacy shared C2 Pub/Sub topic %s still exists. Delete this "
+                "topic and migrate existing clusters per "
+                "docs/ClusterCommandControl.md so legacy cluster service "
+                "accounts cannot publish to a shared topic.",
+                legacy_topic_path,
+            )
 
     def get_subscription_path(self, sub_id):
         sub_id = f"{self._topic}-{sub_id}"
         return self.sub_client.subscription_path(self._project_id, sub_id)
 
     def get_or_create_subscription(
-        self, sub_id, filter_target=True, service_account=None
+        self, sub_id, filter_target=True, service_account=None, topic_path=None
     ):
         sub_path = self.get_subscription_path(sub_id)
+        if topic_path is None:
+            if filter_target:
+                topic_path = self._ensure_topic(
+                    self.get_command_topic_path(sub_id)
+                )
+            else:
+                raise ValueError(
+                    "topic_path is required when filter_target=False"
+                )
 
-        request = {"name": sub_path, "topic": self._topic_path}
+        request = {"name": sub_path, "topic": topic_path}
         if filter_target:
             request["filter"] = f'attributes.target="{sub_id}"'
         else:
@@ -241,82 +440,223 @@ class _C2State:
 
         except AlreadyExists:
             # A subscription with this name already exists. After an OFE
-            # teardown/redeploy under the same deployment name the old
-            # subscription survives but is still bound to the now-deleted topic
-            # (its topic reads as "_deleted-topic_"), so it silently drops every
-            # message published to the new topic. Recreate it against the
-            # current topic when the binding no longer matches.
+            # teardown/redeploy under the same deployment name (or migration
+            # from the legacy shared topic) the old subscription may be bound
+            # to a deleted or mismatched topic. Recreate it against the
+            # expected topic when the binding no longer matches.
             existing = self.sub_client.get_subscription(
                 request={"subscription": sub_path}
             )
-            if existing.topic != self._topic_path:
+            if existing.topic != topic_path:
                 logger.warning(
                     "PubSub Subscription %s bound to stale topic %s "
                     "(expected %s); recreating",
-                    sub_path, existing.topic, self._topic_path,
+                    sub_path,
+                    existing.topic,
+                    topic_path,
                 )
+                is_resp_sub = isinstance(sub_id, str) and sub_id.startswith(
+                    "c2resp-"
+                )
+                if is_resp_sub:
+                    self._cancel_response_listener(sub_id[len("c2resp-") :])
                 self.sub_client.delete_subscription(
                     request={"subscription": sub_path}
                 )
                 self.sub_client.create_subscription(request=request)
+                if is_resp_sub:
+                    # Cancel any doomed listener started by a concurrent
+                    # send_message while delete/create RPCs were in flight.
+                    self._cancel_response_listener(sub_id[len("c2resp-") :])
                 if service_account:
                     self.setup_service_account(sub_id, service_account)
             else:
                 logger.info("PubSub Subscription %s already exists", sub_path)
 
+        if filter_target and _CLUSTER_SUB_ID_RE.fullmatch(str(sub_id)):
+            self._ensure_cluster_response_channel(sub_id)
+
         return sub_path
+
+    @staticmethod
+    def _has_iam_condition(binding):
+        cond = getattr(binding, "condition", None)
+        return bool(cond and getattr(cond, "expression", ""))
+
+    @classmethod
+    def _add_iam_member(cls, policy, role, member):
+        for binding in policy.bindings:
+            if binding.role == role and not cls._has_iam_condition(binding):
+                if member in binding.members:
+                    return False
+                binding.members.append(member)
+                return True
+        policy.bindings.add(role=role, members=[member])
+        return True
+
+    @classmethod
+    def _preserve_policy_version(cls, policy):
+        has_conditions = any(
+            cls._has_iam_condition(b) for b in policy.bindings
+        )
+        if has_conditions or getattr(policy, "version", 0) >= 3:
+            policy.version = 3
+
+    @classmethod
+    def _remove_iam_member(cls, policy, role, member):
+        changed = False
+        deleted_prefix = f"deleted:{member}?"
+        for idx in range(len(policy.bindings) - 1, -1, -1):
+            binding = policy.bindings[idx]
+            if binding.role == role and not cls._has_iam_condition(binding):
+                to_remove = [
+                    m
+                    for m in binding.members
+                    if m == member or m.startswith(deleted_prefix)
+                ]
+                for m in to_remove:
+                    binding.members.remove(m)
+                    changed = True
+                if not binding.members:
+                    del policy.bindings[idx]
+        return changed
+
+    @classmethod
+    def _update_iam_policy(cls, client, resource, mutator, max_retries=5):
+        """Read-modify-write IAM policy with v3 condition support and Aborted retry."""
+        for attempt in range(max_retries):
+            policy = client.get_iam_policy(
+                request={
+                    "resource": resource,
+                    "options": {"requested_policy_version": 3},
+                }
+            )
+            if not mutator(policy):
+                return
+            cls._preserve_policy_version(policy)
+            try:
+                client.set_iam_policy(
+                    request={"resource": resource, "policy": policy}
+                )
+                return
+            except Aborted:
+                if attempt == max_retries - 1:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
 
     def setup_service_account(self, sub_id, service_account):
         sub_path = self.get_subscription_path(sub_id)
-        # Need to set 2 policies.  One on the subscription, to allow
-        # access to subscribe one on the main topic, to allow
-        # publication (c2 response)
+        resp_topic_path = self._ensure_cluster_response_channel(sub_id)
+        member = f"serviceAccount:{service_account}"
+        # Grant two least-privilege policies:
+        # 1. roles/pubsub.subscriber on this cluster's own command subscription
+        # 2. roles/pubsub.publisher ONLY on this cluster's own response topic
+        #    (never on any command topic or any peer cluster's response topic).
 
-        policy = self.sub_client.get_iam_policy(request={"resource": sub_path})
-        policy.bindings.add(
-            role="roles/pubsub.subscriber",
-            members=[f"serviceAccount:{service_account}"],
+        self._update_iam_policy(
+            self.sub_client,
+            sub_path,
+            lambda policy: self._add_iam_member(
+                policy, "roles/pubsub.subscriber", member
+            ),
         )
-        policy = self.sub_client.set_iam_policy(
-            request={"resource": sub_path, "policy": policy}
-        )
-
-        policy = self.pub_client.get_iam_policy(
-            request={"resource": self._topic_path}
-        )
-        policy.bindings.add(
-            role="roles/pubsub.publisher",
-            members=[f"serviceAccount:{service_account}"],
-        )
-        policy = self.pub_client.set_iam_policy(
-            request={"resource": self._topic_path, "policy": policy}
+        self._update_iam_policy(
+            self.pub_client,
+            resp_topic_path,
+            lambda policy: self._add_iam_member(
+                policy, "roles/pubsub.publisher", member
+            ),
         )
 
     def delete_subscription(self, sub_id, service_account):
+        self._cancel_response_listener(sub_id)
+
         sub_path = self.get_subscription_path(sub_id)
-        self.sub_client.delete_subscription(request={"subscription": sub_path})
+        try:
+            self.sub_client.delete_subscription(
+                request={"subscription": sub_path}
+            )
+        except NotFound:
+            logger.info("PubSub Subscription %s already deleted", sub_path)
+
+        cmd_topic_path = self.get_command_topic_path(sub_id)
+        try:
+            self.pub_client.delete_topic(request={"topic": cmd_topic_path})
+        except NotFound:
+            logger.info("PubSub Topic %s already deleted", cmd_topic_path)
+
+        resp_sub_path = self.get_response_subscription_path(sub_id)
+        try:
+            self.sub_client.delete_subscription(
+                request={"subscription": resp_sub_path}
+            )
+        except NotFound:
+            logger.info(
+                "PubSub Subscription %s already deleted", resp_sub_path
+            )
+        # Cancel again in case a concurrent send_message re-subscribed before
+        # delete_subscription completed.
+        self._cancel_response_listener(sub_id)
+
+        resp_topic_path = self.get_response_topic_path(sub_id)
+        try:
+            self.pub_client.delete_topic(request={"topic": resp_topic_path})
+        except NotFound:
+            logger.info("PubSub Topic %s already deleted", resp_topic_path)
+
         if service_account:
-            # TODO:  Remove IAM permission from topic
-            # policy = self.pub_client.get_iam_policy(request={"resource":
-            # sub_path}) policy.bindings.remove(role='roles/pubsub.publisher',
-            # members=[f"serviceAccount:{service_account}"]) policy =
-            # self.pub_client.set_iam_policy(request={"resource": sub_path,
-            # "policy": policy})
-            pass
+            member = f"serviceAccount:{service_account}"
+            # Best-effort revoke from legacy shared response topic if it still exists.
+            try:
+                self._update_iam_policy(
+                    self.pub_client,
+                    self._resp_topic_path,
+                    lambda policy: self._remove_iam_member(
+                        policy, "roles/pubsub.publisher", member
+                    ),
+                )
+            except NotFound:
+                pass
 
     def send_message(self, command, message, target, extra_attrs=None):
-
         extra_attrs = extra_attrs if extra_attrs else {}
-        # TODO: If we want loopback, need to make 'target' optional,
-        # or change up our filters
-        # TODO: Consider if we want to keep the futures or not
-        self.pub_client.publish(
-            self._topic_path,
+        if not isinstance(target, str) or not _CLUSTER_SUB_ID_RE.fullmatch(
+            target
+        ):
+            raise ValueError(f"Invalid C2 target: {target!r}")
+        if command != "PONG":
+            try:
+                self._start_cluster_response_listener(
+                    target, self.get_response_subscription_path(target)
+                )
+            except Exception as err:  # pylint: disable=broad-except
+                logger.warning(
+                    "Could not ensure C2 response listener for %s: %s",
+                    target,
+                    err,
+                )
+        cmd_topic_path = self.get_command_topic_path(target)
+        future = self.pub_client.publish(
+            cmd_topic_path,
             bytes(json.dumps(message), "utf-8"),
             target=target,
             command=command,
             **extra_attrs,
         )
+
+        def _log_publish_error(fut):
+            try:
+                fut.result()
+            except Exception as err:  # pylint: disable=broad-except
+                logger.error(
+                    "Failed to publish C2 command %s to %s: %s",
+                    command,
+                    cmd_topic_path,
+                    err,
+                )
+
+        future.add_done_callback(_log_publish_error)
+        return future
 
 
 _C2STATE = None
@@ -324,6 +664,20 @@ _C2STATE = None
 
 def get_cluster_sub_id(cluster_id):
     return f"cluster_{cluster_id}"
+
+
+def get_cluster_command_topic_path(cluster_id):
+    return _C2STATE.get_command_topic_path(get_cluster_sub_id(cluster_id))
+
+
+def get_cluster_response_topic_path(cluster_id):
+    return _C2STATE.get_response_topic_path(get_cluster_sub_id(cluster_id))
+
+
+def get_cluster_response_subscription_path(cluster_id):
+    return _C2STATE.get_response_subscription_path(
+        get_cluster_sub_id(cluster_id)
+    )
 
 
 def get_cluster_subscription_path(cluster_id):
@@ -348,8 +702,9 @@ def delete_cluster_subscription(cluster_id, service_account=None):
     )
 
 
-def get_topic_path():
-    return _C2STATE._topic_path #pylint: disable=protected-access
+def get_topic_path(cluster_id):
+    """Return the per-cluster response topic path for cluster_id."""
+    return get_cluster_response_topic_path(cluster_id)
 
 
 def startup():
@@ -358,15 +713,18 @@ def startup():
         logger.error("ERROR:  C&C PubSub already started!")
         return
 
-    _C2STATE = _C2State()
-    _C2STATE.startup()
-    # Difference between UPDATE and ACK:  ACK removes the callback, UPDATE
-    # leaves it in place
+    # Register command handlers before starting per-cluster streaming pull
+    # threads so queued messages delivered during startup are never dropped.
+    # Difference between UPDATE and ACK: ACK removes the callback, UPDATE
+    # leaves it in place.
     register_command("ACK", cb_ack)
     register_command("UPDATE", cb_update)
     register_command("PING", c2_ping)
     register_command("PONG", c2_pong)
     register_command("CLUSTER_STATUS", cb_cluster_status)
+
+    _C2STATE = _C2State()
+    _C2STATE.startup()
 
 
 def send_command(cluster_id, cmd, data, on_response=None):

@@ -33,27 +33,33 @@ Each validator is described below:
     the user with instructions for enabling it
   * Manual test: `gcloud projects describe $(vars.project_id)`
 * `test_apis_enabled`
-  * Inputs: none; reads whole blueprint to discover required APIs for project(s)
+  * Inputs: `project_id` (string); required APIs are discovered from the metadata of modules in the blueprint
   * PASS: if all required services are enabled in each project
   * FAIL: if `project_id` is not an existing Google Cloud project _or_ the
     active credentials cannot access the Google Cloud project
   * If Service Usage API is not enabled, this validator will fail and provide
     the user with instructions for enabling it
   * Manual test: `gcloud services list --enabled --project $(vars.project_id)`
+* `test_ml_diagnostics_apis`
+  * Inputs: `project_id` (string, optional when implicit); implicitly added when any module sets `enable_ml_diagnostics: true` (checks `hypercomputecluster.googleapis.com`) or `enable_ml_diagnostics_daemon: true` (checks `hypercomputecluster.googleapis.com`, `logging.googleapis.com`, `monitoring.googleapis.com`, and `cloudresourcemanager.googleapis.com`); explicit invocations check all four APIs
+  * PASS: if all required APIs for the enabled ML Diagnostics mode(s) are enabled in the target project(s)
+  * WARN (Non-blocking): if any required API is not enabled, logs a warning with the `gcloud services enable <disabled_apis> --project=<project_id>` command and opt-out/skip guidance (`enable_ml_diagnostics: false`, `enable_ml_diagnostics_daemon: false`, or `--skip-validators=test_ml_diagnostics_apis`), and allows deployment to continue
+  * SKIP: silently skipped in air-gapped environments (`GCLUSTER_AIR_GAPPED=true`); logs a non-blocking warning and skips the check if the Service Usage API is disabled, credentials lack `serviceusage.services.get` or `serviceusage.services.use` permissions (HTTP 403/400), or client initialization, credential, timeout, or transient API errors occur
+  * Manual test: `gcloud services list --enabled --project $(vars.project_id)`
 * `test_region_exists`
-  * Inputs: `region` (string)
+  * Inputs: `project_id` (string), `region` (string)
   * PASS: if region exists and is accessible within the project
   * FAIL: if region does not exist or is not accessible within the project
   * Typical failures involve simple typos
   * Manual test: `gcloud compute regions describe $(vars.region) --project $(vars.project_id)`
 * `test_zone_exists`
-  * Inputs: `zone` (string)
+  * Inputs: `project_id` (string), `zone` (string)
   * PASS: if zone exists and is accessible within the project
   * FAIL: if zone does not exist or is not accessible within the project
   * Typical failures involve simple typos
   * Manual test: `gcloud compute zones describe $(vars.zone) --project $(vars.project_id)`
 * `test_zone_in_region`
-  * Inputs: `zone` (string), `region` (string)
+  * Inputs: `project_id` (string), `zone` (string), `region` (string)
   * PASS: if zone and region exist and the zone is part of the region
   * FAIL: if either region or zone do not exist or the zone is not within the
     region
@@ -66,6 +72,16 @@ Each validator is described below:
   * FAIL: If the machine type is invalid or unavailable in that zone.
   * Note: To explicitly verify multiple machine types in a zone, add this validator to the blueprint multiple times.
   * Manual test: `gcloud compute machine-types describe $(vars.machine_type) --zone $(vars.zone) --project $(vars.project_id)`
+* `test_disk_type_in_zone`
+  * Inputs: `project_id` (string), `zone` (string), `disk_type` (string)
+  * PASS: If the disk type is available in the specified zone and project.
+  * FAIL: If the disk type is invalid or unavailable in that zone.
+* `test_reservation_exists`
+  * Inputs: `project_id` (string), `zone` (string, optional when implicit), `reservation_name` (string, optional when implicit)
+  * PASS: if a standard or future reservation with that name exists in the target project/zone. When run implicitly, automatically scans active modules' `reservation_affinity.specific_reservations` (including shared-reservation `project` fields) and `*reservation*` settings, while skipping modules where Spot, Preemptible, DWS Flex, or Queued Provisioning is active.
+* `test_quota_availability`
+  * Inputs: `project_id` (string), `region` (string, optional default); resource requirements are derived from the blueprint's modules
+  * PASS: If sufficient project/regional quota is available for the requested resources.
 * `test_module_not_used`
   * Inputs: none; reads whole blueprint
   * PASS: if all instances of use keyword pass matching variables
@@ -75,6 +91,10 @@ Each validator is described below:
   * PASS: if all deployment variables are automatically or explicitly used in
     blueprint
   * FAIL: if any deployment variable is unused in the blueprint
+* `test_ml_diagnostics_region`
+  * Inputs: none when implicit; optional `region` (string) when defined explicitly (if omitted, falls back to `vars.region` or `vars.zone`)
+  * Behavior: Runs offline before `test_project_exists` and does not require `project_id` or cloud credentials. When implicit, attaches automatically whenever a module enables `enable_ml_diagnostics_daemon` or evaluates a region/zone-gated default expression to `false`. Always non-blocking: logs a warning to stderr when the Google Cloud ML Diagnostics daemon is enabled in an unsupported region (or when an explicit `region` input is unsupported), prints an informational notice to stdout when a region/zone-gated default resolves to `false` in an unsupported region, and stays silent for supported regions (`asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, `us-west1`) or explicit `enable_ml_diagnostics_daemon: false`.
+  * Skip: Pass `--skip-validators=test_ml_diagnostics_region` or set `-l IGNORE` to silence notices and warnings. See the [ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) for setup details.
 
 ### Explicit Blueprint Validators
 
@@ -93,7 +113,8 @@ validators:
     inputs:
       project_id: $(vars.project_id)
   - validator: test_apis_enabled
-    inputs: {}
+    inputs:
+      project_id: $(vars.project_id)
   - validator: test_region_exists
     inputs:
       project_id: $(vars.project_id)
@@ -212,16 +233,17 @@ ghpc:
 ```
 
 ### Exclusive Validator
-The `exclusive` validator ensures that at most one of the specified variables is set. It treats variables as 'set' if they are non-empty strings, non-zero numbers, true booleans, or non-empty lists/maps.
+The `exclusive` validator ensures that at most one of the specified variables is set (and optionally at least `min_set` variables when `min_set` is specified, e.g. `min_set: 1` to require that exactly one variable in `vars` is set). It treats variables as 'set' if they are non-empty strings, non-zero numbers, true booleans, or non-empty lists/maps.
 
 **Example definition in `metadata.yaml`:**
 
 ```yaml
 ghpc:
-validators:
+  validators:
   - validator: exclusive
     inputs:
       vars: [preemptible, reserved]
+      min_set: 0 # Optional minimum number of variables in vars that must be set
     error_message: "'preemptible' and 'reserved' are mutually exclusive and both cannot be set at the same time."
 ```
 

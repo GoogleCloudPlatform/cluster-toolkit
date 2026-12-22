@@ -30,7 +30,7 @@ RUN apt-get -y update && apt-get -y install \
     echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg arch=$(dpkg --print-architecture)] https://apt.releases.hashicorp.com trixie main" | tee /etc/apt/sources.list.d/hashicorp.list && \
     apt-get -y update && \
     # Pin Terraform version to 1.12.2
-    apt-get install -y unzip python3-pip python3-venv terraform=1.12.2-1 packer jq && \
+    apt-get install -y unzip python3-pip python3-venv python3-yaml terraform=1.12.2-1 packer jq && \
     # install gcloud
     curl https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg && \
     echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
@@ -53,5 +53,8 @@ RUN apt-get -y update && apt-get -y install \
     cd /workspace && make gcluster && \
     # remove /workspace to reduce image size
     rm -rf /workspace
+
+COPY tools/cloud-build/images/test-runner/install-skills-deps.sh /tmp/install-skills-deps.sh
+RUN bash /tmp/install-skills-deps.sh && rm -f /tmp/install-skills-deps.sh
 
 ENV PATH="/opt/venv/bin:$PATH"

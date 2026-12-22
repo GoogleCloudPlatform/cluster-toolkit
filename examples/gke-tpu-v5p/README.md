@@ -22,6 +22,8 @@ Before you start, make sure you have performed the following tasks:
     --project=<PROJECT_ID>
   ```
 
+  In supported regions, the Google Cloud ML Diagnostics daemon is enabled by default; see [Google Cloud ML Diagnostics daemon](#google-cloud-ml-diagnostics-daemon) for the additional required APIs, Observability Analytics setup, or opt-out instructions.
+
 * If you want to use the Google Cloud CLI for this task, [install](https://cloud.google.com/sdk/docs/install) and then [initialize](https://cloud.google.com/sdk/docs/initializing) the gcloud CLI.
 * Ensure that you have enough quota for TPUs (`tpu-v5p-slice` quota in your region).
 * Ensure that you have the following roles enabled on your deployment identity:
@@ -50,7 +52,8 @@ This section guides you through the cluster creation process, ensuring that your
     gcloud storage buckets create gs://BUCKET_NAME \
     --default-storage-class=STANDARD \
     --location=COMPUTE_REGION \
-    --uniform-bucket-level-access
+    --uniform-bucket-level-access \
+    --public-access-prevention
     gcloud storage buckets update gs://BUCKET_NAME --versioning
     ```
 
@@ -65,13 +68,13 @@ This section guides you through the cluster creation process, ensuring that your
    * `region`: the compute region for the cluster.
    * `zone`: the compute zone for the TPUs.
    * `num_slices`: the number of TPU slices to create.
-   * `machine_type`: the machine type of the TPU (e.g., `ct5p-hightpu-4t`).
+   * `compute_machine_type`: the machine type of the TPU (e.g., `ct5p-hightpu-4t`).
    * `tpu_topology`: the TPU placement topology for the pod slice node pool (e.g., `2x2x2`).
    * `authorized_cidr`: The IP address range that you want to allow to connect with the cluster. This CIDR block must include the IP address of the machine running Terraform.
    * `reservation_affinity`: the reservation settings (by default, specify the reservation name under Option 1, or uncomment an alternative consumption model such as DWS Flex Start, DWS Flex Start + Queued Provisioning, Spot, or On-Demand).
    * `user_namespace`: The Kubernetes service account namespace where your TPU workloads will run (defaults to `default`).
 
-    > **Note:** The `static_node_count` is automatically calculated from `machine_type`, `num_slices` and `tpu_topology`. It is derived using the formula: `(total_chips_in_topology / chips_per_machine)`.
+    > **Note:** The `static_node_count` is automatically calculated from `compute_machine_type`, `num_slices` and `tpu_topology`. It is derived using the formula: `(total_chips_in_topology / chips_per_machine)`.
 
    To modify advanced settings, edit `examples/gke-tpu-v5p/gke-tpu-v5p.yaml`.
 
@@ -99,7 +102,7 @@ By default, the toolkit dynamically applies an embedded kueue configuration base
   * If you want to override the default embedded configurations, or apply configuration in the scenario above, you can uncomment and set `config_path` in the `kueue` section of the `workload-manager-install` module in the blueprint.
   * For more details on default configurations and variables, see the [`kubectl-apply` documentation](https://github.com/GoogleCloudPlatform/cluster-toolkit/tree/main/modules/management/kubectl-apply#inputs).
 
-* **Quota Allocation:** The blueprint automatically calculates and sets a `google.com/tpu` quota in Kueue's `ClusterQueue`. The node count is derived from your `machine_type` and `tpu_topology`, and the quota is calculated using the formula: `num_slices` × `(total_chips_in_topology / chips_per_machine)` × `chips_per_machine`.
+* **Quota Allocation:** The blueprint automatically calculates and sets a `google.com/tpu` quota in Kueue's `ClusterQueue`. The node count is derived from your `compute_machine_type` and `tpu_topology`, and the quota is calculated using the formula: `num_slices` × `(total_chips_in_topology / chips_per_machine)` × `chips_per_machine`.
 
 1. **Connect to your cluster:**
 
@@ -165,7 +168,7 @@ vars:
   enable_pathways_for_tpus: true
 ```
 
-*Note: Enabling Pathways statically provisions a `cpu-np` node pool (utilizing `n4-standard-64` by default) to host the coordinator head pod, while GKE autoscaling dynamically manages its size between 0 and 100 based on job load.*
+*Note: Enabling Pathways statically provisions a `cpu-np` node pool (utilizing `n4-standard-64` by default, configurable via `pathways_cpu_node_pool_machine_type`) to host the coordinator head pod, while GKE autoscaling dynamically manages its size between 0 and 100 based on job load (configurable via `pathways_cpu_node_pool_total_min_nodes` and `pathways_cpu_node_pool_total_max_nodes`).*
 
 ### 2. Verify Job Manifest (Dry-Run)
 
@@ -178,7 +181,7 @@ Before submitting the job to the live GKE cluster, it is highly recommended to p
   --pathways \
   --pathways-gcs-location gs://YOUR_COORDINATION_BUCKET/pathways-scratch \
   --image us-docker.pkg.dev/cloud-tpu-images/jax-ai-image/tpu:latest \
-  --command "pip install -U jax jaxlib pathwaysutils && python -c 'import pathwaysutils; pathwaysutils.initialize(); import jax; print(\"JAX Device count:\", jax.device_count())'" \
+  --command "pip install -U jax jaxlib && python -c 'import jax; print(\"JAX Device count:\", jax.device_count())'" \
   --dry-run-out my-manifest.yaml
 ```
 
@@ -193,7 +196,7 @@ This generates a local file `my-manifest.yaml` containing the complete Kubernete
 * `--pathways`: Flags GCluster to generate a Pathways JobSet coordination architecture.
 * `--pathways-gcs-location`: A Cloud Storage bucket URI used by the coordinator and worker pods to synchronize network state and parameters.
 * `--image`: The container image for the workload (using the standard TPU JAX image).
-* `--command`: The entrypoint command. It dynamically installs `pathwaysutils` and executes the python command verifying JAX initialization. Calling `pathwaysutils.initialize()` is required since it registers the virtual `'proxy'` backend inside JAX, allowing it to delegate computations over the network to the TPU workers
+* `--command`: The entrypoint command. `gcluster job submit --pathways` automatically sets `JAX_PLATFORMS=proxy` and `JAX_BACKEND_TARGET=grpc://localhost:29000` so JAX delegates computations to the TPU workers via its built-in `'proxy'` backend. `pathwaysutils.initialize()` is only needed for Pathways-specific features (such as Orbax checkpoint persistence or profiling) and, if used, must be called before `jax.devices()`.
 * `--dry-run-out`: Outputs the generated Kubernetes manifests to the file path specified as the argument to this flag (e.g., `my-manifest.yaml` in the example above) instead of submitting them to GKE.
 
 ### 3. Submit the Live Job
@@ -207,7 +210,7 @@ Once you have verified the manifest, submit the job to your live GKE cluster by 
   --pathways \
   --pathways-gcs-location gs://YOUR_COORDINATION_BUCKET/pathways-scratch \
   --image us-docker.pkg.dev/cloud-tpu-images/jax-ai-image/tpu:latest \
-  --command "pip install -U jax jaxlib pathwaysutils && python -c 'import pathwaysutils; pathwaysutils.initialize(); import jax; print(\"JAX Device count:\", jax.device_count())'"
+  --command "pip install -U jax jaxlib && python -c 'import jax; print(\"JAX Device count:\", jax.device_count())'"
 ```
 
 ### 4. Monitor and Manage the Job
@@ -229,6 +232,21 @@ Once you have verified the manifest, submit the job to your live GKE cluster by 
    ```sh
    ./gcluster job cancel pathways-job
    ```
+
+## Configuring ML Diagnostics
+
+[Google Cloud ML Diagnostics](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) is enabled by default (`enable_ml_diagnostics: true` on `gke-tpu-v5p-cluster`, requiring GKE `1.35.0-gke.3065000` or higher). See the [SDK documentation](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/sdk) or the [ML Diagnostics Sample Workload Test README](../gke-tpu-v6e/ml-diagnostics-sample-workload-test/README.md) to run an instrumented job.
+
+<a id="optional-google-cloud-ml-diagnostics-daemon"></a>
+### Google Cloud ML Diagnostics daemon
+
+`gke-tpu-v5p.yaml` deploys the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes by default in supported regions (`asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, `us-west1`), and defaults to `false` in other regions. To opt out in a supported region, uncomment `enable_ml_diagnostics_daemon: false` in the `vars` section of `examples/gke-tpu-v5p/gke-tpu-v5p-deployment.yaml` (if re-deploying an existing cluster in a supported region that previously omitted this setting, set `enable_ml_diagnostics_daemon: false` first unless you are ready to enable the daemon, its required APIs, conditional project IAM bindings, and the `diagon` namespace); to explicitly enable it in another region, set `enable_ml_diagnostics_daemon: true` in `vars`. For setup details and the latest updates, see the [ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) and [ML Diagnostics with Cluster Toolkit](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/cluster-toolkit).
+
+> **Note:** [Automatic profile capture](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/workload-monitoring) is in Preview and requires your project to be allowlisted. In `us-central1`, workload monitoring also currently requires project allowlisting, while daemon registration, on-demand profiling, and continuous profiling work without it. Contact your Google Cloud account team to request access.
+
+* Keep `enable_ml_diagnostics: true` (the default) on `gke-tpu-v5p-cluster`; use `ml_diagnostics_daemon_image` on the same module to pin or mirror the image.
+* For new clusters on `gke-tpu-v5p.yaml`, `version_prefix` in the `gke-tpu-v5p-cluster` module settings defaults to `"1.36."` to meet the GKE `1.36.4-gke.1247000+` requirement for Workload Monitoring (GA; currently requires project allowlisting in `us-central1`) and Auto-Capture (Preview; requires project allowlisting). Existing clusters deployed on GKE `1.35` stay on their current minor version because minor auto-upgrades are disabled; upgrade existing clusters via the GKE console or `gcloud container clusters upgrade` to use Workload Monitoring and Auto-Capture. To change the version prefix on a new cluster, edit `version_prefix` in the `gke-tpu-v5p-cluster` module settings of `examples/gke-tpu-v5p/gke-tpu-v5p.yaml` (if set to `"1.35."`, enabling the daemon prints a non-blocking version warning while continuous and on-demand profiling still work).
+* For required APIs, Observability Analytics setup, bucket-scoped IAM roles, the reserved `diagon` namespace, networking prerequisites, and `kubectl` verification commands, see [Google Cloud ML Diagnostics daemon](../gke-tpu-7x/README.md#google-cloud-ml-diagnostics-daemon).
 
 ## Tear down the cluster
 

@@ -15,548 +15,157 @@
 package gke
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
-	"io"
-	"net/http"
-	"os"
-	"path/filepath"
+	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/k8s"
+	"slices"
 	"strings"
 	"time"
 
-	"hpc-toolkit/pkg/orchestrator"
-	"hpc-toolkit/pkg/shell"
-
-	"gopkg.in/yaml.v2"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 )
 
-// Keep in sync with the jobset.version default in modules/management/kubectl-apply/variables.tf (no 'v' prefix there).
-const defaultJobSetVersion = "v0.12.0"
-
-func (g *GKEOrchestrator) checkAndInstallJobSetCRD() error {
-	if installed, err := g.isJobSetCRDInstalled(); err != nil {
-		return err
-	} else if installed {
-		logging.Info("JobSet CRD found. Verifying Webhook health...")
-		cmdEndpoints := g.kubectl("get", "endpointslice", "-l", "kubernetes.io/service-name=jobset-webhook-service", "-n", "jobset-system", "-o", "json")
-		if cmdEndpoints.ExitCode == 0 {
-			var eps k8sEndpointSliceList
-			if err := json.Unmarshal([]byte(cmdEndpoints.Stdout), &eps); err != nil {
-				logging.Warn("Failed to parse JobSet endpointslice JSON: %v", err)
-			} else if eps.HasReadyEndpoint() {
-				logging.Info("JobSet Webhook is healthy.")
-				return nil
-			}
-		} else if strings.Contains(strings.ToLower(cmdEndpoints.Stderr), "forbidden") {
-			logging.Warn("Insufficient RBAC permissions to read JobSet webhook endpoints (403 Forbidden). Assuming JobSet is healthy in shared cluster.")
-			return nil
-		}
-		logging.Info("JobSet Webhook endpoints not found. Proceeding with re-installation/fix...")
-	}
-
-	jobSetManifestsURL := fmt.Sprintf("https://github.com/kubernetes-sigs/jobset/releases/download/%s/manifests.yaml", defaultJobSetVersion)
-	return g.installJobSetCRD(jobSetManifestsURL)
+// checkpointConfigurationGVR defines the GroupVersionResource for GKE CheckpointConfiguration resources.
+var checkpointConfigurationGVR = schema.GroupVersionResource{
+	Group:    "checkpointing.gke.io",
+	Version:  "v1",
+	Resource: "checkpointconfigurations",
 }
 
-func (g *GKEOrchestrator) installJobSetCRD(jobSetManifestsURL string) error {
-	logging.Info("Installing/Fixing JobSet CRD and Webhook...")
-
-	manifestBytes, err := g.downloadManifests(jobSetManifestsURL)
-	if err != nil {
+// validateClusterState runs all cluster-specific validations to fail early on invalid state.
+func (g *GKEOrchestrator) validateClusterState(job *orchestrator.JobDefinition) error {
+	if err := g.client.ValidateTargetNamespaceExists(job.ClusterName, job.ClusterLocation, job.ProjectID); err != nil {
 		return err
 	}
-
-	cleanedManifests, err := g.cleanJobSetManifests(manifestBytes)
-	if err != nil {
+	if err := g.resolveClusterAddons(job, false); err != nil {
 		return err
 	}
-
-	if err := g.applyManifests(cleanedManifests, "jobset.yaml"); err != nil {
-		return err
-	}
-
-	logging.Info("JobSet components applied successfully.")
-
-	return g.waitForJobSetWebhook()
-}
-
-type k8sEndpointSliceList struct {
-	Items []struct {
-		Endpoints []struct {
-			Addresses  []string `json:"addresses"`
-			Conditions struct {
-				Ready bool `json:"ready"`
-			} `json:"conditions"`
-		} `json:"endpoints"`
-	} `json:"items"`
-}
-
-func (eps *k8sEndpointSliceList) HasReadyEndpoint() bool {
-	for _, item := range eps.Items {
-		for _, ep := range item.Endpoints {
-			if ep.Conditions.Ready && len(ep.Addresses) > 0 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (g *GKEOrchestrator) waitForJobSetWebhook() error {
-	logging.Info("Waiting for JobSet webhook service to be ready...")
-	res := g.kubectl("rollout", "status", "deployment/jobset-controller-manager", "-n", "jobset-system", "--timeout=600s")
-	if res.ExitCode != 0 {
-		return fmt.Errorf("jobset controller manager failed to become ready: %s\n%s", res.Stderr, res.Stdout)
-	}
-
-	logging.Info("Verifying JobSet webhook service endpoints...")
-	for i := 0; i < 40; i++ {
-		cmdEndpoints := g.kubectl("get", "endpointslice", "-l", "kubernetes.io/service-name=jobset-webhook-service", "-n", "jobset-system", "-o", "json")
-		if cmdEndpoints.ExitCode == 0 {
-			var eps k8sEndpointSliceList
-			if err := json.Unmarshal([]byte(cmdEndpoints.Stdout), &eps); err != nil {
-				return fmt.Errorf("failed to unmarshal jobset endpointslice json: %w", err)
-			}
-			if eps.HasReadyEndpoint() {
-				logging.Info("JobSet webhook service endpoints are available.")
-				return nil
-			}
-		}
-		time.Sleep(3 * time.Second)
-	}
-
-	return fmt.Errorf("timed out waiting for jobset-webhook-service endpoints to be available")
-}
-
-func (g *GKEOrchestrator) isJobSetCRDInstalled() (bool, error) {
-	res := g.kubectl("get", "crd", "jobsets.jobset.x-k8s.io")
-	if res.ExitCode == 0 {
-		return true, nil
-	}
-	errStr := strings.ToLower(res.Stderr + " " + res.Stdout)
-	if strings.Contains(errStr, "not found") || strings.Contains(errStr, "notfound") {
-		logging.Info("JobSet CRD not found.")
-		return false, nil
-	}
-	if strings.Contains(errStr, "forbidden") {
-		logging.Warn("Insufficient RBAC permissions to read JobSet CRD (403 Forbidden). Assuming JobSet is installed in shared cluster.")
-		return true, nil
-	}
-	return false, fmt.Errorf("failed to check for JobSet CRD: %s\n%s", res.Stderr, res.Stdout)
-}
-
-func (g *GKEOrchestrator) getHTTPClient() HTTPClient {
-	g.httpOnce.Do(func() {
-		if g.httpClient == nil {
-			g.httpClient = &http.Client{Timeout: 30 * time.Second}
-		}
-	})
-	return g.httpClient
-}
-
-func (g *GKEOrchestrator) downloadManifests(url string) ([]byte, error) {
-	logging.Info("Downloading manifests from %s", url)
-	resp, err := g.getHTTPClient().Get(url)
-	if err != nil {
-		return nil, fmt.Errorf("failed to download manifests: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to download manifests: received status code %d", resp.StatusCode)
-	}
-
-	manifestBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read manifests: %w", err)
-	}
-	return manifestBytes, nil
-}
-
-func (g *GKEOrchestrator) cleanJobSetManifests(manifestBytes []byte) ([]byte, error) {
-	logging.Info("Cleaning JobSet manifests (removing description fields)...")
-	return g.cleanAndProcessManifests(manifestBytes, func(data map[interface{}]interface{}) {
-		g.injectTolerationsAndLabels(data)
-	})
-}
-
-func (g *GKEOrchestrator) cleanAndProcessManifests(manifestBytes []byte, processFn func(map[interface{}]interface{})) ([]byte, error) {
-	decoder := yaml.NewDecoder(bytes.NewReader(manifestBytes))
-	var cleanedManifests bytes.Buffer
-
-	for {
-		var doc interface{}
-		if err := decoder.Decode(&doc); err != nil {
-			if err == io.EOF {
-				break
-			}
-			return nil, fmt.Errorf("failed to decode YAML document: %w", err)
-		}
-
-		if doc == nil {
-			continue
-		}
-
-		if data, ok := doc.(map[interface{}]interface{}); ok {
-			g.removeDescriptionFields(data)
-			if processFn != nil {
-				processFn(data)
-			}
-			cleanedBytes, err := yaml.Marshal(data)
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal cleaned YAML: %w", err)
-			}
-			cleanedManifests.Write(cleanedBytes)
-			cleanedManifests.WriteString("---\n")
-		} else {
-			cleanedBytes, err := yaml.Marshal(doc)
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal YAML document: %w", err)
-			}
-			cleanedManifests.Write(cleanedBytes)
-			cleanedManifests.WriteString("---\n")
-		}
-	}
-	return cleanedManifests.Bytes(), nil
-}
-
-func (g *GKEOrchestrator) injectTolerationsAndLabels(data map[interface{}]interface{}) {
-	kind, ok := data["kind"].(string)
-	if !ok || kind != "Deployment" {
-		return
-	}
-
-	meta, ok := data["metadata"].(map[interface{}]interface{})
-	if !ok {
-		return
-	}
-	name, ok := meta["name"].(string)
-	if !ok || (name != "jobset-controller-manager" && name != "jobset-controller") {
-		return
-	}
-
-	spec, ok := data["spec"].(map[interface{}]interface{})
-	if !ok {
-		return
-	}
-	template, ok := spec["template"].(map[interface{}]interface{})
-	if !ok {
-		return
-	}
-	podSpec, ok := template["spec"].(map[interface{}]interface{})
-	if !ok {
-		return
-	}
-
-	tolerations := []interface{}{
-		map[interface{}]interface{}{
-			"key":      "nvidia.com/gpu",
-			"operator": "Exists",
-			"effect":   "NoSchedule",
-		},
-		map[interface{}]interface{}{
-			"key":      "components.gke.io/gke-managed-components",
-			"operator": "Exists",
-			"effect":   "NoSchedule",
-		},
-	}
-
-	if existingTolerations, ok := podSpec["tolerations"].([]interface{}); ok {
-		podSpec["tolerations"] = append(existingTolerations, tolerations...)
-	} else {
-		podSpec["tolerations"] = tolerations
-	}
-
-	if podMeta, ok := template["metadata"].(map[interface{}]interface{}); ok {
-		labels, ok := podMeta["labels"].(map[interface{}]interface{})
-		if !ok {
-			labels = make(map[interface{}]interface{})
-			podMeta["labels"] = labels
-		}
-		labels["app.kubernetes.io/instance"] = "jobset"
-		labels["app.kubernetes.io/name"] = "jobset"
-		labels["control-plane"] = "controller-manager"
-		labels["app.kubernetes.io/component"] = "controller-manager"
-	}
-}
-
-func (g *GKEOrchestrator) applyManifests(manifests []byte, filename string) error {
-	logging.Info("Applying manifests for %s...", filename)
-
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("failed to get user home directory: %w", err)
-	}
-
-	stateDir := filepath.Join(homeDir, ".gcluster", "generated")
-	if err := os.MkdirAll(stateDir, 0755); err != nil {
-		return fmt.Errorf("failed to create directory for generated manifests at %q. Please check your file system permissions for this path: %w", stateDir, err)
-	}
-
-	filePath := filepath.Join(stateDir, filename)
-	if err := os.WriteFile(filePath, manifests, 0644); err != nil {
-		return fmt.Errorf("failed to write manifests to %s: %w", filePath, err)
-	}
-	logging.Info("Manifests saved to %s", filePath)
-
-	res := g.kubectl("apply", "-f", filePath)
-	if res.ExitCode != 0 {
-		return fmt.Errorf("kubectl apply failed with exit code %d: %s\n%s", res.ExitCode, res.Stderr, res.Stdout)
-	}
-	logging.Info("Manifests applied successfully.")
-	return nil
-}
-
-func (g *GKEOrchestrator) removeDescriptionFields(data map[interface{}]interface{}) {
-	for key, value := range data {
-		if key == "description" {
-			delete(data, key)
-			continue
-		}
-		if subMap, ok := value.(map[interface{}]interface{}); ok {
-			g.removeDescriptionFields(subMap)
-		} else if subList, ok := value.([]interface{}); ok {
-			for _, item := range subList {
-				if itemMap, ok := item.(map[interface{}]interface{}); ok {
-					g.removeDescriptionFields(itemMap)
-				}
-			}
-		}
-	}
-}
-
-// ValidateClusterState runs all cluster-specific validations to fail early on invalid state.
-func (g *GKEOrchestrator) ValidateClusterState(job *orchestrator.JobDefinition) error {
-	validators := []func() error{
-		func() error { return g.checkClusterConnectivity(job.ClusterName) },
-		func() error {
-			return g.validateTargetNamespaceExists(job.ClusterName, job.ClusterLocation, job.ProjectID)
-		},
-		func() error { return g.CheckAndInstallKueue("", job.ClusterName, job.ClusterLocation) },
-		g.checkAndInstallJobSetCRD,
-	}
-
 	if job.PriorityClassName != "" {
-		validators = append(validators,
-			func() error { return g.ensurePriorityClassesInstalled() },
-			func() error { return g.validatePriorityClass(job.PriorityClassName) },
-		)
-	}
-
-	for _, validate := range validators {
-		if err := validate(); err != nil {
+		if err := g.client.EnsureAndValidatePriorityClass(job.PriorityClassName); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (g *GKEOrchestrator) getKubeClient() KubeClient {
-	g.syncKubeClient()
-	return g.kubeClient
-}
-
-// getCurrentNamespace is the single source of truth for the target namespace.
-// It returns the cached namespace (seeded from --gke-namespace at every
-// orchestrator entry point) or, if unset, resolves and caches the namespace of
-// the pinned kubeconfig context, falling back to a lookup by cluster name.
-func (g *GKEOrchestrator) getCurrentNamespace(clusterName, location, projectID string) (string, error) {
-	if g.namespace != "" {
-		return g.namespace, nil
+// resolveClusterAddons resolves JobSet and Kueue add-ons once per submission via k8s.Client,
+// interleaving GKE-only dynamic-slicing preflight and default ResourceFlavor/ClusterQueue creation.
+func (g *GKEOrchestrator) resolveClusterAddons(job *orchestrator.JobDefinition, dryRun bool) error {
+	if g.client.Addons.Resolved {
+		return nil
 	}
-
-	if ns, ok := g.pinnedContextNamespace(); ok {
-		g.namespace = ns
-		return ns, nil
+	policy := k8s.AddonPolicy{
+		AutoInstallNonInteractive: true,
+		UpgradeOutdatedKueue:      true,
 	}
-	ns, err := g.getKubeClient().GetCurrentNamespace(clusterName, location, projectID)
-	if err != nil {
-		return "", err
-	}
-	g.namespace = ns
-	return ns, nil
-}
-
-// pinnedContextNamespace reads the namespace of g.kubeContext from kubeconfig.
-func (g *GKEOrchestrator) pinnedContextNamespace() (string, bool) {
-	if g.kubeContext == "" {
-		return "", false
-	}
-	cfg, err := g.loadKubeconfig()
-	if err != nil {
-		return "", false
-	}
-	kubeCtx := cfg.Contexts[g.kubeContext]
-	if kubeCtx == nil {
-		return "", false
-	}
-	if kubeCtx.Namespace == "" {
-		return "default", true
-	}
-	return kubeCtx.Namespace, true
-}
-
-func (g *GKEOrchestrator) validateTargetNamespaceExists(clusterName, location, projectID string) error {
-	ns, err := g.getCurrentNamespace(clusterName, location, projectID)
+	decision, err := g.client.PlanClusterAddons(job, dryRun, policy)
 	if err != nil {
 		return err
 	}
-
-	if ns == "" {
-		return fmt.Errorf("target namespace cannot be empty for GKE cluster %q. Please pass --gke-namespace, or set a default namespace in your kubeconfig context (e.g., 'kubectl config set-context --current --namespace=<namespace>')", clusterName)
-	}
-
-	client, err := g.getDynamicClient()
-	if err != nil {
-		return fmt.Errorf("failed to initialize Kubernetes client for namespace validation: %w", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	_, err = client.Resource(namespaceGVR).Get(ctx, ns, metav1.GetOptions{})
-	switch {
-	case err == nil:
+	if !decision.HasActions() {
+		if err := g.client.VerifyDeferredKueueWebhook(decision, dryRun); err != nil {
+			return err
+		}
+		g.client.Addons = decision.Plan
 		return nil
-	case apierrors.IsNotFound(err):
-		return fmt.Errorf("target namespace %q does not exist on GKE cluster %q. Please create the namespace first (e.g., 'kubectl create namespace %s')", ns, clusterName, ns)
-	case isForbiddenError(err):
-		logging.Warn("Insufficient RBAC permissions to verify existence of namespace %q on cluster %q (403 Forbidden). Proceeding with job submission...", ns, clusterName)
-		return nil
-	default:
-		return fmt.Errorf("failed to verify existence of namespace %q on cluster %q: %w", ns, clusterName, err)
 	}
+	return g.executeGKEAddonActions(job.ClusterName, decision)
 }
 
-// Initialize fetches GKE cluster metadata and resolves the cluster location,
-// handling regional fallback if necessary.
-func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (string, error) {
-	g.projectID = projectID
-
-	logging.Info("Fetching GKE cluster metadata for '%s'...", clusterName)
-	res := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
-		"--location", location,
-		"--project", g.projectID,
-		"--format=json")
-
-	timeoutMsg := fmt.Sprintf("timed out after %v while trying to reach GKE cluster '%s' in '%s'. Please check your network connection", shell.DefaultCloudAPITimeout, clusterName, location)
-	if err := shell.HandleExecError(res, "gcloud", timeoutMsg); err != nil {
-		return "", err
+func (g *GKEOrchestrator) executeGKEAddonActions(clusterName string, decision k8s.AddonDecision) error {
+	if decision.InstallKueue || decision.UpgradeKueue {
+		if err := g.checkDynamicSlicingBlocksKueue(clusterName); err != nil {
+			return err
+		}
 	}
-
-	if res.ExitCode != 0 {
-		if strings.Contains(res.Stderr, "403") || strings.Contains(strings.ToLower(res.Stderr), "permission denied") {
-			return "", fmt.Errorf("your account lacks the required permission to access cluster '%s' in project '%s'. Please ask your project administrator to grant you the Kubernetes Engine Viewer role (roles/container.viewer)", clusterName, g.projectID)
+	if err := g.client.PreflightAddonMutations(decision); err != nil {
+		return err
+	}
+	plan := decision.Plan
+	if decision.UpgradeKueue {
+		err := g.client.UpgradeKueue(decision)
+		g.clusterAPICaches = newClusterAPICaches()
+		if err != nil {
+			return err
 		}
-		// If the user specified a zone (location with 3 components, e.g. us-central1-a), try to fallback to the region
-		if len(strings.Split(location, "-")) == 3 {
-			region := shell.ExtractRegion(location)
-			logging.Info("Failed to find cluster in zone %s. Trying fallback to region %s...", location, region)
-			fallbackRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
-				"--location", region,
-				"--project", g.projectID,
-				"--format=json")
-
-			fallbackTimeoutMsg := fmt.Sprintf("timed out after %v while trying to reach GKE cluster '%s' in fallback region '%s'. Please check your network connection", shell.DefaultCloudAPITimeout, clusterName, region)
-			if err := shell.HandleExecError(fallbackRes, "gcloud", fallbackTimeoutMsg); err != nil {
-				return "", err
-			}
-
-			if fallbackRes.ExitCode == 0 {
-				logging.Warn("Cluster '%s' is a regional cluster in '%s'. Found it by falling back from zone '%s'. "+
-					"Note: This does NOT restrict your job to '%s'. To run specifically in '%s', "+
-					"please use the '--node-constraint topology.kubernetes.io/zone=%s' flag.",
-					clusterName, region, location, location, location, location)
-				location = region
-				res = fallbackRes
-			} else {
-				return "", fmt.Errorf("failed to describe GKE cluster %s in zone %s and fallback region %s: %s", clusterName, location, region, res.Stderr)
-			}
-		} else {
-			return "", fmt.Errorf("failed to describe GKE cluster %s: %s", clusterName, res.Stderr)
+		if err := g.installKueueResources(k8s.DefaultClusterQueue, k8s.DefaultLocalQueue); err != nil {
+			return err
 		}
+	}
+	if decision.InstallKueue {
+		if err := g.client.InstallKueue(k8s.DefaultKueueVersion); err != nil {
+			return err
+		}
+		if err := g.installKueueResources(k8s.DefaultClusterQueue, k8s.DefaultLocalQueue); err != nil {
+			return err
+		}
+		plan.KueueEnabled = true
+	}
+	if decision.InstallJobSet {
+		if err := g.client.InstallJobSet(); err != nil {
+			return err
+		}
+		plan.JobSetEnabled = true
+	}
+	g.client.Addons = plan
+	return nil
+}
+
+func (g *GKEOrchestrator) validateGKETier3Flags(job *orchestrator.JobDefinition, warnRestarts bool) error {
+	if !g.client.JobSetEnabled() && (job.IsPathwaysJob || strings.TrimSpace(job.Pathways.RunSPSWorkload) != "") {
+		return fmt.Errorf("Pathways workloads (--pathways / --pathways-run-sps-workload) require JobSet, which is not installed or is disabled on this cluster; ask your cluster administrator to install JobSet (or unset %s if set)", k8s.DisableJobSetEnvVar) //nolint:staticcheck // Pathways is a proper noun
+	}
+	return g.client.ValidateTier3FlagsWithWarn(job, warnRestarts)
+}
+
+// validateTier3Workload enforces the GKE multi-host co-scheduling guard when JobSet is absent/disabled.
+func (g *GKEOrchestrator) validateTier3Workload(job *orchestrator.JobDefinition, isTPU bool) error {
+	if g.client.JobSetEnabled() || !isTPU {
+		return nil
+	}
+	return k8s.ValidateGKEMultiHostTier3(job)
+}
+
+// Initialize records the project and loads GKE cluster metadata, returning the resolved cluster location
+// (handling regional fallback if necessary).
+func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (string, error) {
+	g.clusterState = clusterState{}
+	logging.Info("Fetching GKE cluster metadata for '%s'...", clusterName)
+	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, projectID)
+	if err != nil {
+		return "", err
 	}
 
 	var clusterDesc gkeCluster
-	if err := json.Unmarshal([]byte(res.Stdout), &clusterDesc); err != nil {
+	if err := json.Unmarshal(rawDesc, &clusterDesc); err != nil {
 		return "", fmt.Errorf("failed to parse GKE cluster description: %w", err)
 	}
 
-	g.clusterZones = clusterDesc.Locations
-	g.clusterDesc = clusterDesc
+	g.clusterState = clusterState{
+		clusterName:       clusterName,
+		location:          resolvedLocation,
+		requestedLocation: location,
+		projectID:         projectID,
+		clusterZones:      clusterDesc.Locations,
+		clusterDesc:       clusterDesc,
+		napEnabled:        clusterDesc.Autoscaling.EnableNodeAutoprovisioning,
+		napLimits:         parseNAPLimits(clusterDesc.Autoscaling),
+	}
 
-	g.napEnabled = clusterDesc.Autoscaling.EnableNodeAutoprovisioning
-	g.napLimits = parseNAPLimits(clusterDesc.Autoscaling)
-
-	return location, nil
+	return resolvedLocation, nil
 }
 
-func (g *GKEOrchestrator) configureClusterEnvironment(job *orchestrator.JobDefinition) error {
-	ns, err := g.getCurrentNamespace(job.ClusterName, job.ClusterLocation, job.ProjectID)
-	if err != nil {
-		return err
-	}
-
-	localQueue, err := g.resolveKueueQueue(job.KueueQueueName, ns)
-	if err != nil {
-		if job.DryRunManifest == "" {
-			return err
-		}
-		logging.Info("Warning: Failed to auto-discover Kueue Queue Name: %v. Falling back to %s for dry-run.", err, defaultLocalQueue)
-		localQueue = defaultLocalQueue
-	}
-	job.KueueQueueName = localQueue
-
-	if job.DryRunManifest == "" {
-		exists, err := g.checkLocalQueueExists(localQueue, ns)
-		if err != nil {
-			return fmt.Errorf("failed to check if LocalQueue exists: %w", err)
-		}
-		if !exists {
-			availableQueues := g.listLocalQueues(ns)
-			availableStr := ""
-			if len(availableQueues) > 0 {
-				availableStr = fmt.Sprintf(" Available LocalQueues in namespace '%s': %s.", ns, strings.Join(availableQueues, ", "))
-			}
-			promptMsg := fmt.Sprintf("LocalQueue '%s' does not exist in namespace '%s'.%s Do you want gcluster to create default Kueue resources (ClusterQueue and LocalQueue) with calculated cluster capacity?", localQueue, ns, availableStr)
-			if shell.PromptYesNo(promptMsg) {
-				if err := g.createDefaultQueues(localQueue, ns); err != nil {
-					return err
-				}
-			} else {
-				return fmt.Errorf("LocalQueue '%s' does not exist in namespace '%s' and user declined to create default queues.%s Please create one manually or specify an existing queue using --queue flag", localQueue, ns, availableStr)
-			}
-		}
-
-		if job.IsPathwaysJob {
-			if err := g.ensureClusterQueueCoverage(localQueue, ns); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
-}
-
-// isForbiddenError returns true if the error indicates a 403 Forbidden RBAC permission error.
-func isForbiddenError(err error) bool {
-	if err == nil {
-		return false
-	}
-	return apierrors.IsForbidden(err) || strings.Contains(strings.ToLower(err.Error()), "forbidden")
-}
-
-func (g *GKEOrchestrator) verifyCheckpointConfigurationCR(docRemediationMsg string) error {
-	client, err := g.getDynamicClient()
+func (g *GKEOrchestrator) verifyCheckpointConfigurationCR(job *orchestrator.JobDefinition, docRemediationMsg string) error {
+	client, err := g.client.GetDynamicClient()
 	if err != nil {
 		return fmt.Errorf("failed to initialize dynamic client to verify CheckpointConfiguration: %w", err)
 	}
@@ -569,17 +178,283 @@ func (g *GKEOrchestrator) verifyCheckpointConfigurationCR(docRemediationMsg stri
 		if apierrors.IsNotFound(err) {
 			return fmt.Errorf("the CheckpointConfiguration CustomResourceDefinition (CRD) is not registered on the cluster. %s: %w", docRemediationMsg, err)
 		}
-		if isForbiddenError(err) {
+		if k8s.IsForbiddenError(err) {
 			logging.Warn("Insufficient RBAC permissions to verify CheckpointConfiguration resources (403 Forbidden). Assuming CheckpointConfiguration is configured in shared cluster and proceeding with job submission.")
 			return nil
 		}
 		return fmt.Errorf("failed to verify CheckpointConfiguration resource: %w", err)
 	}
 	if len(checkpointConfigList.Items) == 0 {
-		return fmt.Errorf("Multi-Tier Checkpointing (MTC) requires a CheckpointConfiguration resource to be deployed on the cluster. %s", docRemediationMsg)
+		return fmt.Errorf("Multi-Tier Checkpointing (MTC) requires a CheckpointConfiguration resource to be deployed on the cluster. With Cluster Toolkit, set checkpoint_configuration on the kubectl-apply module. %s", docRemediationMsg)
 	}
 
+	return g.validateCheckpointConfigurationCompatibility(client, &checkpointConfigList.Items[0], job)
+}
+
+// mtcCandidateNodePools returns the node pools pinned with --node-constraint cloud.google.com/gke-nodepool,
+// or else the non-system node pools with the job's machine type.
+func (g *GKEOrchestrator) mtcCandidateNodePools(nodePoolConstraint, machineType string) []*gkeJobNodePool {
+	var pinned []string
+	if nodePoolConstraint != "" {
+		for _, name := range strings.Split(nodePoolConstraint, "|") {
+			pinned = append(pinned, strings.TrimSpace(name))
+		}
+	}
+	var pools []*gkeJobNodePool
+	for i := range g.clusterDesc.NodePools {
+		np := &g.clusterDesc.NodePools[i]
+		match := slices.Contains(pinned, np.Name)
+		if len(pinned) == 0 {
+			match = machineType != "" && !isSystemPool(*np) && strings.EqualFold(np.Config.MachineType, machineType)
+		}
+		if match {
+			pools = append(pools, np)
+		}
+	}
+	return pools
+}
+
+// hasAccelerators reports whether the node pool or machine type has accelerators attached.
+func (g *GKEOrchestrator) hasAccelerators(np *gkeJobNodePool, machineType, location string) bool {
+	if np != nil && len(np.Config.Accelerators) > 0 {
+		return true
+	}
+	if machineType == "" {
+		return false
+	}
+	cap, err := g.fetchMachineCapabilities(machineType, location)
+	return err == nil && len(cap.Accelerators) > 0
+}
+
+func tolerationMatchesTaint(tol map[string]interface{}, taint gkeTaint) bool {
+	effect, _ := tol["effect"].(string)
+	if effect != "" && effect != taint.Effect {
+		return false
+	}
+	op, _ := tol["operator"].(string)
+	key, _ := tol["key"].(string)
+	val, _ := tol["value"].(string)
+
+	switch op {
+	case "Exists":
+		return key == "" || key == taint.Key
+	case "", "Equal":
+		return key == taint.Key && val == taint.Value
+	default:
+		return false
+	}
+}
+
+func tolerationsCoverTaint(rawTolerations []interface{}, taint gkeTaint) bool {
+	for _, item := range rawTolerations {
+		if tol, ok := item.(map[string]interface{}); ok && tolerationMatchesTaint(tol, taint) {
+			return true
+		}
+	}
+	return false
+}
+
+func nodeSelectorMatchesPool(crName string, nodeSelector map[string]string, np *gkeJobNodePool) error {
+	if want := nodeSelector[k8s.GKENodePoolLabel]; want != "" && want != np.Name {
+		return fmt.Errorf("CheckpointConfiguration %q targets %s=%q in spec.nodeSelector, which does not match the job's node pool %q; the multitier-driver DaemonSet will not run on the job's nodes", crName, k8s.GKENodePoolLabel, want, np.Name)
+	}
+	for k, v := range nodeSelector {
+		if actual, ok := np.Config.Labels[k]; ok && actual != v {
+			return fmt.Errorf("CheckpointConfiguration %q targets %s=%q in spec.nodeSelector, which does not match label %s=%q on node pool %q; the multitier-driver DaemonSet will not run on the job's nodes", crName, k, v, k, actual, np.Name)
+		}
+	}
 	return nil
+}
+
+// checkpointConfigCoversPool returns an error if the CheckpointConfiguration's nodeSelector or
+// tolerations keep the multitier driver off the node pool (np is nil when no pool is known).
+func (g *GKEOrchestrator) checkpointConfigCoversPool(crName string, nodeSelector map[string]string, tolerations []interface{}, np *gkeJobNodePool, machineType, location string) error {
+	var taints []gkeTaint
+	if np != nil {
+		machineType = np.Config.MachineType
+		if err := nodeSelectorMatchesPool(crName, nodeSelector, np); err != nil {
+			return err
+		}
+		for _, t := range np.Config.Taints {
+			effect := normalizeGKETaintEffect(t.Effect)
+			if effect == corev1.TaintEffectNoSchedule || effect == corev1.TaintEffectNoExecute {
+				t.Effect = string(effect)
+				taints = append(taints, t)
+			}
+		}
+	}
+	// GKE taints accelerator nodes without listing the taint in the node pool config;
+	// as elsewhere in gcluster, a non-TPU machine with accelerators is a GPU machine.
+	if hardware.IsTPU(machineType) {
+		taints = append(taints, gkeTaint{Key: k8s.ResourceGoogleTPU, Value: "present", Effect: "NoSchedule"})
+	} else if g.hasAccelerators(np, machineType, location) {
+		taints = append(taints, gkeTaint{Key: k8s.ResourceNVIDIAGPU, Value: "present", Effect: "NoSchedule"})
+	}
+	for _, t := range taints {
+		if !tolerationsCoverTaint(tolerations, t) {
+			return fmt.Errorf("CheckpointConfiguration %q is missing a toleration for taint \"%s=%s:%s\" on the target nodes; the multitier-driver DaemonSet will not schedule on those nodes. Add a matching toleration to your CheckpointConfiguration (e.g. under checkpoint_configuration.tolerations in your blueprint) and redeploy", crName, t.Key, t.Value, t.Effect)
+		}
+	}
+	return nil
+}
+
+// coveredCheckpointPools returns the candidate pools the CheckpointConfiguration covers. When it covers
+// none, the error is from the pool its nodeSelector targets, so it names the missing toleration or label.
+func (g *GKEOrchestrator) coveredCheckpointPools(crName string, nodeSelector map[string]string, tolerations []interface{}, pools []*gkeJobNodePool, location string) ([]*gkeJobNodePool, error) {
+	var covered []*gkeJobNodePool
+	var bestErr error
+	for _, np := range pools {
+		err := g.checkpointConfigCoversPool(crName, nodeSelector, tolerations, np, np.Config.MachineType, location)
+		if err == nil {
+			covered = append(covered, np)
+		} else if bestErr == nil || nodeSelectorMatchesPool(crName, nodeSelector, np) == nil {
+			bestErr = err
+		}
+	}
+	if len(pools) > 0 && len(covered) == 0 {
+		return nil, bestErr
+	}
+	return covered, nil
+}
+
+func (g *GKEOrchestrator) validateCheckpointConfigurationCompatibility(client dynamic.Interface, cr *unstructured.Unstructured, job *orchestrator.JobDefinition) error {
+	crName := cr.GetName()
+	machineType := job.MachineType
+	nodeSelector, _, _ := unstructured.NestedStringMap(cr.Object, "spec", "nodeSelector")
+	tolerations, _, _ := unstructured.NestedSlice(cr.Object, "spec", "tolerations")
+
+	if instType := nodeSelector[corev1.LabelInstanceTypeStable]; instType != "" && machineType != "" && !strings.EqualFold(instType, machineType) {
+		return fmt.Errorf("CheckpointConfiguration %q targets node.kubernetes.io/instance-type=%q in spec.nodeSelector, which does not match the job's machine type %q; the multitier-driver DaemonSet will not run on the job's nodes. Update checkpoint_configuration.node_selector in your blueprint and redeploy", crName, instType, machineType)
+	}
+
+	// The job can land on any candidate pool, so one pool the driver covers is enough.
+	pools := g.mtcCandidateNodePools(job.NodeConstraint[k8s.GKENodePoolLabel], machineType)
+	if len(pools) == 0 {
+		if err := g.checkpointConfigCoversPool(crName, nodeSelector, tolerations, nil, machineType, job.ClusterLocation); err != nil {
+			return err
+		}
+	}
+	coveredPools, err := g.coveredCheckpointPools(crName, nodeSelector, tolerations, pools, job.ClusterLocation)
+	if err != nil {
+		return err
+	}
+
+	uid := string(cr.GetUID())
+	if uid == "" {
+		return nil
+	}
+	canScaleFromZero := g.napEnabled || slices.ContainsFunc(coveredPools, func(np *gkeJobNodePool) bool {
+		return np.Autoscaling.Enabled && np.Autoscaling.MinNodeCount == 0
+	})
+	return g.waitForMTCDaemonSetReady(client, crName, uid, canScaleFromZero)
+}
+
+var (
+	mtcDaemonSetPollInterval = 5 * time.Second
+	mtcDaemonSetPollTimeout  = 2 * time.Minute
+)
+
+// mtcDaemonSetNotReady returns why the multitier driver DaemonSet is not ready, or nil if it is.
+func mtcDaemonSetNotReady(ds *unstructured.Unstructured, kubeContext, crName string, canScaleFromZero bool) error {
+	gen, _, _ := unstructured.NestedInt64(ds.Object, "metadata", "generation")
+	obsGen, _, _ := unstructured.NestedInt64(ds.Object, "status", "observedGeneration")
+	desired, _, _ := unstructured.NestedInt64(ds.Object, "status", "desiredNumberScheduled")
+	ready, _, _ := unstructured.NestedInt64(ds.Object, "status", "numberReady")
+	updated, _, _ := unstructured.NestedInt64(ds.Object, "status", "updatedNumberScheduled")
+	describeCmd := k8s.KubectlCommandLine(kubeContext, "describe", "pods", "-n", mtcDriverNamespace)
+	switch {
+	case obsGen < gen: // Also true while the status is not populated yet.
+		return fmt.Errorf("the MTC CSI driver DaemonSet %s/%s is still reconciling generation %d (observedGeneration=%d)", mtcDriverNamespace, ds.GetName(), gen, obsGen)
+	case desired == 0 && canScaleFromZero:
+		return nil
+	case desired == 0:
+		return fmt.Errorf("the MTC CSI driver DaemonSet %s/%s has 0 desired pods (desiredNumberScheduled=0); verify that CheckpointConfiguration %q nodeSelector and tolerations match your target nodes", mtcDriverNamespace, ds.GetName(), crName)
+	case updated < desired:
+		return fmt.Errorf("the MTC CSI driver DaemonSet %s/%s has only %d of %d pods updated to the latest version; wait for the rollout to finish or check '%s'", mtcDriverNamespace, ds.GetName(), updated, desired, describeCmd)
+	case ready < desired:
+		return fmt.Errorf("the MTC CSI driver DaemonSet %s/%s has %d of %d pods ready; wait for the driver pods to become Ready or check '%s' (common causes: missing bucket IAM permissions or disabled Hierarchical Namespace on the checkpoint bucket)", mtcDriverNamespace, ds.GetName(), ready, desired, describeCmd)
+	}
+	return nil
+}
+
+// waitForMTCDaemonSetReady polls until all multitier driver pods are ready. As in the other
+// gcluster wait loops, a 403 skips the check and any other error is retried until the deadline.
+func (g *GKEOrchestrator) waitForMTCDaemonSetReady(client dynamic.Interface, crName, uid string, canScaleFromZero bool) error {
+	kubeContext := g.client.KubeContext
+	dsName := "multitier-driver-" + uid
+	dsClient := client.Resource(k8s.DaemonsetGVR).Namespace(mtcDriverNamespace)
+	deadline := time.Now().Add(mtcDaemonSetPollTimeout)
+	loggedWait := false
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ds, err := dsClient.Get(ctx, dsName, metav1.GetOptions{})
+		cancel()
+
+		var lastErr error
+		switch {
+		case k8s.IsForbiddenError(err):
+			logging.Warn("Insufficient RBAC permissions to verify MTC driver DaemonSet %s/%s (403 Forbidden). Proceeding with job submission.", mtcDriverNamespace, dsName)
+			return nil
+		case apierrors.IsNotFound(err):
+			lastErr = fmt.Errorf("the MTC CSI driver DaemonSet %q was not found in namespace %q for CheckpointConfiguration %q (uid %s); verify that the HighScaleCheckpointing controller is healthy (`%s`)", dsName, mtcDriverNamespace, crName, uid, k8s.KubectlCommandLine(kubeContext, "get", "daemonset", "-n", mtcDriverNamespace))
+		case err != nil:
+			lastErr = fmt.Errorf("failed to verify MTC driver DaemonSet %s/%s: %w", mtcDriverNamespace, dsName, err)
+		default:
+			if lastErr = mtcDaemonSetNotReady(ds, kubeContext, crName, canScaleFromZero); lastErr == nil {
+				return nil
+			}
+		}
+
+		if time.Now().Add(mtcDaemonSetPollInterval).After(deadline) {
+			return lastErr
+		}
+		if !loggedWait {
+			logging.Info("Waiting up to %s for MTC driver DaemonSet %s/%s to become ready...", mtcDaemonSetPollTimeout, mtcDriverNamespace, dsName)
+			loggedWait = true
+		}
+		g.client.Sleep(mtcDaemonSetPollInterval)
+	}
+}
+
+// The GKE-managed MTC driver runs as this Kubernetes service account.
+const (
+	mtcDriverNamespace = "gke-managed-checkpointing"
+	mtcDriverKSA       = "gke-checkpointing-multitier-node"
+	// gcpServiceAccountAnnotation makes GKE authenticate a Kubernetes service
+	// account as the annotated Google service account.
+	gcpServiceAccountAnnotation = "iam.gke.io/gcp-service-account"
+)
+
+// legacyMTCDriverGSA returns the GCP service account that older gcluster
+// versions annotated on the MTC driver's Kubernetes service account, or "" if
+// the annotation is absent or cannot be read.
+func (g *GKEOrchestrator) legacyMTCDriverGSA() string {
+	client, err := g.client.GetDynamicClient()
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	ksa, err := client.Resource(k8s.ServiceAccountGVR).Namespace(mtcDriverNamespace).Get(ctx, mtcDriverKSA, metav1.GetOptions{})
+	if err != nil {
+		return ""
+	}
+	return ksa.GetAnnotations()[gcpServiceAccountAnnotation]
+}
+
+// validateMTCJobFlags checks the MTC flags; SubmitJob runs it before any cluster call.
+func (g *GKEOrchestrator) validateMTCJobFlags(job *orchestrator.JobDefinition) error {
+	if !job.GKEMTCEnabled {
+		if job.GKEMTCRamdiskDirectory != "" {
+			return fmt.Errorf("--gke-mtc-ramdisk-dir requires --gke-mtc-enabled")
+		}
+		return nil
+	}
+	if strings.TrimSpace(job.GKEMTCRamdiskDirectory) == "" {
+		return fmt.Errorf("ramdisk directory path (--gke-mtc-ramdisk-dir) cannot be empty when Multi-Tier Checkpointing (MTC) is enabled (e.g. --gke-mtc-ramdisk-dir=/tmp/mtc_checkpoints)")
+	}
+	return validateRamdiskDir(g.storageManager(), job.GKEMTCRamdiskDirectory, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != "")
 }
 
 func (g *GKEOrchestrator) validateMTCConfig(job *orchestrator.JobDefinition) error {
@@ -587,259 +462,22 @@ func (g *GKEOrchestrator) validateMTCConfig(job *orchestrator.JobDefinition) err
 		return nil
 	}
 
-	mtcDocURL := "https://cloud.google.com/kubernetes-engine/docs/how-to/multi-tier-checkpointing"
+	mtcDocURL := "https://cloud.google.com/kubernetes-engine/docs/how-to/machine-learning/training/multi-tier-checkpointing"
 	docRemediationMsg := fmt.Sprintf("Please follow the official GKE documentation to enable this feature on your cluster: %s", mtcDocURL)
 
-	if job.GKEMTCRamdiskDirectory == "" {
-		return fmt.Errorf("ramdisk directory path (--gke-mtc-ramdisk-dir) cannot be empty when Multi-Tier Checkpointing (MTC) is enabled")
-	}
-
-	sm := &StorageManager{orchestrator: g}
-	if err := sm.ValidateRamdiskDir(job.GKEMTCRamdiskDirectory, job.RawMounts); err != nil {
-		return err
-	}
-
 	if g.clusterDesc.AddonsConfig == nil || g.clusterDesc.AddonsConfig.HighScaleCheckpointingConfig == nil || !g.clusterDesc.AddonsConfig.HighScaleCheckpointingConfig.Enabled {
-		return fmt.Errorf("Multi-Tier Checkpointing (MTC) requires the HighScaleCheckpointing addon to be enabled on the target GKE cluster. %s", docRemediationMsg)
+		return fmt.Errorf("Multi-Tier Checkpointing (MTC) requires the HighScaleCheckpointing addon to be enabled on the target GKE cluster. With Cluster Toolkit, set enable_multi_tier_checkpointing: true (and enable_gcsfuse_csi: true) on the gke-cluster module. %s", docRemediationMsg)
 	}
 
 	if job.DryRunManifest != "" {
 		return nil
 	}
 
-	if err := g.verifyCheckpointConfigurationCR(docRemediationMsg); err != nil {
+	if err := g.verifyCheckpointConfigurationCR(job, docRemediationMsg); err != nil {
 		return err
 	}
-
-	return g.ensureMTCWorkloadIdentity()
-}
-
-// getNodeServiceAccount discovers the custom Google Service Account (GSA) used by node pools in the cluster.
-func (g *GKEOrchestrator) getNodeServiceAccount() string {
-	for _, np := range g.clusterDesc.NodePools {
-		if np.Config.ServiceAccount != "" && np.Config.ServiceAccount != "default" {
-			logging.Info("Discovered node service account '%s' (from node pool '%s') for MTC Workload Identity", np.Config.ServiceAccount, np.Name)
-			return np.Config.ServiceAccount
-		}
+	if gsa := g.legacyMTCDriverGSA(); gsa != "" {
+		logging.Warn("The MTC driver service account %s/%s still has the %s=%s annotation added by older gcluster versions. It overrides the direct Workload Identity grant (mtc_service_account_member), so checkpoint bucket mounts may fail with PermissionDenied. See \"Migrating from earlier gcluster versions\" in docs/gke-advanced-features.md.", mtcDriverNamespace, mtcDriverKSA, gcpServiceAccountAnnotation, gsa)
 	}
-	return ""
-}
-
-func isDaemonSetRolloutComplete(dsObj *unstructured.Unstructured) bool {
-	if dsObj == nil || dsObj.Object == nil {
-		return false
-	}
-	gen, _, _ := unstructured.NestedInt64(dsObj.Object, "metadata", "generation")
-	obsGen, _, _ := unstructured.NestedInt64(dsObj.Object, "status", "observedGeneration")
-	desired, _, _ := unstructured.NestedInt64(dsObj.Object, "status", "desiredNumberScheduled")
-	ready, _, _ := unstructured.NestedInt64(dsObj.Object, "status", "numberReady")
-	updated, _, _ := unstructured.NestedInt64(dsObj.Object, "status", "updatedNumberScheduled")
-
-	if desired > 0 && obsGen >= gen && ready >= desired && updated >= desired {
-		logging.Info("MTC multitier-driver DaemonSet is ready (%d/%d nodes ready).", ready, desired)
-		return true
-	}
-	return false
-}
-
-func getMTCDaemonSet(ctx context.Context, client dynamic.Interface, namespace string) (*unstructured.Unstructured, error) {
-	// First attempt direct get of "multitier-driver" in case it exists with static name.
-	if dsObj, err := client.Resource(daemonsetGVR).Namespace(namespace).Get(ctx, "multitier-driver", metav1.GetOptions{}); err == nil {
-		if dsObj.GetName() == "" {
-			dsObj.SetName("multitier-driver")
-		}
-		return dsObj, nil
-	} else if !apierrors.IsNotFound(err) {
-		return nil, err
-	}
-
-	// In GKE, HighScaleCheckpointing names the DaemonSet "multitier-driver-<instanceHandle>".
-	// List DaemonSets in the namespace to find it.
-	dsList, err := client.Resource(daemonsetGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	for i := range dsList.Items {
-		ds := &dsList.Items[i]
-		if strings.HasPrefix(ds.GetName(), "multitier-driver") || ds.GetLabels()["k8s-app"] == "high-scale-checkpointing" {
-			return ds, nil
-		}
-	}
-	return nil, apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, "multitier-driver")
-}
-
-var daemonSetPollInterval = 2 * time.Second
-
-// waitForDaemonSetRollout polls the DaemonSet until its rollout is complete or context times out.
-func waitForDaemonSetRollout(ctx context.Context, client dynamic.Interface, namespace, dsName string) {
-	waitCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-
-	ticker := time.NewTicker(daemonSetPollInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-waitCtx.Done():
-			logging.Warn("Timed out or context canceled waiting for MTC multitier-driver DaemonSet %s in %s to become ready. Proceeding with job submission.", dsName, namespace)
-			return
-		case <-ticker.C:
-			currentObj, err := client.Resource(daemonsetGVR).Namespace(namespace).Get(waitCtx, dsName, metav1.GetOptions{})
-			if err != nil {
-				if isForbiddenError(err) {
-					logging.Warn("Insufficient RBAC permissions to get multitier-driver DaemonSet %s in %s status (403 Forbidden). Proceeding with job submission.", dsName, namespace)
-					return
-				}
-				logging.Warn("Retrying get of multitier-driver DaemonSet %s: %v", dsName, err)
-				continue
-			}
-			if isDaemonSetRolloutComplete(currentObj) {
-				return
-			}
-		}
-	}
-}
-
-// restartMTCDriverPods restarts the multitier-driver DaemonSet to pick up updated service account tokens.
-func restartMTCDriverPods(ctx context.Context, client dynamic.Interface, namespace string) {
-	dsObj, err := getMTCDaemonSet(ctx, client, namespace)
-	if err != nil {
-		if isForbiddenError(err) {
-			logging.Warn("Insufficient RBAC permissions to get multitier-driver DaemonSet in %s (403 Forbidden). Skipping driver restart.", namespace)
-			return
-		}
-		if apierrors.IsNotFound(err) {
-			logging.Warn("MTC multitier-driver DaemonSet not found in %s. Skipping driver restart.", namespace)
-			return
-		}
-		logging.Warn("Failed to get multitier-driver DaemonSet in %s: %v. Skipping driver restart.", namespace, err)
-		return
-	}
-
-	dsName := dsObj.GetName()
-	patchData := fmt.Appendf(nil, `{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"%s"}}}}}`, time.Now().UTC().Format(time.RFC3339))
-	_, patchErr := client.Resource(daemonsetGVR).Namespace(namespace).Patch(ctx, dsName, types.StrategicMergePatchType, patchData, metav1.PatchOptions{})
-	if patchErr == nil {
-		logging.Info("Triggered rolling restart of %s DaemonSet in %s", dsName, namespace)
-		waitForDaemonSetRollout(ctx, client, namespace, dsName)
-		return
-	}
-	if isForbiddenError(patchErr) {
-		logging.Warn("Insufficient RBAC permissions to restart %s DaemonSet in %s (403 Forbidden). Skipping driver restart.", dsName, namespace)
-		return
-	}
-
-	logging.Warn("Failed to patch DaemonSet %s for restart: %v. Falling back to pod deletion.", dsName, patchErr)
-	deleteMTCDriverPodsFallback(ctx, client, namespace)
-	waitForDaemonSetRollout(ctx, client, namespace, dsName)
-}
-
-// deleteMTCDriverPodsFallback deletes MTC driver pods to trigger recreation by the DaemonSet controller
-// when strategic merge patch is rejected by cluster admission webhooks. Per Pillar 33, it executes only
-// after DaemonSet existence is verified and handles 403 Forbidden defensively.
-func deleteMTCDriverPodsFallback(ctx context.Context, client dynamic.Interface, namespace string) {
-	listOpts := metav1.ListOptions{
-		LabelSelector: "k8s-app=high-scale-checkpointing",
-	}
-	pods, err := client.Resource(podGVR).Namespace(namespace).List(ctx, listOpts)
-	if err != nil {
-		if isForbiddenError(err) {
-			logging.Warn("Insufficient RBAC permissions to list multitier-driver pods in %s (403 Forbidden). Skipping driver pod restart.", namespace)
-			return
-		}
-		logging.Warn("Failed to list multitier-driver pods in %s for restart: %v", namespace, err)
-		return
-	}
-	if len(pods.Items) == 0 {
-		if fallbackPods, err := client.Resource(podGVR).Namespace(namespace).List(ctx, metav1.ListOptions{}); err == nil {
-			pods = fallbackPods
-		}
-	}
-	podsDeleted := 0
-	for _, pod := range pods.Items {
-		if strings.HasPrefix(pod.GetName(), "multitier-driver") {
-			logging.Info("Restarting MTC driver pod: %s", pod.GetName())
-			if err := client.Resource(podGVR).Namespace(namespace).Delete(ctx, pod.GetName(), metav1.DeleteOptions{}); err != nil {
-				if isForbiddenError(err) {
-					logging.Warn("Insufficient RBAC permissions to delete MTC driver pod %s (403 Forbidden).", pod.GetName())
-					continue
-				}
-				logging.Warn("Failed to delete MTC driver pod %s: %v", pod.GetName(), err)
-			} else {
-				podsDeleted++
-			}
-		}
-	}
-	if podsDeleted > 0 {
-		// Brief pause to allow the DaemonSet controller to observe the pod deletions
-		// and decrement status.numberReady before we poll for readiness.
-		time.Sleep(daemonSetPollInterval)
-	}
-}
-
-// updateMTCServiceAccountAnnotation updates the MTC KSA with the node GSA Workload Identity annotation and restarts driver pods.
-func updateMTCServiceAccountAnnotation(ctx context.Context, client dynamic.Interface, saObj *unstructured.Unstructured, namespace, name, nodeSA string) {
-	const wiAnnotation = "iam.gke.io/gcp-service-account"
-	annotations, _, _ := unstructured.NestedStringMap(saObj.Object, "metadata", "annotations")
-	if annotations == nil {
-		annotations = make(map[string]string)
-	}
-
-	if annotations[wiAnnotation] == nodeSA {
-		logging.Info("[MTC Verification] ServiceAccount %s/%s already has Workload Identity annotation for GSA %s (provisioned during cluster creation). No annotation update or driver pod restart needed.", namespace, name, nodeSA)
-		return
-	}
-
-	logging.Info("Updating MTC ServiceAccount %s/%s with Workload Identity annotation for GSA %s", namespace, name, nodeSA)
-	annotations[wiAnnotation] = nodeSA
-	if err := unstructured.SetNestedStringMap(saObj.Object, annotations, "metadata", "annotations"); err != nil {
-		logging.Warn("Failed to set annotations on MTC ServiceAccount %s/%s: %v", namespace, name, err)
-		return
-	}
-	if _, err := client.Resource(serviceAccountGVR).Namespace(namespace).Update(ctx, saObj, metav1.UpdateOptions{}); err != nil {
-		if isForbiddenError(err) {
-			logging.Warn("Insufficient RBAC permissions to update MTC ServiceAccount %s/%s (403 Forbidden). Assuming Workload Identity is managed by cluster administrator.", namespace, name)
-			return
-		}
-		logging.Warn("Failed to update MTC ServiceAccount %s/%s with Workload Identity annotation: %v", namespace, name, err)
-		return
-	}
-	restartMTCDriverPods(ctx, client, namespace)
-}
-
-// ensureMTCWorkloadIdentity ensures the MTC Kubernetes ServiceAccount is annotated with the cluster node GSA and restarts driver pods if updated.
-func (g *GKEOrchestrator) ensureMTCWorkloadIdentity() error {
-	nodeSA := g.getNodeServiceAccount()
-	if nodeSA == "" {
-		logging.Warn("No custom GKE node service account detected. Automated Workload Identity configuration for Multi-Tier Checkpointing (MTC) will be skipped. You may need to manually configure IAM permissions for the MTC service account.")
-		return nil
-	}
-
-	logging.Info("[MTC Verification] Checking Workload Identity configuration for MTC ServiceAccount in cluster against node GSA %s...", nodeSA)
-
-	client, err := g.getDynamicClient()
-	if err != nil {
-		logging.Warn("Failed to get dynamic client for MTC Workload Identity verification: %v", err)
-		return nil
-	}
-
-	// Allow sufficient deadline for SA mutation (15s) and subsequent DaemonSet rollout wait (90s).
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
-	const mtcNamespace = "gke-managed-checkpointing"
-	const mtcKSA = "gke-checkpointing-multitier-node"
-
-	saObj, err := client.Resource(serviceAccountGVR).Namespace(mtcNamespace).Get(ctx, mtcKSA, metav1.GetOptions{})
-	if err != nil {
-		if isForbiddenError(err) {
-			logging.Warn("Insufficient RBAC permissions to read MTC ServiceAccount %s/%s (403 Forbidden). Assuming Workload Identity is configured by cluster administrator.", mtcNamespace, mtcKSA)
-			return nil
-		}
-		logging.Warn("Failed to get MTC ServiceAccount %s/%s: %v", mtcNamespace, mtcKSA, err)
-		return nil
-	}
-
-	updateMTCServiceAccountAnnotation(ctx, client, saObj, mtcNamespace, mtcKSA, nodeSA)
 	return nil
 }

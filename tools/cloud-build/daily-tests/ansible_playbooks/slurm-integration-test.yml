@@ -62,6 +62,14 @@
     loop_control:
       loop_var: pre_deploy_task
 
+  - name: Validate cluster_director_export_mode
+    ansible.builtin.assert:
+      that:
+      - (cluster_director_export_mode | default('disabled')) in ['disabled', 'explicit', 'implicit']
+      fail_msg: >-
+        Invalid cluster_director_export_mode '{{ cluster_director_export_mode | default('') }}';
+        expected 'disabled', 'explicit', or 'implicit'.
+
   ## Create cluster
   - name: Create Deployment Directory
     ansible.builtin.include_tasks:
@@ -79,11 +87,25 @@
     - name: Create Cluster with gcluster
       register: deployment
       changed_when: deployment.changed
-      ansible.builtin.command: ./gcluster deploy {{ deployment_name }} --auto-approve
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['./gcluster', 'deploy', deployment_name, '--auto-approve']
+            + (
+                [] if (cluster_director_export_mode | default('disabled')) == 'implicit'
+                else ['--export-to-cluster-director=true'] if (cluster_director_export_mode | default('disabled')) == 'explicit'
+                else ['--export-to-cluster-director=false']
+              )
+          }}
       args:
         chdir: "{{ workspace }}"
       environment:
         TF_IN_AUTOMATION: "TRUE"
+
+    - name: Verify Cluster Director export
+      ansible.builtin.include_tasks:
+        file: tasks/verify_cluster_director_export.yml
+      when: (cluster_director_export_mode | default('disabled')) != 'disabled'
 
     - name: Print instance IDs of VMs
       ansible.builtin.include_tasks:
@@ -323,6 +345,9 @@
       until: initial_node_count.rc == 0
       retries: 60
       delay: 15
+
+    - name: Reset SSH connection so PAM creates home directory on mounted /home
+      ansible.builtin.meta: reset_connection
 
     - name: Add instance labels for spot instances
       ansible.builtin.include_tasks: tasks/add-instance-labels.yml

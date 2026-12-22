@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -58,7 +58,8 @@ class TstNodeset:
 class TstPartition:
     partition_name: str = "euler"
     partition_nodeset: list[str] = field(default_factory=list)
-    partition_nodeset_tpu: list[str] = field(default_factory=list)
+    partition_nodeset_dyn: list[str] = field(default_factory=list)
+    partition_conf: dict[str, Any] = field(default_factory=dict)
     enable_job_exclusive: bool = False
 
 @dataclass
@@ -75,12 +76,12 @@ class TstCfg:
 
     partitions: dict[str, TstPartition] = field(default_factory=dict)
     nodeset: dict[str, TstNodeset] = field(default_factory=dict)
-    nodeset_tpu: dict[str, TstNodeset] = field(default_factory=dict)
     nodeset_dyn: dict[str, TstNodeset] = field(default_factory=dict)
     hybrid: Optional[bool] = False
 
     install_dir: Optional[str] = None
     output_dir: Optional[str] = None
+    slurm_scripts_dir: Optional[Path] = None
     slurm_bin_dir: Optional[str] = "/usr/bin"
 
     enable_controller_load_balancer: bool = False
@@ -103,10 +104,6 @@ class TstCfg:
     task_prolog_scripts: Optional[list[Placeholder]] = field(default_factory=list)
     task_epilog_scripts: Optional[list[Placeholder]] = field(default_factory=list)
     
-
-@dataclass
-class TstTPU:  # to prevent client initialization durint "TPU.__init__"
-    vmcount: int
 
 @dataclass
 class TstMachineConf:

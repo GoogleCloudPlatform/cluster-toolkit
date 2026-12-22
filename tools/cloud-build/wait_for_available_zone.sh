@@ -40,6 +40,7 @@ while true; do
 		source /workspace/tools/cloud-build/find_available_zone.sh
 		# If it succeeds, these lines will execute and save the exports.
 		echo "export ZONE=\"${ZONE}\"" >"$ZONE_EXPORT"
+		echo "export REGION=\"${ZONE%-*}\"" >>"$ZONE_EXPORT"
 		echo "export PROVISIONING_MODEL=\"${PROVISIONING_MODEL}\"" >>"$ZONE_EXPORT"
 	) 2>&1 | tee "$ZONE_OUTPUT"
 
@@ -54,7 +55,8 @@ while true; do
 		# Check if the failure was specifically due to zone capacity
 		if grep -q "Couldn't find a zone to deploy" "$ZONE_OUTPUT"; then
 			echo "--- RETRYING in 5 minutes... ---" >&2
-			sleep 300
+			sleep 300 &
+			wait $!
 		else
 			echo "--- FATAL ERROR: find_available_zone.sh failed due to a configuration or system error. Exiting. ---" >&2
 			rm -f "$ZONE_EXPORT" "$ZONE_OUTPUT"

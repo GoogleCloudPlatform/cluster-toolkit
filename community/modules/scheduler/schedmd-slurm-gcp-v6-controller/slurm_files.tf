@@ -48,15 +48,13 @@ module "bucket" {
 
 # BUCKET IAMs
 locals {
-  compute_sa     = toset(flatten([for x in module.slurm_nodeset_template : x.service_account]))
-  compute_tpu_sa = toset(flatten([for x in module.slurm_nodeset_tpu : x.service_account]))
-  login_sa       = toset(flatten([for x in module.login : x.service_account]))
-  hybrid_sa      = try(var.hybrid_conf.service_account_email, null) != null ? "serviceAccount:${var.hybrid_conf.service_account_email}" : "serviceAccount:${local.synth_def_sa_email}"
+  compute_sa = toset(flatten([for x in module.slurm_nodeset_template : x.service_account]))
+  login_sa   = toset(flatten([for x in module.login : x.service_account]))
+  hybrid_sa  = try(var.hybrid_conf.service_account_email, null) != null ? "serviceAccount:${var.hybrid_conf.service_account_email}" : "serviceAccount:${local.synth_def_sa_email}"
 
   viewers = toset(flatten([
     var.enable_hybrid ? local.hybrid_sa : "serviceAccount:${module.slurm_controller_template[0].service_account.email}",
     formatlist("serviceAccount:%s", [for x in local.compute_sa : x.email]),
-    formatlist("serviceAccount:%s", [for x in local.compute_tpu_sa : x.email if x.email != null]),
     formatlist("serviceAccount:%s", [for x in local.login_sa : x.email]),
   ]))
 }
@@ -208,6 +206,8 @@ module "slurm_files" {
   munge_mount            = local.auto_munge_mount
   slurm_key_mount        = local.auto_slurm_key_mount
   disable_default_mounts = (var.enable_default_mounts != null ? !var.enable_default_mounts : var.enable_hybrid) || var.enable_backup_controller
+  nfs_export_clients     = local.nfs_export_clients
+  nfs_export_root_squash = var.nfs_export_root_squash
   network_storage = [
     for storage in var.network_storage : {
       server_ip               = storage.server_ip,
@@ -223,8 +223,6 @@ module "slurm_files" {
 
   nodeset     = local.nodesets
   nodeset_dyn = values(local.nodeset_dyn_map)
-  # Use legacy format for now
-  nodeset_tpu = values(module.slurm_nodeset_tpu)[*]
 
 
   depends_on = [module.bucket]

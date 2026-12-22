@@ -4,48 +4,102 @@ This guide provides a step-by-step process to deploy a GKE cluster, submit a sam
 
 ## 1. Prerequisites
 
-Before you begin, ensure you have installed `gcluster` and set up your environment by following the instructions in the [cluster-toolkit README.md](../README.md#using-the-pre-built-bundle-recommended).
+Before you begin, ensure you have installed `gcluster` and set up your environment by following the instructions in the [cluster-toolkit README.md](../README.md#install-cluster-toolkit). If you installed `gcluster` from PyPI (onto your `PATH`), invoke `gcluster` instead of `./gcluster` in the commands below.
 
 ### Conditional Prerequisites (For On-the-Fly Builds)
 
-If you use `--build-context` to build images on-the-fly, you must set:
+If you use `--build-context` to build images on-the-fly:
 
-* `GCLUSTER_IMAGE_REPO`: The name of your Artifact Registry repository only (e.g., `gcluster-repo`). The tool will automatically construct the full path using the cluster's region and project ID.
-* `USER` or `USERNAME`: Used for unique image tagging (usually set automatically by your OS).
+* `GCLUSTER_IMAGE_REPO`: For Artifact Registry, set the repository name or subpath (e.g., `gcluster-repo` or `gcluster-repo/team-a` when `--project` and `--location` are set) and `gcluster` constructs `<region>-docker.pkg.dev/<project>/<GCLUSTER_IMAGE_REPO>/<user>-runner:<tag>`, or pass an explicit `<region>-docker.pkg.dev/<project>/<repository>` prefix for cross-project/cross-region repositories. For Harbor or other OCI registries, set `<registry-host>[/<repository>]` (e.g., `harbor.example.com/ml-team` or `ghcr.io/my-org/ml-team`; the registry must allow nested repository paths because `gcluster` appends `/<namespace>/<workload>`), or omit `GCLUSTER_IMAGE_REPO` when `--base-image` specifies an explicit registry host other than Artifact Registry or known public/cloud registries to auto-derive `<host>/library/gcluster/<namespace>/<workload>:<hash>`.
+* `USER` or `USERNAME`: Used for unique `<user>-runner` image tagging on Artifact Registry builds (usually set automatically by your OS; not required for non-Artifact Registry OCI builds).
+* `GCLUSTER_INSECURE_REGISTRY`: Optional (`true` / `1`) to allow plain-HTTP or self-signed TLS connections when pushing or pulling `--build-context` images against custom or local OCI registries (loopback and RFC 1918 / IPv6 ULA private IP registries automatically support plain-HTTP fallback). Ignored for Artifact Registry and known public/cloud registries so `gcloud` tokens and public base-image pulls remain TLS-verified.
 
 ### Optional Environment Variables
 
 * `GCLUSTER_REFRESH_CREDENTIALS`: Set to `1` to make every `gcluster job` command re-run `gcloud container clusters get-credentials` instead of reusing an existing, verified `kubeconfig` context for the cluster. See [Cluster connectivity and kubeconfig reuse](#101-cluster-connectivity-and-kubeconfig-reuse) for when this is useful.
+* `GCLUSTER_TELEMETRY_IMAGE`: Container image URI for the ML Diagnostics collector native sidecar on Kubernetes 1.29+ TPU workloads when `--enable-ml-diagnostics` is passed without `--ml-diagnostics-image` (switches GKE jobs from the managed webhook to native sidecar injection). Pass `--ml-diagnostics-image=""` to ignore it for one submission.
+* `GCLUSTER_ORCHESTRATOR`: Override automatic orchestrator detection (`gke` or `k8s`). When unset, `gcluster` inspects your `KUBECONFIG` context (`gke-gcloud-auth-plugin`, `*.gke.goog`, legacy `gcp` auth-provider, canonical `gke_` context naming, or `-gke.` API server version) and routes generic Kubernetes clusters to `k8s` mode for `submit`, `list` (`JobSet`s and standalone `batch/v1` `Job`s labeled `gcluster.google.com/workload`), `logs`, `cancel`, and `inspect` without requiring `--project`, `--location`, or `gcloud`. When `gcluster job config` defaults are saved, setting `GCLUSTER_ORCHESTRATOR=k8s` bypasses all saved `cluster`, `project`, and `location` defaults, while passing `--cluster <k8s-context>` (when different from any saved `cluster`) overrides `cluster` and ignores saved `project` and `location` defaults with a warning.
+* `GCLUSTER_AIR_GAPPED`: Controls disconnected/air-gapped behavior for the current command:
+  * **`true` / `1` / `yes` / `on`**: Skips the live API server version probe during orchestrator detection, skips outbound GitHub probes and automatic JobSet/Kueue installation or re-installation (continuing with installed Kubernetes APIs instead), skips Cloud Storage pre-flight checks, and disables CLI telemetry collection and uploads for the current process without changing your saved telemetry preference.
+  * **Unset**: When JobSet or Kueue is missing (or Kueue is outdated and eligible for upgrade), `gcluster` runs a short connectivity check to `https://github.com` (`1.5s` total budget, retrying transient `5xx` responses once). If GitHub is unreachable, `gcluster` skips add-on downloads/installs for that submission and continues with installed APIs; CLI telemetry remains governed by `GCLUSTER_AIR_GAPPED` or `gcluster telemetry off`. In strict zero-packet or VPN-monitored networks, set `GCLUSTER_AIR_GAPPED=true` explicitly.
+  * **`false` / `0` / `no` / `off`**: Disables air-gapped mode for the current command without overriding `gcluster telemetry off`.
+* `GCLUSTER_LABEL_SCHEME`: Override automatic Kubernetes node label scheme detection (`tpu-slice`, `gke`, or `generic`) in `k8s` mode. Set `tpu-slice` to force `slice.tpu.google.com` behavior when node labels or API probes are unavailable, or `generic` / `gke` to disable `tpu-slice` detection and `Slice` API probing.
+* `GCLUSTER_DISABLE_KUEUE`: Set to `1` (or `true` / `yes` / `on`) to skip Kueue installation/queueing and omit `kueue.x-k8s.io/queue-name` even when Kueue is installed. Note: on clusters running Kueue v0.12+ with the default `LocalQueueDefaulting` feature gate enabled and a `default` LocalQueue in the target namespace, Kueue's mutating webhook still defaults unlabeled workloads into that `default` LocalQueue.
+* `GCLUSTER_DISABLE_JOBSET`: Set to `1` (or `true` / `yes` / `on`) to bypass `JobSet` across `job` commands and submit single-slice, non-Pathways workloads as a standalone `batch/v1` Indexed `Job` plus headless `Service` (for TPU workloads on `tpu-slice` clusters, supported only when targeting a single existing `READY` slice).
 
 > [!NOTE]
 > ### Automated Prerequisite Checks Overview
 >
-> When you run `gcluster job submit` (or other job commands), the tool will check for:
+> When you run `gcluster job` commands, prerequisite checks match the detected orchestrator:
 >
-> * **Google Cloud SDK**: Verifies `gcloud` is installed.
-> * **Gcloud Authentication**: Checks if authenticated and if Application Default Credentials (ADC) are valid.
-> * **`kubectl` Installation**: Checks if `kubectl` is installed.
-> * **GKE Auth Plugin**: Checks if `gke-gcloud-auth-plugin` is installed.
-> * **Artifact Registry API** (Crane builds only): Checks if `artifactregistry.googleapis.com` is enabled in the cluster's project.
-> * **Container Credential Helper** (Crane builds only): Checks that Docker uses `gcloud` credentials for the Artifact Registry host the build pushes to (`<cluster-region>-docker.pkg.dev`).
+> * **Kubernetes (`k8s`) mode** (`submit`, `list`, `logs`, `cancel`, `inspect`): Checks only that `kubectl` is installed (zero `gcloud` or Google Cloud credential checks).
+> * **GKE (`gke`) mode**:
+>   * **Google Cloud SDK**: Verifies `gcloud` is installed.
+>   * **Gcloud Authentication**: Checks if authenticated and if Application Default Credentials (ADC) are valid.
+>   * **`kubectl` Installation**: Checks if `kubectl` is installed.
+>   * **GKE Auth Plugin**: Checks if `gke-gcloud-auth-plugin` is installed.
+> * **Destination Registry & Credentials** (Crane `--build-context` builds only):
+>   * **Artifact Registry**: Checks if `artifactregistry.googleapis.com` is enabled in the target Artifact Registry project (defaulting to the cluster's project, or the explicit project in `GCLUSTER_IMAGE_REPO`) and verifies Docker `gcloud`/`gcr` credentials for the target `<region>-docker.pkg.dev` host.
+>   * **Non-Artifact Registry OCI Registries**: Runs a bounded `2s` `GET /v2/` reachability probe and, when the registry returns `401 Unauthorized`, verifies credentials in your Docker keychain (`~/.docker/config.json`) without invoking Google Cloud APIs.
 >
-> The two Crane-build checks only run when `gcluster` builds and pushes the image itself (`--base-image` with `--build-context`). A pre-built `--image` is pulled by the cluster nodes and needs neither.
+> The destination registry checks only run when `gcluster` builds and pushes the image itself (`--base-image` with `--build-context`). A pre-built `--image` is pulled by the cluster nodes and needs neither.
 >
-> If any required dependencies are missing or unconfigured, `gcluster` will identify them and print the necessary installation or remediation commands directly to your console for review and execution
+> If any required dependencies are missing or unconfigured, `gcluster` will identify them and print the necessary installation or remediation commands directly to your console for review and execution.
 >
-> Successful checks are remembered in `~/.gcluster/job_prereq_state.json` to optimize subsequent runs. Checks are re-run if the state is older than 24 hours or if you switch projects. The Docker credential check is not cached: it reads your local Docker config on every Crane build, because the registry depends on the cluster's region.
+> Successful checks are remembered in `~/.gcluster/job_prereq_state.json` to optimize subsequent runs. Cluster project and Artifact Registry project checks are cached independently for 24 hours; local Docker credential config and non-Artifact Registry `/v2/` checks run on each Crane build.
 >
 > **Bypassing Checks:** If you are running `gcluster` in a complex environment (such as an automated CI/CD pipeline without a human `gcloud` session, a system with custom Docker credential helpers, or an environment with strict least-privilege IAM limits), you can completely bypass these validations by appending the `--skip-prereqs` flag.
+
+### Optional Add-On Adaptation (`JobSet` & `Kueue`)
+
+Before live submission (not bypassed by `--skip-prereqs`), `gcluster` classifies `JobSet` and `Kueue` once as `Installed`, `Partial` (fails fast without modifying the cluster), `Missing`, or `Disabled` (via `GCLUSTER_DISABLE_JOBSET` / `GCLUSTER_DISABLE_KUEUE`). When an add-on is `Missing`:
+
+* **On `tpu-slice` clusters:** For TPU/slice workloads, missing `Kueue` continues silently without Kueue (native slice scheduling handles queueing); CPU and GPU workloads follow the standard missing-add-on flow.
+* **Connected and interactive (TTY):** Displays a single 3-way prompt (`[1]` Install from GitHub, `[2]` Continue with installed APIs, `[3]` Cancel).
+* **Connected and non-interactive:** GKE auto-installs missing add-ons after RBAC (`kubectl auth can-i`) and pre-flight checks, while Kubernetes (`k8s`) mode continues with installed APIs without mutating the cluster.
+* **Air-gapped (`GCLUSTER_AIR_GAPPED=true`) or GitHub unreachable:** Never installs add-ons and adapts to installed APIs—omitting `kueue.x-k8s.io/queue-name` without Kueue, and rendering a standalone `batch/v1` Indexed `Job` plus headless `Service` without JobSet.
+* **Standalone `batch/v1` `Job` limits (without JobSet):** Supports single-slice, non-Pathways workloads only (`--num-slices=1`, no `--pathways` / `--pathways-run-sps-workload`). Multi-host TPU jobs on GKE require pinning a single node pool with `--node-constraint cloud.google.com/gke-nodepool=<node-pool>`, TPU workloads on `tpu-slice` clusters require targeting a single existing `READY` slice via `--node-constraint tpu.google.com/slice-name=<slice>`, and `backoffLimit: 0` is used so `--restarts` does not trigger pod restarts (passing `--restarts > 1` logs a warning).
+* **Kubernetes (`k8s`) mode limits:** GKE-only flags (`--pathways*`, `--placement-policy`, `--gke-mtc-*`, `--gke-nap-*`, `--gke-disable-parallel-containers`, and `--gke-scheduler gke.io/*`) and cloud storage URIs (`gs://`, `filestore://`) are rejected locally (use `nfs://`, Kubernetes PVCs, or host paths instead). On `tpu-slice` clusters (`slice.tpu.google.com`):
+  * **Dynamic provisioning (`JobSet`):** TPU workloads require `--topology` (or a chip-count `--compute-type` shorthand) to provision fresh slices dynamically. Generated manifests emit `tpu.google.com/slice-prefix` on `JobSet.metadata.labels` (with `--name` capped at 28 characters, within the controller's 35-character `slice-prefix` limit), Job and pod template labels (`tpu.google.com/type`, `tpu.google.com/topology`), `schedulerName: slice-scheduler` (unless `--gke-scheduler` is passed), multi-slice gang annotations (`tpu.google.com/num-slices`, `tpu.google.com/slice-group-name` when `--num-slices > 1`), and `containerPort: 8471` (`tpu-comm`), while omitting `nodeSelector[tpu.google.com/slice-name]`.
+  * **Static slice reuse:** Pass `--node-constraint tpu.google.com/slice-name=<slice>` (or `slice-a|slice-b` for multi-slice) to target existing `READY` slices instead of provisioning fresh ones.
+  * **Diagnostics & teardown:** `gcluster job inspect` and `gcluster job logs` report `Slice` readiness (including capacity/gang waits when `spec.partitionIds` is empty) and `Slice` events, and `gcluster job cancel` waits up to `120s` for dynamically provisioned slices to finish tearing down.
+* **`--dry-run-out`:** In `k8s` mode, always adapts to currently installed APIs without modifying the cluster. In `gke` mode, renders standard `JobSet` manifests without probing cluster add-ons unless `GCLUSTER_DISABLE_JOBSET`, `GCLUSTER_DISABLE_KUEUE`, or `GCLUSTER_AIR_GAPPED=true` is set, in which case `gcluster` inspects installed add-ons read-only and adapts the rendered manifest without modifying the cluster.
+
+### Confirmation Prompts
+
+Some `gcluster job` commands ask for confirmation before cluster changes, for example before creating default Kueue queues, re-installing an outdated Kueue deployment, or choosing how to handle missing JobSet/Kueue add-ons. Each prompt reads one line from standard input:
+
+* **Yes/No prompts (`[Y/n]`):** Enter (an empty line), `y`, or `yes` means yes; `n` or `no` means no (case-insensitive). Any other answer is rejected and re-prompted. If standard input is closed or ends before an answer (for example, `</dev/null`, or `<NUL` on Windows), the answer is `no` and the command stops with an error.
+* **Missing add-on prompts (`[1/2/3]`):** When JobSet and/or Kueue are missing on a connected (non-air-gapped) cluster and both stdin and stdout are interactive TTYs, `gcluster job submit` shows a numbered menu (`[1]` Install from GitHub, `[2]` Continue with installed APIs, `[3]` Cancel). Empty Enter or unrecognized input re-prompts; EOF cancels submission.
+  * When air-gapped or GitHub is unreachable, the menu is skipped and `gcluster` continues with installed APIs.
+  * When running non-interactively (for example, `</dev/null` or piped stdout) on a connected GKE cluster, the menu is skipped and missing add-ons are auto-installed.
+* A heredoc or file can answer several prompts, one line each, but which prompts appear, and in what order, depends on the cluster's state and the `gcluster` version (`--skip-prereqs` skips only local prerequisite checks, not these cluster prompts). For example, when Kueue is outdated, a Kueue re-installation prompt appears before the queue prompt, so an answer meant for the queue prompt can approve the re-installation.
+
+> [!WARNING]
+> When Kueue is already installed on the cluster and requires an upgrade or re-installation, any `y` or empty line on standard input approves the Kueue re-installation prompt, which deletes all Kueue resources and all queued or suspended workloads in the cluster (when Kueue is not installed, fresh installation does not delete any workloads and does not show this warning). Piping `yes` approves every yes/no prompt (and because stdin is not a TTY, non-interactive connected GKE runs also auto-install missing add-ons). For unattended runs:
+>
+> * Redirect stdin from `/dev/null` so destructive yes/no prompts are declined.
+> * Pass `--queue` with an existing `LocalQueue` so the queue creation prompt does not appear.
+> * Set `GCLUSTER_DISABLE_JOBSET=1` / `GCLUSTER_DISABLE_KUEUE=1` (or `GCLUSTER_AIR_GAPPED=true`) if you do not want non-interactive GKE runs to auto-install missing add-ons.
 
 ### 1.1 Multi-Tier Checkpointing (MTC) Prerequisites
 
 If you plan to use Multi-Tier Checkpointing (`--gke-mtc-enabled` flag), ensure that the Multi-Tier Checkpointing feature is enabled on your GKE cluster.
 
-To use this feature, the cluster administrator must also ensure that the required `CheckpointConfiguration` Custom Resource is deployed to the cluster, specifying the target cloud storage bucket for checkpoints. Once the cluster is configured, job submitters simply pass `--gke-mtc-enabled` to their jobs. For more details on cluster configuration, see the [GKE Multi-Tier Checkpointing documentation](https://cloud.google.com/kubernetes-engine/docs/how-to/multi-tier-checkpointing).
+To use this feature, the cluster administrator must also deploy the `CheckpointConfiguration` Custom Resource that names the checkpoint Cloud Storage bucket, and grant the MTC driver access to that bucket (see [MTC blueprint configuration](gke-advanced-features.md#41-blueprint-configuration)). Once the cluster is configured, job submitters pass `--gke-mtc-enabled` with `--gke-mtc-ramdisk-dir <dir>` (for example `/tmp/mtc_checkpoints`) to set the local checkpoint directory. For more details on cluster configuration, see the [GKE Multi-Tier Checkpointing documentation](https://cloud.google.com/kubernetes-engine/docs/how-to/machine-learning/training/multi-tier-checkpointing).
+
+### 1.2 Google Cloud ML Diagnostics Prerequisites
+
+Pass `--enable-ml-diagnostics` to `gcluster job submit` to collect metrics and profiles for GKE jobs.
+
+* **Cluster setup:** Keep `enable_ml_diagnostics: true` in `gke-cluster` (enabled by default in standard `examples/gke-tpu-*` blueprints). For on-demand profiling and TPU continuous snapshots, ensure `enable_ml_diagnostics_daemon` is enabled (enabled by default in supported regions in standard `gke-tpu-7x`, `gke-tpu-v6e`, `gke-tpu-v5p`, and `gke-tpu-v5e` blueprints; see [ML Diagnostics daemon setup](../examples/gke-tpu-7x/README.md#google-cloud-ml-diagnostics-daemon) for supported regions, required APIs, Observability Analytics, GKE versions, and node pool IAM).
+* **Jobs using the Python SDK:** On GKE TPU and Pathways jobs, pass `--service-account` (for example, `workload-identity-k8s-sa`) so `gcluster` disables `hostNetwork` for Workload Identity; GPU jobs keep `hostNetwork: true` and use the node pool service account. Keep `JobSet` installed on the cluster, since GKE does not auto-configure basic `Job` workloads for the SDK. On-demand profiling and TPU continuous snapshots both work with `--service-account`.
+* **Jobs without the Python SDK:** Plain jobs that start a profiler server on port `9999` (for example, `jax.profiler.start_server(9999)`) work without `--service-account` on GKE `1.36.4-gke.1247000` or later. GKE detects the job automatically and saves profiles to your project's default regional ML Diagnostics bucket.
+* **Custom collector image (`--ml-diagnostics-image` or `GCLUSTER_TELEMETRY_IMAGE`):** When set, `gcluster` omits `managed-mldiagnostics-gke: "true"` from the `JobSet`. Metrics collection does not need that label, but if your job uses the Python SDK on GKE, the target namespace still needs `managed-mldiagnostics-gke: "true"` for the SDK to auto-detect your cluster. Cluster Toolkit sets this label on the cluster's configured namespace when `enable_ml_diagnostics: true`; label any other `--gke-namespace` target manually.
 
 ## 2. Prepare Sample Application Code
 
-Create a directory named `job_details` and place your application files inside it. This will serve as your build context for the job. The tool will package all files in this directory and add them to the image.
+Create a directory named `job_details` and place your application files inside it. This will serve as your build context for the job. The tool packages the files in this directory (excluding `.dockerignore` patterns and default build/VCS artifacts) into the active working directory (`WORKDIR`) of the base container image (defaulting to `/workspace` when the base image sets no `WORKDIR` or `/`).
 
 ### `cluster-toolkit/job_details/app.py`
 
@@ -56,7 +110,7 @@ print("This is a sample application running on GKE.")
 ```
 
 > [!NOTE]
-> This on-the-fly image build does not execute a Dockerfile. It simply copies the contents of the build context directory into the image. If you need to install dependencies, make sure they are already present in your `--base-image`.
+> This on-the-fly image build does not execute a Dockerfile. It packages the files from your build context directory directly into the `WORKDIR` of `--base-image` (or sets `WORKDIR /workspace` and extracts there when the base image `WORKDIR` is unset or `/`), normalizing ownership to `root:root` (`0:0`) and file modes to `0755` for directories and executables or `0644` for regular files for reproducible image tags, honoring `.dockerignore`, and skipping 12 hardcoded VCS/build patterns (`.git`, `.terraform`, `.ghpc`, `.ansible`, `vendor`, `bin`, `pkg`, `node_modules`, `*.log`, `tmp/`, `.DS_Store`, and `__pycache__`). Reference packaged files relative to `WORKDIR` (for example, `--command "python app.py"` rather than `python /app.py`). If you need to install dependencies, make sure they are already present in your `--base-image`.
 
 ## 3. Deploy a GKE Cluster
 
@@ -94,14 +148,60 @@ Deploy the GKE cluster:
 
 *This deployment process can take a significant amount of time (e.g., 10-20 minutes or more) as it provisions cloud resources.* Wait for the command to complete successfully.
 
+### 3.3 Hand Off Cluster Outputs and Run Pre-Submit Checks
+
+After `gcluster deploy` completes, Cluster Toolkit writes the expanded blueprint and Terraform outputs for each deployment group (stage) under `<deployment_dir>/.ghpc/artifacts/` (`gcluster`'s generated metadata directory). For GKE blueprints, inspect two files:
+
+* `expanded_blueprint.yaml`: Contains `project_id`, `region`/`zone`, and `deployment_name` (`cluster_name`) for configuring `gcloud` and `gcluster job`.
+* `<group>_outputs.tfvars` (for standard GKE blueprints, `primary_outputs.tfvars`): Contains `instructions_<cluster_module_id>` (for example, `instructions_gke_cluster`), which prints the ready-to-run `gcloud container clusters get-credentials` command and the Workload Identity Kubernetes Service Account name (default `workload-identity-k8s-sa`, passed to `--service-account` when your workload accesses Cloud Storage or other Google Cloud APIs).
+
+Use those values to pass `--project`, `--cluster`, and `--location` explicitly on `gcluster job submit`, or save them once as defaults with `gcluster job config set` (see [Section 4.1](#41-unified-job-submission)):
+
+```bash
+# Inspect exported group outputs
+cat YOUR_CLUSTER_NAME/.ghpc/artifacts/primary_outputs.tfvars
+
+# Optional: save defaults for subsequent gcluster job commands
+./gcluster job config set project YOUR_PROJECT_ID
+./gcluster job config set cluster YOUR_CLUSTER_NAME
+./gcluster job config set location YOUR_REGION_OR_ZONE
+```
+
+Before submitting workloads—especially in non-interactive scripts or AI coding agent sessions—fetch cluster credentials and run two quick read-only checks:
+
+```bash
+gcloud container clusters get-credentials YOUR_CLUSTER_NAME \
+  --location YOUR_REGION_OR_ZONE \
+  --project YOUR_PROJECT_ID
+```
+
+1. **Kueue queues (`LocalQueue`, for clusters with Kueue installed):** Kueue is a Kubernetes job-queueing controller installed on most AI/ML GKE blueprints (not included by default in `examples/hpc-gke.yaml` above). On clusters with Kueue installed, list available queues:
+
+    ```bash
+    kubectl get localqueues -A
+    ```
+
+   * Pass `--queue YOUR_LOCAL_QUEUE` to `gcluster job submit` so it skips interactive queue-creation prompts.
+   * In non-interactive scripts or agent sessions, append `</dev/null` so unexpected `[Y/n]` prompts fail fast instead of hanging (never pipe `yes |`, which auto-approves destructive prompts; see [Confirmation Prompts](#confirmation-prompts)).
+   * If Kueue or JobSet is not installed or you want to submit without auto-installing missing add-ons on non-interactive GKE runs, set `GCLUSTER_DISABLE_KUEUE=1` / `GCLUSTER_DISABLE_JOBSET=1` (or `GCLUSTER_AIR_GAPPED=true`; see [Confirmation Prompts](#confirmation-prompts)).
+
+2. **Cloud Storage FUSE CSI (Container Storage Interface) driver (only if using `--mount "gs://..."`):** Confirm `gcsfuse.csi.storage.gke.io` is installed before mounting Cloud Storage buckets:
+
+    ```bash
+    kubectl get csidriver gcsfuse.csi.storage.gke.io
+    ```
+
+    Some GKE blueprints (such as `examples/hpc-gke.yaml`, `examples/ml-gke.yaml`, `examples/gke-a3-highgpu/gke-a3-highgpu.yaml`, `examples/gke-g4/gke-g4.yaml`, and standard `examples/gke-tpu-*` blueprints) omit the Cloud Storage FUSE CSI driver by default. If it is not found, use a blueprint that enables it (such as `examples/gke-tpu-v6e/gke-tpu-v6e-advanced.yaml` or `examples/gke-tpu-7x/gke-tpu-7x-advanced.yaml`), or copy the blueprint (into the same directory, or alongside any sibling files referenced via `ghpc_stage`), set `enable_gcsfuse_csi: true` on `gke-cluster`, and re-deploy with your existing `--vars` or `-d deployment.yaml` (`./gcluster create YOUR_CUSTOM_BLUEPRINT -w ... && ./gcluster deploy YOUR_CLUSTER_NAME`) before using `gs://` mounts.
+
 ## 4. Submit the Sample Job
 
 Now that the cluster is deployed and your application code is prepared, you can submit your sample Python script as a JobSet job. `gcluster job submit` will automatically build your container image and push it to Artifact Registry in your project.
 
 > [!IMPORTANT]
-> The image will be pushed to a regional Artifact Registry endpoint: `<region>-docker.pkg.dev/<project>/<GCLUSTER_IMAGE_REPO>/<user>-runner:<tag>`.
+> On Artifact Registry, the image will be pushed to a regional endpoint: `<region>-docker.pkg.dev/<project>/<GCLUSTER_IMAGE_REPO>/<user>-runner:<tag>`. On non-Artifact Registry OCI registries, images are pushed to `<registry-host>/<repo-or-library/gcluster>/<namespace>/<workload>:<content-hash>`.
 
-* You **must** set the `GCLUSTER_IMAGE_REPO` environment variable to specify the name of the Artifact Registry repository when using `--build-context` for on-the-fly builds (e.g., `export GCLUSTER_IMAGE_REPO=gcluster-repo`). The tool will automatically construct the full path using the cluster's region and project ID. The command will fail fast if this variable is not set. The repository **must exist** before submitting the job. If it does not exist, you can create it with:
+* When pushing to Artifact Registry (or using a public/cloud `--base-image` such as `python:3.9-slim`, `nvcr.io/...`, or `cgr.dev/...`), you **must** set the `GCLUSTER_IMAGE_REPO` environment variable to specify the repository (e.g., `export GCLUSTER_IMAGE_REPO=gcluster-repo` for Artifact Registry, or `export GCLUSTER_IMAGE_REPO=harbor.example.com/ml-team` for an OCI registry). When `--base-image` specifies an explicit registry host other than Artifact Registry or known public/cloud registries, `GCLUSTER_IMAGE_REPO` is optional and defaults to `<host>/library/gcluster`.
+* Non-Artifact Registry OCI targets must allow nested repository paths (`<repository-prefix>/<namespace>/<workload>`, excluding two-level-only registries such as Docker Hub), and on project-scoped registries such as Harbor, the target project (`library` by default, or `<project>` when setting `GCLUSTER_IMAGE_REPO=<host>/<project>[/<subpath>]`) **must exist** and grant push permission to your Docker credentials before submitting the job. For Artifact Registry, the repository **must exist** before submitting the job. If it does not exist, you can create it with:
 
     ```bash
     gcloud artifacts repositories create <REPOSITORY_NAME> \
@@ -109,16 +209,16 @@ Now that the cluster is deployed and your application code is prepared, you can 
         --location=<REGION>
     ```
 
-* You **must** have either `USER` or `USERNAME` environment variable set when using `--build-context` (usually set automatically by your OS). `gcluster` uses this to ensure unique image tagging (e.g., `my-user-runner:tag`). The command will fail if both are missing.
+* For Artifact Registry builds, you **must** have either `USER` or `USERNAME` environment variable set when using `--build-context` (usually set automatically by your OS). `gcluster` uses this to ensure unique image tagging (e.g., `my-user-runner:tag`).
 
 ### 4.1 Unified Job Submission
 
-By specifying the `--compute-type` flag, you can use the exact same command to target a standard CPU cluster (using a full GCE machine type like `n2-standard-32`), an accelerated GPU cluster (using a GKE accelerator type like `nvidia-l4`), or a TPU cluster (using a shorthand string representing total chips/cores like `v6e-8`). The tool will automatically resolve the machine type, calculate `num-nodes`, and deduce the correct TPU topology if needed.
+By specifying the `--compute-type` flag, you can use the exact same command to target a standard CPU cluster (using a full GCE machine type like `n2-standard-32`), an accelerated GPU cluster (using a GPU shorthand like `h100-80gb-8` or `l4-1`, a mapped GPU machine type like `a3-highgpu-8g`, or a GKE accelerator label like `nvidia-l4`), or a TPU cluster (using a shorthand string representing total chips/cores like `v6e-8`). GPU/TPU shorthands, machine types in `gcluster`'s built-in shorthand map, and predefined non-legacy GCE CPU machine types on NAP-enabled clusters (e.g., `n2-standard-32`; excluding `custom-*`, `*-custom-*`, `f1-micro`, and `g1-small`) resolve without a pre-existing node pool, whereas GCE CPU machine types on static clusters and raw GKE accelerator labels (e.g., `nvidia-l4`) resolve against the cluster's existing node pools. The tool will automatically resolve the machine type, calculate `num-nodes`, and deduce the correct TPU topology if needed.
 
 A TPU shorthand names a slice size, not a host shape. GKE can run the same slice on different machine types of a TPU family (an 8-chip `2x4` v5e slice is one `ct5lp-hightpu-8t` host or two `ct5lp-hightpu-4t` hosts), so `gcluster` uses the machine type of that family found in the cluster's node pools. `v5e-N` and `v5litepod-N` are equivalent. To pin a specific host shape, pass the full machine type (for example `--compute-type ct5lp-hightpu-4t`).
 
 > [!TIP]
-> **Simplify Commands with Configuration**: You can set these values once using the configuration command and omit them from subsequent commands:
+> **Simplify Commands with Configuration**: You can set these values once using `gcluster job config` and omit them from subsequent commands:
 >
 > ```bash
 > # Open system editor to edit defaults interactively
@@ -130,10 +230,11 @@ A TPU shorthand names a slice size, not a host shape. GKE can run the same slice
 > ./gcluster job config set location <REGION/ZONE>
 > ```
 >
-> To view your current configuration, run:
+> To view or clear your saved configuration, run:
 >
 > ```bash
 > ./gcluster job config show
+> ./gcluster job config unset all
 > ```
 
 ### 4.2 Submit the Job
@@ -153,13 +254,41 @@ A TPU shorthand names a slice size, not a host shape. GKE can run the same slice
 *Note: Please ensure that you replace all placeholders enclosed in angle brackets (such as `<PROJECT_ID>`, `<CLUSTER_NAME>`, and `<REGION/ZONE>`) with your actual environment values before executing the command.*
 
 This command will:
-1. Verify/install the JobSet CRD on your cluster.
+1. Verify that JobSet is installed and its webhook is ready (waiting up to 5 minutes if the webhook is still starting, plus up to 10 minutes for the rollout on a fresh installation). JobSet is installed only when neither the JobSet CRD nor its webhook Service exists (requires cluster-admin permissions); `gcluster` never modifies an existing or partial JobSet installation.
 2. Auto-discover the Kueue LocalQueue name from the cluster.
 3. Use the compute type installed on the cluster nodes and map the necessary resource requests.
 4. Build a container image from the job_details directory using python:3.9-slim as the base, and push it to Artifact Registry.
 5. Generate and apply an intelligently configured Kubernetes JobSet manifest to your cluster.
 
 *Note: The following examples assume you have configured your default project, cluster, and location using `./gcluster job config set`.*
+
+#### Fractional CPU and memory requests for CPU jobs
+
+By default, CPU-only jobs reserve a full node (`limits.cpu` sized to node allocatable minus DaemonSet headroom) and set `alpha.jobset.sigs.k8s.io/exclusive-topology` so each job gets its own node. To share CPU nodes across smaller workloads (such as orchestrators, evaluators, or data servers), pass `--cpu` and/or `--memory` using Kubernetes quantity syntax:
+
+```bash
+./gcluster job submit \
+  --image docker.io/library/python:3.11-slim \
+  --command "python -c 'print(\"Hello from shared CPU node\")'" \
+  --name my-cpu-role \
+  --compute-type n2-standard-32 \
+  --cpu 4 \
+  --memory 16Gi
+```
+
+When either `--cpu` or `--memory` is set on a CPU-only job:
+
+* `gcluster` renders only `resources.requests` (no `limits`, no full-node CPU sizing). Pass both `--cpu` and `--memory` on shared nodes; `gcluster` warns if either is omitted.
+* `gcluster` omits `alpha.jobset.sigs.k8s.io/exclusive-topology` so pods can bin-pack onto shared CPU nodes (including multiple pods of the same job when `--num-nodes > 1`).
+* `gcluster` validates `--cpu` and `--memory` against GKE's node-allocatable estimates for `--compute-type` (warning if a request exceeds the pre-GKE 1.37.2 tiered estimate and failing fast above GKE 1.37.2+ bounds), verifies that the Kueue `ClusterQueue` covers the requested `cpu` and/or `memory` resources when Kueue is enabled, and warns when a GCS FUSE mount leaves less than `250m` CPU or `256Mi` memory sidecar headroom (add the `gke-gcsfuse/cpu-request` / `gke-gcsfuse/memory-request` pod annotations in a custom `base.tmpl` with `--gke-custom-templates-path`).
+* `gcluster` pins `node.kubernetes.io/instance-type` (plus `cloud.google.com/machine-family` on NAP clusters for predefined machine types) unless you set `--node-constraint` for `node.kubernetes.io/instance-type`, `cloud.google.com/gke-nodepool`, `cloud.google.com/machine-family`, or `cloud.google.com/compute-class`.
+* `--cpu` and `--memory` are rejected for GPU, TPU, and `--pathways` jobs.
+
+> [!NOTE]
+>
+> * **Pathways head pools and `ClusterQueue` flavors:** For all non-Pathways CPU jobs, `gcluster` adds `DoesNotExist` affinity on GPU/TPU accelerator labels so pods avoid accelerator flavors and nodes. When Kueue is enabled on fractional (`--cpu`/`--memory`) or NAP-pinned CPU jobs (unless `--node-constraint` sets `cloud.google.com/gke-nodepool` or `cloud.google.com/compute-class`), if the cluster has `cpu-np`, `pathways-np`, or custom Pathways head pools pinned by `pathways-flavor*` `ResourceFlavor`s with 0 capacity, a different machine type, a blocking taint, a deleted pool, or mismatched `--gke-nap-provisioning` capacity, `gcluster` also excludes those pools via `cloud.google.com/gke-nodepool NotIn` so Kueue skips `pathways-flavor*` and schedules on an unconstrained CPU flavor such as `flavor-default` (static non-head pools or NAP). Pathways blueprint `ClusterQueue`s that only define `pathways-flavor` and a TPU flavor require adding a generic CPU `ResourceFlavor` (empty `nodeLabels`) or targeting a separate CPU queue with `--queue`. On `--dry-run-out` or RBAC-restricted clusters that cannot list `ResourceFlavor`s, pin the job to your target CPU pool with `--node-constraint "cloud.google.com/gke-nodepool=<target-pool>"` when using custom-named Pathways head pools.
+> * **Co-location with `pathways-head`:** Pathways head pods (`pathways-head`) keep `alpha.jobset.sigs.k8s.io/exclusive-topology: kubernetes.io/hostname` and will not co-locate with fractional CPU `JobSet` pods (standalone `batch/v1` `Job` pods carry no `JobSet` labels, so taint or exclude the head pool if `GCLUSTER_DISABLE_JOBSET=1` workloads share the same machine type).
+> * **Namespace `LimitRange` and `ResourceQuota` preflight:** Before applying the manifest, `gcluster` runs a best-effort warning preflight against namespace `LimitRange` and `ResourceQuota` objects (skipped on `--dry-run-out` or any policy read/parse error, such as RBAC `403`): it warns if a `LimitRange` `default` is below a container's request, if a `LimitRange` `default` will cap container bursting, or if a `ResourceQuota` requires `limits.cpu`/`limits.memory`/`requests.cpu`/`requests.memory` without a matching `LimitRange` default. Pass both `--cpu` and `--memory` (for `requests.*` quotas), configure a namespace `LimitRange` with defaults, or supply explicit resources in a custom `base.tmpl` (`--gke-custom-templates-path`) when required.
 
 ### 4.3 Example for Multi-Slice GPU Job
 
@@ -179,20 +308,25 @@ If you want to run a job across multiple groups of GPU nodes (e.g., 2 groups of 
 
 ### 4.4 Example: Submit Job with Persistent Storage
 
-You can mount Cloud Storage buckets, Filestore instances, existing PVCs (e.g., for Lustre), or host paths using the `--mount` flag.
+You can mount Cloud Storage buckets, Filestore instances, NFS servers, existing PVCs (e.g., for Lustre), or host paths using the `--mount` flag.
 
 Mounts must use the format: `--mount "<src>;<dest>[;<mode>][;profile=<profile>][;options=<options>][;attributes=<k=v,...>]"`
-* `mode` is optional and defaults to `ro` (read-only). To allow writes, append `;rw`.
-* `options` is optional and allows passing custom mount options (currently only supported for GCS fuse volumes).
+
+* `mode` is optional, defaults to `ro` (read-only), and may be specified once (`ro` or `rw`; mounting with `profile=checkpointing` without `;rw` logs a warning).
+* `options` is optional and allows passing custom mount options (currently only supported for GCS fuse volumes; options are deduplicated and sorted so option ordering does not create duplicate storage gateways, and access modes `ro`/`rw` must be passed via the `--mount` mode segment instead of `options=`).
 * `profile` is optional, GCS-only, and selects a [GKE Cloud Storage FUSE storage profile](https://cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gcsfuse-profiles) (see below).
-* `attributes` is optional, GCS-only and sets key-value pairs for CSI volume settings (`key=val,...`).
+* `attributes` is optional, GCS-only and sets non-empty key-value pairs for CSI volume settings (`key=val,...`).
   * **Without `profile=`**: Applies standard [GCSFuse CSI volume attributes](https://docs.cloud.google.com/kubernetes-engine/docs/reference/cloud-storage-fuse-csi-driver/volume-attr) directly to the inline mount.
   * **With `profile=`**: Overrides default [storage profile StorageClass parameters](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gcsfuse-profiles#storageclass_configuration_reference) on the generated PVs.
 
 **Supported volume sources (`<src>`):**
-* **Cloud Storage**: `gs://<bucket-name>` (mounts via GCS Fused Driver)
+* **Cloud Storage**: `gs://<bucket-name>[/<sub-path>]` (mounts via the Cloud Storage FUSE CSI driver)
+  * **Subpaths**: Inline mounts scope `<sub-path>` via GCSFuse `only-dir=<sub-path>` (cannot contain `,`), while `profile=` mounts share a bucket-level gateway PV via Pod `subPath`. Do not combine `<sub-path>` in the URI with `options=only-dir=...`.
+  * **Flat-namespace buckets**: For inline mounts on standard (non-HNS) buckets whose subdirectories were uploaded without explicit directory markers (e.g., via `gcloud storage cp` or SDKs), pass `options=implicit-dirs` (or use `profile=`).
+  * **Mount option syntax**: Use hyphenated CSI flags without leading dashes (e.g., `options=implicit-dirs,only-dir=sub`, not `/etc/fstab` options like `defaults`, `_netdev`, or `implicit_dirs`).
 * **Filestore**: `filestore://<instance-name-or-ip>/<share-name>` (auto-provisions PV and PVC)
-* **Existing PVC**: `<pvc-name>` (the PersistentVolumeClaim must already exist in the target Kubernetes namespace)
+* **NFS Server**: `nfs://<server-host-or-ip>/<export-path>` (auto-provisions a shared static NFS PV and PVC after checking `kubectl auth can-i create persistentvolumes --all-namespaces`, and `gcluster job cancel` auto-reclaims unused NFS gateways once no other workload references them; uses default NFS port 2049—custom ports and NFSv4 root exports `nfs://<server>/` require a pre-provisioned PV/PVC—and supports bracketed IPv6 hosts such as `nfs://[fd12::1]/export`)
+* **Existing PVC**: `<pvc-name>[/<sub-path>]` (the PersistentVolumeClaim must already exist in the target Kubernetes namespace; `ReadOnlyMany` PVCs are rejected with `;rw`, multi-node jobs require `ReadWriteMany` or `ReadOnlyMany` to avoid Multi-Attach errors, and Pathways jobs count `pathways-head` as an extra node so even single-host TPU slices reject `ReadWriteOnce` PVCs; if the PVC is backed by the GKE Cloud Storage FUSE CSI driver, `gcluster` auto-detects it via the Kubernetes API—reading the PVC and, for statically provisioned PVs or custom StorageClasses without a PVC provisioner annotation, its PersistentVolume or StorageClass—to inject the required `gke-gcsfuse/volumes: "true"` pod annotation)
 * **Host Path**: `/host/path/on/node` (mounts a directory directly from the host node)
 
 > [!NOTE]
@@ -216,7 +350,7 @@ Mounting a GCS bucket (read-write):
   --mount "gs://<YOUR_BUCKET_NAME>;/data;rw;options=logging:severity:info,enable-atomic-rename-object:true"
 ```
 
-*(Note: Replace `<YOUR_BUCKET_NAME>` with the name of your own bucket. Use `--service-account <KSA_NAME>` to specify the Kubernetes Service Account configured with Workload Identity access to read/write the bucket).*
+*(Note: Replace `<YOUR_BUCKET_NAME>` with the name of your own bucket. Use `--service-account <KSA_NAME>` to specify the Kubernetes Service Account configured with Workload Identity access to read/write the bucket. If your bucket uses a standard flat namespace rather than Hierarchical Namespace, include `implicit-dirs` in `options=` to list subdirectories uploaded without explicit directory markers).*
 
 Mounting GCS buckets with storage profiles:
 
@@ -234,7 +368,7 @@ Mounting GCS buckets with storage profiles:
 
 *(Note: Replace `<YOUR_DATASET_BUCKET>` and `<YOUR_CHECKPOINT_BUCKET>` with the names of your own buckets).*
 
-Mounting an existing PVC named `lustre-pvc` (read-only):
+Mounting an existing PVC named `lustre-pvc` (read-only) and a PVC sub-directory (read-write):
 
 ```bash
 ./gcluster job submit \
@@ -243,7 +377,20 @@ Mounting an existing PVC named `lustre-pvc` (read-only):
   --compute-type n2-standard-32 \
   --base-image python:3.9-slim \
   --build-context job_details \
-  --mount "lustre-pvc;/data"
+  --mount "lustre-pvc;/data" \
+  --mount "lustre-pvc/checkpoints/run-1;/checkpoints;rw"
+```
+
+Mounting an NFS export (read-write):
+
+```bash
+./gcluster job submit \
+  --name my-nfs-job \
+  --command "python /app.py" \
+  --compute-type n2-standard-32 \
+  --base-image python:3.9-slim \
+  --build-context job_details \
+  --mount "nfs://10.0.0.10/exports/datasets;/data;rw"
 ```
 
 #### GCS FUSE storage profiles (`profile=`)
@@ -252,7 +399,9 @@ Adding `profile=` (`training`, `checkpointing`, or `serving`) to a `gs://` mount
 
 ### 4.5 Example: Submit Job with Custom Environment Variables
 
-You can pass custom environment variables to the container using the `--env` flag:
+For standard (non-Pathways) workloads, `gcluster job submit` automatically injects `WORKERS_0_HOSTNAME` and `MASTER_ADDR` into the workload container environment, set to `<workload-name>-main-job-0-0.<workload-name>` for `JobSet` workloads or `<workload-name>-0.<workload-name>` for standalone `batch/v1` `Job` workloads (the DNS hostname of the rank-0 pod on the headless service) for distributed frameworks such as PyTorch `torchrun`.
+
+You can pass additional custom environment variables—or override `WORKERS_0_HOSTNAME` / `MASTER_ADDR`—using the `--env` flag:
 
 ```bash
 ./gcluster job submit \
@@ -320,15 +469,26 @@ Verify that the Kubernetes JobSet ran successfully on your GKE cluster.
     ./gcluster job inspect --name my-python-app-job --show
     ```
 
-    The tool will create a timestamped log file `gcluster-inspect-<cluster>-<timestamp>.log` in your current working directory containing:
+    The tool will create a timestamped log file `gcluster-inspect-<cluster>-<timestamp>.log` in your current working directory (falling back to `~/.gcluster/logs/` or the system temporary directory if the current directory is not writable) containing:
 
   * **Local Setup**: Gcloud version and active configuration.
   * **GKE Infra**: GKE cluster descriptions, node-pool listings, and metadata/resources ConfigMaps.
   * **Node Status**: Wide listing of nodes, along with Go-calculated counts of total and healthy nodes per node pool.
   * **Kueue / JobSet**: Configurations and logs for Kueue and JobSet controller managers.
   * **Slice Controller**: Slice controller deployment details and manager logs (if GKE Kueue dynamic slicing is active).
+  * **TPU Slices**: Wide listing of cluster `slices.slice.tpu.google.com` resources, plus workload-associated `Slice` descriptions, readiness summaries, and recent `Slice` events when `--name` is targeted (on `tpu-slice` clusters).
   * **Workloads**: Overview of all workloads in the cluster, and specific JobSet/Workload descriptors if a name is targeted.
   * **Console Links**: Direct links to GKE clusters, GKE workloads, IAM permissions, and Quota administration consoles.
+
+    The report lists `JobSet`s (when `jobset.x-k8s.io` is available and `GCLUSTER_DISABLE_JOBSET` is not set) and standalone `batch/v1` `Job`s (`kubectl get jobs -l gcluster.google.com/workload,!jobset.sigs.k8s.io/jobset-name`). If the cluster does not serve `kueue.x-k8s.io` (or `GCLUSTER_DISABLE_KUEUE=1` is set), the report skips the Kueue, Slice Controller, and Kueue workload sections. When `jobset.x-k8s.io` is absent or `GCLUSTER_DISABLE_JOBSET=1` is set, JobSet controller and SPS sections are also skipped.
+
+    When `--name` is a Shared Pathways Service (SPS) instance, the report starts with a short summary of the instance. To collect only that summary into `gcluster-inspect-<cluster>-<timestamp>-sps.log` (or a custom `--output` file), pass `--filter=pathways-sps` (add `--show` / `-s` to also print it to the terminal):
+
+    ```bash
+    ./gcluster job inspect --name sps-v6e --filter=pathways-sps --show
+    ```
+
+    The summary shows the instance status, the endpoint clients connect to, the slice count and type with how many slices are ready, the server and sidecar images, and the sidecar's Python and JAX versions (read from a running worker sidecar container, falling back to the image tag).
 
 > [!TIP]
 > **Targeting a Specific Namespace**
@@ -370,6 +530,7 @@ Use a pipe separator (`|`) in `--node-constraint` to specify multiple allowed va
 ```bash
 ./gcluster job submit \
   --name my-fallback-job \
+  --image <CONTAINER_IMAGE> \
   --command "python app.py" \
   --compute-type c2-standard-60 \
   --node-constraint "cloud.google.com/gke-nodepool=nodepool-a|nodepool-b"
@@ -393,6 +554,7 @@ If you want to schedule a job with a smaller TPU topology on a node pool with la
 ```bash
 ./gcluster job submit \
   --name my-subslicing-job \
+  --image <CONTAINER_IMAGE> \
   --command "python app.py" \
   --compute-type v6e-4 \
   --node-constraint "cloud.google.com/gke-tpu-topology=4x4"
@@ -413,7 +575,7 @@ Use `--placement-policy` to name an existing GCE compact placement policy or wor
 A4X (`gb200-4`) and multi-host TPU 7x nodes require a `HIGH_THROUGHPUT` workload policy. When `--placement-policy` is omitted for these machine types, gcluster uses the policy attached to the matching node pool; under NAP it looks up, and if needed creates, the canonical policy (`gb200-4-1x72-placement-policy`, `tpu7x-<cores>-<topology>-placement-policy`) in the cluster's region.
 
 **Example 5: Pod Failure Policy**
-Use `--restart-on-exit-codes` to specify retriable exit codes at the pod level (these do not count against the `restarts` budget).
+Use `--restart-on-exit-codes` to specify the allowlist of retriable container exit codes (`PodFailurePolicy` with `action: FailJob` on `NotIn`). Any non-zero exit code *not* in the list from the workload container fails the JobSet immediately, whereas exit codes in the list allow the job to restart up to the `--restarts` budget. The rules are always scoped to the workload container(s) (`workload-container`, or `workload-container-<n>` with parallel containers), so the exit code of a sidecar (ML Diagnostics, Cloud Storage FUSE, MTC, Pathways `pathways-rm`/`pathways-proxy`, a sidecar added in a custom `base.tmpl`, or one injected by a cluster webhook) never decides the outcome. A custom template must therefore keep the `workload-container` name prefix when this flag is used; otherwise `gcluster` fails fast before applying the manifest.
 
 ```bash
 ./gcluster job submit \
@@ -422,10 +584,16 @@ Use `--restart-on-exit-codes` to specify retriable exit codes at the pod level (
   --restart-on-exit-codes 1,137,143
 ```
 
-*(Note: Exit code `143` corresponds to `SIGTERM` ($128 + 15$). Workload pods interrupted by Spot or Kueue preemption receive SIGTERM and exit with code 143; adding 143 ensures preempted pods are restarted rather than failing the job).*
+*(Note: Exit code `143` corresponds to `SIGTERM` ($128 + 15$). Workload pods interrupted by Spot or Kueue preemption receive SIGTERM and exit with code 143; adding 143 ensures preempted pods are restarted rather than failing the job immediately).*
 
 **Example 6: Private Registry & Service Account**
-Use `--image-pull-secret` and `--service-account` for secure jobs.
+Use `--image-pull-secret` and `--service-account` for secure jobs. `--image-pull-secret` decides which pull secrets the pods get:
+
+* Omitted: for each workload, Pathways, or ML Diagnostics telemetry sidecar image, `gcluster` attaches the `kubernetes.io/dockerconfigjson` secret in the target namespace that matches the image's registry, using the kubelet's matching rules. An image matched by more than one secret gets none (with a warning), and nothing is attached if the pods' service account (`--service-account`, else `default`) already lists `imagePullSecrets`.
+* A comma-separated list: exactly those secrets are attached, so list every secret the workload needs.
+* `--image-pull-secret=""`: no pull secrets are attached.
+
+Discovery needs permission to list Secrets and read the ServiceAccount in the target namespace; without it, `gcluster` skips discovery and logs why. If a matching secret holds expired credentials, image pulls from that registry fail (even for public images); pass `--image-pull-secret=""` to attach none.
 
 ```bash
 ./gcluster job submit \
@@ -460,6 +628,7 @@ Use the `--gke-nap-provisioning spot` option to run your workload on Spot VMs:
 ```bash
 ./gcluster job submit \
   --name my-spot-job \
+  --image <CONTAINER_IMAGE> \
   --command "python app.py" \
   --compute-type v6e-4 \
   --gke-nap-provisioning spot
@@ -470,6 +639,7 @@ Use the `--gke-nap-provisioning reservation` option and target a GCE reservation
 ```bash
 ./gcluster job submit \
   --name my-reservation-job \
+  --image <CONTAINER_IMAGE> \
   --command "python app.py" \
   --compute-type v6e-4 \
   --gke-nap-provisioning reservation \
@@ -498,6 +668,11 @@ When a workload pod is evicted, cancelled, or preempted (e.g. on Spot VMs or Kue
 * `gcluster` runs workload commands in their own process group and forwards `SIGTERM` to child processes so active operations terminate promptly.
 * Post-command cleanup commands in the user script (such as checkpoint flushes or artifact uploads to Cloud Storage) continue to run before the pod grace period expires.
 * If a workload is interrupted by `SIGTERM`, `gcluster` ensures it exits with code `143` even if cleanup commands exit `0`, preventing evicted pods from falsely reporting success.
+
+#### Pathways Jobs
+
+* The workload runs in the `pathways-head` pod, which keeps the Kubernetes default grace period of 30s whatever `--grace-period` is set to: cleanup after `SIGTERM`, including a final checkpoint, must finish within 30s. `--grace-period` sets how long the worker pods may take to stop. It has no effect on `--pathways-run-sps-workload` runs, which have no worker pods.
+* With `--pathways-colocated-python-sidecar-image`, each worker pod takes the full `--grace-period` to stop, because the sidecar exits only when it is killed. A long grace period therefore delays JobSet restarts, and keeps the TPU nodes in use for that long after the JobSet finishes.
 
 ### 6.5 Topology & Scheduler
 
@@ -546,7 +721,37 @@ Create a directory named `maxtext_workload_v6e` and place the following files in
 #### `cluster-toolkit/maxtext_workload_v6e/requirements.txt`
 
 ```text
-# This is your requirements.txt file
+psutil
+jaxtyping
+tiktoken
+sentencepiece
+ray
+fastapi
+uvicorn
+portpicker
+pydantic
+ninja
+Pillow
+gcsfs
+omegaconf
+jsonlines
+PyYAML
+safetensors
+tabulate
+tensorstore
+transformers
+datasets
+evaluate
+nltk
+pandas
+ml_collections
+ml_dtypes
+pathwaysutils
+orbax
+grain
+tensorflow_text
+tensorflow_datasets
+tqdm
 ```
 
 #### `cluster-toolkit/maxtext_workload_v6e/Dockerfile`
@@ -561,15 +766,15 @@ WORKDIR /deps
 # Install system dependencies
 RUN apt-get update && apt-get install -y dnsutils
 
-# Install MaxText dependencies
-RUN pip install google-cloud-monitoring
+# Install MaxText monitoring and Python requirements at image build time
+RUN pip install --no-cache-dir google-cloud-monitoring
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
 # Clone MaxText
 RUN git clone https://github.com/AI-Hypercomputer/maxtext.git /app \
     && cd /app \
     && git checkout tpu-recipes-v0.1.4
-
-# Skip explicit pip install because base image has prerequisites
 
 # Set working directory to MaxText root for the runner
 WORKDIR /app
@@ -652,69 +857,83 @@ python3 -m MaxText.train MaxText/configs/base.yml \
 
 ```bash
 #!/bin/bash
+set -euo pipefail
+
+# Configuration - UPDATE THESE (create the Artifact Registry repo once if it does not exist)
+REGION="us-central1"
+REPO="gcluster-repo"
 
 # Get current project
 PROJECT=$(gcloud config get-value project)
 
 if [ -z "$PROJECT" ]; then
-  echo "Error: Could not determine GCP project. Please run 'gcloud config set project <PROJECT_ID>'"
+  echo "Error: Could not determine GCP project. Please run 'gcloud config set project YOUR_PROJECT_ID'"
   exit 1
 fi
 
-IMAGE_NAME=gcr.io/$PROJECT/maxtext-runner:latest
+IMAGE_NAME="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/maxtext-runner:latest"
 
 echo "Building image $IMAGE_NAME using Cloud Build..."
-gcloud builds submit --tag $IMAGE_NAME .
+gcloud builds submit --tag "$IMAGE_NAME" .
 
 echo "Image built successfully!"
-echo "You can now submit the job with:"
-echo "  gcluster job submit --image $IMAGE_NAME --command 'bash run_maxtext.sh <OUTPUT_DIR>'"
+echo "Next step: update configuration variables in submit.sh and run ./submit.sh"
 ```
 
 #### `cluster-toolkit/maxtext_workload_v6e/submit.sh`
 
 ```bash
 #!/bin/bash
-
-# Configuration - UPDATE THESE
-CLUSTER_NAME="v6e-cluster"
-LOCATION="us-central1"
-OUTPUT_DIR="gs://$PROJECT/maxtext_output"
-SA_NAME="v6e-cluster-gke-wl-sa"
+set -euo pipefail
 
 # Look up project
 PROJECT=$(gcloud config get-value project)
 
 if [ -z "$PROJECT" ]; then
-  echo "Error: Could not determine GCP project. Please run 'gcloud config set project <PROJECT_ID>'"
+  echo "Error: Could not determine GCP project. Please run 'gcloud config set project YOUR_PROJECT_ID'"
   exit 1
 fi
 
-IMAGE_NAME=gcr.io/$PROJECT/maxtext-runner:latest
+# Configuration - UPDATE THESE
+CLUSTER_NAME="v6e-cluster"
+LOCATION="YOUR_REGION_OR_ZONE"  # GKE cluster region or zone (for example, us-east5-c)
+REGION="us-central1"            # Artifact Registry region
+REPO="gcluster-repo"
+OUTPUT_DIR="gs://${PROJECT}/maxtext_output"
+IMAGE_NAME="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/maxtext-runner:latest"
 
-echo "Ensuring permissions for $SA_NAME..."
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:$SA_NAME@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.logWriter" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:$SA_NAME@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.admin" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:$SA_NAME@${PROJECT}.iam.gserviceaccount.com" --role="roles/monitoring.metricWriter" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:$SA_NAME@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.viewer" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:$SA_NAME@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:$SA_NAME@${PROJECT}.iam.gserviceaccount.com" --role="roles/artifactregistry.reader" --quiet > /dev/null
+WL_SA_NAME="${CLUSTER_NAME}-gke-wl-sa"
+NP_SA_NAME="${CLUSTER_NAME}-gke-np-sa"
+echo "Ensuring permissions for ${WL_SA_NAME}..."
+# Note: Ensure the SA matches the one created by the v6e blueprint (${CLUSTER_NAME}-gke-wl-sa)
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${WL_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.logWriter" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${WL_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.admin" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${WL_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/monitoring.metricWriter" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${WL_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.viewer" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${WL_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --condition=None --quiet > /dev/null
+
+echo "Ensuring permissions for node pool service account (${NP_SA_NAME})..."
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${NP_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/artifactregistry.reader" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${NP_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --condition=None --quiet > /dev/null
 
 echo "Submitting MaxText job to cluster $CLUSTER_NAME..."
 
-# Navigate to cluster-toolkit root if running from maxtext_workload_v6e
-if [ -f "../gcluster" ]; then
+# Resolve gcluster from parent checkout/bundle, PATH, or current directory
+if [ -x "../gcluster" ]; then
   GCLUSTER="../gcluster"
+elif command -v gcluster >/dev/null 2>&1; then
+  GCLUSTER="gcluster"
 else
   GCLUSTER="./gcluster"
 fi
 
-$GCLUSTER job submit \
-    --name maxtext-llama3-1-final-v6e8-2 \
-    --cluster $CLUSTER_NAME \
-    --location $LOCATION \
-    --image $IMAGE_NAME \
-    --command "cd /app && pip install psutil jaxtyping tiktoken sentencepiece ray fastapi uvicorn portpicker pydantic ninja Pillow gcsfs omegaconf jsonlines PyYAML safetensors tabulate tensorstore transformers datasets evaluate nltk pandas ml_collections ml_dtypes pathwaysutils orbax grain tensorflow_text tensorflow_datasets tqdm && sed -i 's/use_vertex_tensorboard=false/use_vertex_tensorboard=false run_name=llama3-1-v6e8-test1/g' run_maxtext.sh && bash run_maxtext.sh $OUTPUT_DIR" \
+"$GCLUSTER" job submit \
+    --project "$PROJECT" \
+    --name maxtext-llama3-1-v6e8 \
+    --cluster "$CLUSTER_NAME" \
+    --location "$LOCATION" \
+    --image "$IMAGE_NAME" \
+    --command "cd /app && sed -i 's/use_vertex_tensorboard=false/use_vertex_tensorboard=false run_name=llama3-1-v6e8-test1/g' run_maxtext.sh && bash run_maxtext.sh $OUTPUT_DIR" \
     --compute-type v6e-8 \
     --num-slices 1 \
     --topology 2x4 \
@@ -722,10 +941,16 @@ $GCLUSTER job submit \
     --service-account workload-identity-k8s-sa
 ```
 
+> [!TIP]
+> Baking Python packages into the `Dockerfile` and building once with `gcloud builds submit` avoids running inline `pip install` on every TPU pod startup, keeping multi-host and multi-slice runs fast, consistent across pods, and resilient to transient PyPI errors. Pin package versions in `requirements.txt` for fully reproducible builds.
+
 #### 7.1.2 Build and Submit
+
+Ensure the Artifact Registry Docker repository (`REPO` in `REGION`, e.g. `gcluster-repo`) exists (see the `gcloud artifacts repositories create` command in [Section 4](#4-submit-the-sample-job)), update the configuration variables (`REGION`, `REPO`, `CLUSTER_NAME`, `LOCATION`, `OUTPUT_DIR`) in `build.sh` and `submit.sh`, then build and submit:
 
 ```bash
 cd maxtext_workload_v6e
+chmod +x build.sh submit.sh
 ./build.sh
 ./submit.sh
 ```
@@ -737,21 +962,21 @@ You can verify the job status and check logs using `gcluster` or `kubectl`.
 **Using `gcluster`**:
 
 ```bash
-# List jobs
-./gcluster job list --project $PROJECT --cluster $CLUSTER_NAME --location $LOCATION
+# List jobs (use ../gcluster if running from a source checkout or bundle)
+gcluster job list --project YOUR_PROJECT_ID --cluster YOUR_CLUSTER_NAME --location YOUR_REGION_OR_ZONE
 
 # View logs
-./gcluster job logs maxtext-llama3-1-final-v6e8-2 --project $PROJECT --cluster $CLUSTER_NAME --location $LOCATION
+gcluster job logs maxtext-llama3-1-v6e8 --project YOUR_PROJECT_ID --cluster YOUR_CLUSTER_NAME --location YOUR_REGION_OR_ZONE
 ```
 
 **Using `kubectl`**:
 
 ```bash
 # Get pods
-kubectl get pods --namespace default -l jobset.sigs.k8s.io/jobset-name=maxtext-llama3-1-final-v6e8-2
+kubectl get pods --namespace default -l jobset.sigs.k8s.io/jobset-name=maxtext-llama3-1-v6e8
 
 # View logs for a specific pod
-kubectl logs <POD_NAME> --namespace default
+kubectl logs YOUR_POD_NAME --namespace default
 ```
 
 ### 7.2 Llama3.1-8B on TPU v7x
@@ -901,89 +1126,101 @@ python3 src/MaxText/train.py src/MaxText/configs/base.yml \
 
 ```bash
 #!/bin/bash
+set -euo pipefail
+
+# Configuration - UPDATE THESE (create the Artifact Registry repo once if it does not exist)
+REGION="us-central1"
+REPO="gcluster-repo"
 
 # Get current project
 PROJECT=$(gcloud config get-value project)
 
 if [ -z "$PROJECT" ]; then
-  echo "Error: Could not determine GCP project. Please run 'gcloud config set project <PROJECT_ID>'"
+  echo "Error: Could not determine GCP project. Please run 'gcloud config set project YOUR_PROJECT_ID'"
   exit 1
 fi
 
-IMAGE_NAME=gcr.io/$PROJECT/maxtext-runner:latest
+IMAGE_NAME="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/maxtext-runner-7x:latest"
 
 echo "Building image $IMAGE_NAME using Cloud Build..."
-gcloud builds submit --tag $IMAGE_NAME .
+gcloud builds submit --tag "$IMAGE_NAME" .
 
 echo "Image built successfully!"
-echo "You can now submit the job with:"
-echo "  gcluster job submit --image $IMAGE_NAME --command 'bash run_maxtext.sh <OUTPUT_DIR>'"
+echo "Next step: update configuration variables in submit.sh and run ./submit.sh"
 ```
 
 #### `cluster-toolkit/maxtext_workload_v7x/submit.sh`
 
 ```bash
 #!/bin/bash
-
-# Configuration - UPDATE THESE
-CLUSTER_NAME="tpu7x-cluster"
-LOCATION="<REGION/ZONE>"
-OUTPUT_DIR="gs://$PROJECT/maxtext_output_7x"
+set -euo pipefail
 
 # Look up project
 PROJECT=$(gcloud config get-value project)
 
 if [ -z "$PROJECT" ]; then
-  echo "Error: Could not determine GCP project. Please run 'gcloud config set project <PROJECT_ID>'"
+  echo "Error: Could not determine GCP project. Please run 'gcloud config set project YOUR_PROJECT_ID'"
   exit 1
 fi
 
-IMAGE_NAME=gcr.io/$PROJECT/maxtext-runner:latest
+# Configuration - UPDATE THESE
+CLUSTER_NAME="tpu7x-cluster"
+LOCATION="YOUR_REGION_OR_ZONE"  # GKE cluster region or zone
+REGION="us-central1"            # Artifact Registry region
+REPO="gcluster-repo"
+OUTPUT_DIR="gs://${PROJECT}/maxtext_output_7x"
+IMAGE_NAME="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/maxtext-runner-7x:latest"
 
-echo "Ensuring permissions for tpu7x-cluster-gke-wl-sa..."
-# Note: Ensure the SA matches the one created by the 7x blueprint (tpu7x-cluster-gke-wl-sa)
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.logWriter" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.admin" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/monitoring.metricWriter" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.viewer" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --quiet > /dev/null
+WL_SA_NAME="${CLUSTER_NAME}-gke-wl-sa"
+NP_SA_NAME="${CLUSTER_NAME}-gke-np-sa"
+echo "Ensuring permissions for ${WL_SA_NAME}..."
+# Note: Ensure the SA matches the one created by the 7x blueprint (${CLUSTER_NAME}-gke-wl-sa)
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${WL_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.logWriter" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${WL_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.admin" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${WL_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/monitoring.metricWriter" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${WL_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.viewer" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${WL_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --condition=None --quiet > /dev/null
 
-echo "Ensuring permissions for node pool service account..."
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-np-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/artifactregistry.reader" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-np-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --quiet > /dev/null
+echo "Ensuring permissions for node pool service account (${NP_SA_NAME})..."
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${NP_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/artifactregistry.reader" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${NP_SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --condition=None --quiet > /dev/null
 
 echo "Submitting MaxText job to cluster $CLUSTER_NAME..."
 
-# Navigate to cluster-toolkit root if running from maxtext_workload_v7x
-if [ -f "../gcluster" ]; then
+# Resolve gcluster from parent checkout/bundle, PATH, or current directory
+if [ -x "../gcluster" ]; then
   GCLUSTER="../gcluster"
+elif command -v gcluster >/dev/null 2>&1; then
+  GCLUSTER="gcluster"
 else
   GCLUSTER="./gcluster"
 fi
 
-$GCLUSTER job submit \
-    --name maxtext-llama3-1-final-tpu7x-32 \
-    --cluster $CLUSTER_NAME \
-    --location $LOCATION \
-    --image $IMAGE_NAME \
+"$GCLUSTER" job submit \
+    --project "$PROJECT" \
+    --name maxtext-llama3-1-tpu7x \
+    --cluster "$CLUSTER_NAME" \
+    --location "$LOCATION" \
+    --image "$IMAGE_NAME" \
     --command "cd /app && sed -i 's/use_vertex_tensorboard=false/use_vertex_tensorboard=false run_name=llama3-1-7x-test1/g' run_maxtext.sh && bash run_maxtext.sh $OUTPUT_DIR" \
-    --compute-type tpu7x-32 \
+    --compute-type tpu7x \
     --num-slices 1 \
     --topology 2x4x4 \
     --priority medium \
     --service-account workload-identity-k8s-sa
 ```
 
-To disable parallel containers and use a single container per VM, add the `--gke-disable-parallel-containers` flag:
+To disable parallel containers and use a single container per VM, add the `--gke-disable-parallel-containers` flag to the `"$GCLUSTER" job submit` command in `submit.sh`:
 
 ```bash
-$GCLUSTER job submit \
-    --name maxtext-llama3-1-final-tpu7x-32 \
-    --cluster $CLUSTER_NAME \
-    --location $LOCATION \
-    --image $IMAGE_NAME \
+"$GCLUSTER" job submit \
+    --project "$PROJECT" \
+    --name maxtext-llama3-1-tpu7x \
+    --cluster "$CLUSTER_NAME" \
+    --location "$LOCATION" \
+    --image "$IMAGE_NAME" \
     --command "cd /app && sed -i 's/use_vertex_tensorboard=false/use_vertex_tensorboard=false run_name=llama3-1-7x-test1/g' run_maxtext.sh && bash run_maxtext.sh $OUTPUT_DIR" \
-    --compute-type tpu7x-32 \
+    --compute-type tpu7x \
     --num-slices 1 \
     --topology 2x4x4 \
     --priority medium \
@@ -993,8 +1230,11 @@ $GCLUSTER job submit \
 
 #### 7.2.2 Build and Submit
 
+Ensure the Artifact Registry Docker repository (`REPO` in `REGION`, e.g. `gcluster-repo`) exists (see the `gcloud artifacts repositories create` command in [Section 4](#4-submit-the-sample-job)), update the configuration variables (`REGION`, `REPO`, `CLUSTER_NAME`, `LOCATION`, `OUTPUT_DIR`) in `build.sh` and `submit.sh`, then build and submit:
+
 ```bash
 cd maxtext_workload_v7x
+chmod +x build.sh submit.sh
 ./build.sh
 ./submit.sh
 ```
@@ -1006,11 +1246,11 @@ TPU v7x utilizes Megacore, which initializes 2 logical devices per chip. For a 3
 **Using `gcluster`**:
 
 ```bash
-# List jobs
-./gcluster job list --project $PROJECT --cluster $CLUSTER_NAME --location $LOCATION
+# List jobs (use ../gcluster if running from a source checkout or bundle)
+gcluster job list --project YOUR_PROJECT_ID --cluster YOUR_CLUSTER_NAME --location YOUR_REGION_OR_ZONE
 
 # View logs
-./gcluster job logs maxtext-llama3-1-final-tpu7x-32 --project $PROJECT --cluster $CLUSTER_NAME --location $LOCATION
+gcluster job logs maxtext-llama3-1-tpu7x --project YOUR_PROJECT_ID --cluster YOUR_CLUSTER_NAME --location YOUR_REGION_OR_ZONE
 ```
 
 **Verification Highlights**:
@@ -1043,19 +1283,20 @@ GKE Dynamic Slicing provides flexible TPU capacity scheduling by letting you log
 
 Dynamic slicing provides the following scheduling capabilities:
 
-* **Dynamic superslicing:** Aggregate multiple physical TPU v7x cubes together into a larger logical slice (such as combining multiple `4x4x4` cubes into `4x4x8` or `4x4x16` topologies) dynamically for large-scale distributed training.
+* **Dynamic superslicing:** Aggregate multiple physical TPU v7x cubes together into a larger logical slice (such as combining multiple `4x4x4` cubes into `4x4x8` or `4x4x16` topologies) dynamically for large-scale distributed training. TPU v7x dynamic slicing also supports twisted torus super-slice topologies via the `*_twisted` suffix (`4x4x8_twisted`, `4x8x8_twisted`, `8x8x16_twisted`, `8x16x16_twisted`, `12x12x24_twisted`, `12x24x24_twisted`, and `16x16x32_twisted`) at job submission time (`--topology 4x4x8_twisted`); deploy untwisted `4x4x4` cubes on the cluster and select `*_twisted` per job.
 * **Dynamic subslicing:** Partition a single physical TPU cube into smaller fractional topologies (such as slicing a `4x4x4` cube into `2x2x4` or `2x4x4` sub-slices) dynamically, enabling efficient bin-packing and co-tenancy for smaller workloads.
 * **Latency optimization:** Kueue Topology-Aware Scheduling (TAS) places TPU pods with minimal network hop latency across the physical TPU interconnect mesh, maximizing distributed training throughput.
 * **Multi-slice synchronization:** For multi-slice jobs (`--num-slices > 1`), Cluster Toolkit coordinates slice-level reservations to ensure that all slices are acquired concurrently, preventing mismatched scaling.
-* **Internal scheduling annotations:** Cluster Toolkit automatically translates high-level TPU requests into partition-level requirements (`cloud.google.com/gke-tpu-partition-TOPOLOGY-id`) and switches between single-slice (`kueue.x-k8s.io/podset-required-topology`) and multi-slice (`kueue.x-k8s.io/podset-slice-required-topology`) admission annotation keys.
+* **Internal scheduling annotations:** Cluster Toolkit emits `cloud.google.com/gke-tpu-slice-topology` on dynamic-slicing workloads; for sub-slices and single cubes it also sets Kueue partition annotations (`cloud.google.com/gke-tpu-partition-TOPOLOGY-id`), while for TPU v7x super-slices and `*_twisted` topologies the Kueue slice controller webhook populates the cube-level TAS annotations automatically.
 
 #### Example CLI command
 
-To submit a dynamic slicing workload targeting TPU v7x nodes, enter the following command:
+To submit a dynamic slicing workload on TPU v7x nodes, run `gcluster job submit` with `--compute-type tpu7x` and your requested `--topology`. Dynamic-slicing detection is scoped to the target queue's Kueue `ClusterQueue` `AdmissionCheck` (falling back to node-pool workload policies when the queue cannot be read), so pass `--queue` explicitly on clusters that mix static and dynamic-slicing pools:
 
 ```shell
 ./gcluster job submit \
   --name my-dynamic-slice-job \
+  --image <CONTAINER_IMAGE> \
   --command "python train.py" \
   --compute-type tpu7x \
   --topology 4x4x4
@@ -1063,8 +1304,8 @@ To submit a dynamic slicing workload targeting TPU v7x nodes, enter the followin
 
 #### GKE documentation reference
 
-* [TPU Dynamic Slicing on GKE Concepts](https://cloud.google.com/kubernetes-engine/docs/concepts/tpu-dynamic-slicing)
-* [Scheduling Dynamic Slices with Kueue and TAS on GKE](https://cloud.google.com/kubernetes-engine/docs/how-to/kueue-tpu-dynamic-slicing)
+* [TPU Dynamic Slicing on GKE Concepts](https://cloud.google.com/kubernetes-engine/docs/concepts/dynamic-slicing)
+* [Scheduling Dynamic Slices with Kueue and TAS on GKE](https://cloud.google.com/kubernetes-engine/docs/how-to/use-gke-dynamic-slicing)
 
 ---
 
@@ -1079,6 +1320,9 @@ Pathways integration provides the following orchestration capabilities:
 * **Multi-role JobSet orchestration:** When you specify the `--pathways` flag, Cluster Toolkit generates and coordinates a multi-role JobSet comprising the Resource Manager (`pathways-rm`), Proxy server (`pathways-proxy`), and JAX worker pods.
 * **Kueue resource management:** Cluster Toolkit automatically maps multi-slice resource limits and unifies Kueue ClusterQueue resource groups so that coordinator and worker pods schedule without resource deadlocks.
 * **Headless execution mode:** With the `--pathways-headless` flag, Cluster Toolkit provisions the Pathways server infrastructure without requiring a client workload container, letting external clients (such as local notebooks) connect to the cluster.
+* **Shared Pathways Service (SPS) mode:** With the `--pathways-deploy-sps` flag, Cluster Toolkit deploys a long-running Shared Pathways Service instance: `pathways-head` runs only `pathways-rm` (no proxy or workload container, because each SPS client brings its own proxy), the TPU worker pods keep running with optional colocated Python sidecar support, and `--restarts` and `--pathways-max-slice-restarts` default to `30` and `1000000`. The command prints the in-cluster service endpoint (`<name>-pathways-head-0-0.<name>:29001`). With `--pathways-run-sps-workload <instance-or-endpoint>`, Cluster Toolkit runs a workload against an existing SPS instance (auto-discovering its `instance_type`, `gcs_scratch_location`, proxy image (derived from the instance's server image; pass `--pathways-proxy-server-image` when that image is pinned by digest), Kueue queue, and colocated Python sidecar): locally in your terminal via a port-forwarded `pathways-proxy` pod when no container image is passed, or inside the cluster when `--image` (or `--base-image` + `--build-context`) is passed.
+* **Completion and restart semantics:** In non-headless mode, the JobSet's `successPolicy` tracks `pathways-head`: when `workload-container` exits `0`, the entire JobSet is marked `Completed` and the worker pods are torn down; when it exits non-zero (including `143` on `SIGTERM`), the JobSet `failurePolicy` restarts the job up to `--restarts` times. Ensure your training command exits non-zero on fatal errors (for example, if a framework catches checkpoint or data-loader exceptions and exits `0` early, the JobSet will complete as `Succeeded` instead of restarting). Each Pathways worker restarts in place when the client disconnects, so the end of a successful run does not fail the worker Job. With `--pathways-max-slice-restarts 0` (the default without elastic slices), a worker pod that fails or is preempted fails the worker Job, so the JobSet `failurePolicy` recreates every slice (up to `--restarts`; with `--restarts 0` the JobSet fails).
+* **Environment variables:** gcluster sets defaults in each Pathways container, for example `JAX_PLATFORMS=proxy` and `JAX_BACKEND_TARGET` in `workload-container`, `ABSL_FLAGS=--pathways_pipe_unreachable_timeout=60s` in `pathways-rm`, `pathways-proxy`, `workload-container` and `pathways-worker`, and `TCMALLOC_RELEASE_RATE=10`, `GRPC_SERVER_ADDRESS=0.0.0.0:50051`, `CLOUD_PATHWAYS_SIDECAR_SHM_DIRECTORY=/tmp/sidecar` and `PYTHONUNBUFFERED=1` in `colocated-python-sidecar`. A variable you pass with `--env` (workload container), `--pathways-proxy-env`, `--pathways-server-env`, `--pathways-worker-env` or `--pathways-sidecar-env` replaces the default of the same name in that container, so include `--pathways_pipe_unreachable_timeout=60s` in your own `ABSL_FLAGS` value to keep that timeout.
 
 #### Example CLI commands
 
@@ -1087,6 +1331,7 @@ To submit a standard multi-slice Pathways training workload, enter the following
 ```shell
 ./gcluster job submit \
   --name my-pathways-job \
+  --image <CONTAINER_IMAGE> \
   --command "python train_pathways.py" \
   --compute-type v6e-16 \
   --pathways \
@@ -1103,6 +1348,122 @@ To submit a headless Pathways server cluster, enter the following command:
   --pathways-gcs-location gs://BUCKET_NAME/pathways-artifacts \
   --pathways-headless
 ```
+
+To deploy a Shared Pathways Service (SPS) instance, enter the following command:
+
+```shell
+./gcluster job submit \
+  --name my-pathways-sps \
+  --compute-type v6e-16 \
+  --pathways \
+  --pathways-gcs-location gs://BUCKET_NAME/pathways-artifacts \
+  --pathways-deploy-sps
+```
+
+To run a workload against an existing SPS instance in your local terminal (deploying an ephemeral `pathways-proxy` pod in the cluster, port-forwarding to it, and cleaning it up on exit), enter the following command:
+
+```shell
+./gcluster job submit \
+  --name my-sps-client-local \
+  --pathways \
+  --pathways-run-sps-workload my-pathways-sps \
+  --command "python train_pathways.py"
+```
+
+To run a containerized workload inside the cluster against an existing SPS instance, pass `--image` (or `--base-image` and `--build-context`):
+
+```shell
+./gcluster job submit \
+  --name my-sps-client-job \
+  --image <CONTAINER_IMAGE> \
+  --pathways \
+  --pathways-run-sps-workload my-pathways-sps \
+  --num-slices 1 \
+  --command "python train_pathways.py"
+```
+
+#### Colocated Python sidecar images
+
+The colocated Python sidecar (`--pathways-colocated-python-sidecar-image`), the Pathways server (`pathways-rm` and `pathways-worker`) and the proxy (`pathways-proxy`) should come from the same Pathways release. `gcluster` cannot verify before submission that a set of images works together.
+
+The public images are published for each release in three repositories:
+
+| Image | Repository |
+| --- | --- |
+| Colocated Python sidecar | `us-docker.pkg.dev/cloud-tpu-v2-images/cloud-pathways/colocated_python_sidecar` |
+| Server | `us-docker.pkg.dev/cloud-tpu-v2-images/cloud-pathways/server` |
+| Proxy | `us-docker.pkg.dev/cloud-tpu-v2-images/cloud-pathways/proxy_server` |
+
+Every release tag exists in all three repositories:
+
+* `jax-<version>` (for example `jax-0.11.2`): the newest build for that JAX version. It moves when a new build is published.
+* `<yyyymmdd>-jax_<version>` (for example `20261124-jax_0.11.2`): the build of one day. Use it to pin a release.
+* `latest`: the newest build for the newest JAX version.
+
+To choose a version, take the sidecar tag for the JAX version of your workload. The workload must run the same Python, JAX, jaxlib and cloudpickle versions as the sidecar, which lists them in `/opt/venv/server_constraints.txt`:
+
+```shell
+docker run --rm --platform linux/amd64 --entrypoint cat \
+  us-docker.pkg.dev/cloud-tpu-v2-images/cloud-pathways/colocated_python_sidecar:jax-0.11.2 \
+  /opt/venv/server_constraints.txt
+```
+
+How `gcluster` picks the server and proxy images:
+
+* **Public sidecar** (`us-docker.pkg.dev/cloud-tpu-v2-images/cloud-pathways/colocated_python_sidecar`, with or without a tag or digest): every server or proxy image that you don't pass is set to the `cloud-pathways` image with the sidecar's tag, and `gcluster` logs the images it chose. If the sidecar reference is pinned by digest without a release tag (for example `@sha256:...`), `gcluster` returns an error unless you pass `--pathways-server-image` and `--pathways-proxy-server-image` (or `--pathways-server-image` with `--pathways-deploy-sps`). If it uses an unrecognized tag without a digest, `gcluster` uses `latest` and warns. If it includes both a release tag and a digest (for example `:jax-0.11.2@sha256:...`), `gcluster` uses that tag for the server and proxy images and warns that container runtimes pull the sidecar by digest instead. Images that you pass are always used as given, and `gcluster` does not derive `--pathways-proxy-server-image` from `--pathways-server-image` (or vice versa): if you pass `--pathways-server-image`, `--pathways-proxy-server-image`, or `--pathways-worker-image` while leaving other server/proxy images unset, the unset ones still use the `cloud-pathways` image of the sidecar's release, and `gcluster` warns.
+* **Any other sidecar**, including one that you built from the public sidecar image: `gcluster` can't tell which release it belongs to. Every server or proxy image that you don't pass stays at the `gcluster` default (`us-docker.pkg.dev/cloud-tpu-v2-images/pathways/server:latest` and `us-docker.pkg.dev/cloud-tpu-v2-images/pathways/proxy_server:latest`), and `gcluster` warns. These defaults don't work with the public sidecar or with images built from it, so pass `--pathways-server-image` and `--pathways-proxy-server-image` from `cloud-pathways` with the tag of your sidecar's base image.
+* **No sidecar:** the `gcluster` defaults apply.
+
+With `--pathways-deploy-sps`, the `pathways-head` pod runs no proxy, so only the server image counts in these rules.
+
+For example, to run a workload with the public sidecar for JAX 0.11.2, pinned to the build of one day, pass only the sidecar image; `gcluster` runs `pathways-rm`, `pathways-worker` and `pathways-proxy` from `cloud-pathways/server:20261124-jax_0.11.2` and `cloud-pathways/proxy_server:20261124-jax_0.11.2`:
+
+```shell
+./gcluster job submit \
+  --name my-sidecar-job \
+  --image <CONTAINER_IMAGE> \
+  --command "python train_pathways.py" \
+  --compute-type v6e-16 \
+  --pathways \
+  --pathways-gcs-location gs://BUCKET_NAME/pathways-artifacts \
+  --pathways-colocated-python-sidecar-image us-docker.pkg.dev/cloud-tpu-v2-images/cloud-pathways/colocated_python_sidecar:20261124-jax_0.11.2
+```
+
+For a sidecar that you built from that public image and pushed to your own registry, also pass the server and proxy images of the same release:
+
+```shell
+./gcluster job submit \
+  --name custom-sidecar-job \
+  --image <CONTAINER_IMAGE> \
+  --command "python train_pathways.py" \
+  --compute-type v6e-16 \
+  --pathways \
+  --pathways-gcs-location gs://BUCKET_NAME/pathways-artifacts \
+  --pathways-colocated-python-sidecar-image <SIDECAR_IMAGE> \
+  --pathways-server-image us-docker.pkg.dev/cloud-tpu-v2-images/cloud-pathways/server:20261124-jax_0.11.2 \
+  --pathways-proxy-server-image us-docker.pkg.dev/cloud-tpu-v2-images/cloud-pathways/proxy_server:20261124-jax_0.11.2
+```
+
+#### Head node resources and sizing
+
+Each `pathways-head` pod isolates itself from other JobSet pods on the same CPU node (`alpha.jobset.sigs.k8s.io/exclusive-topology: kubernetes.io/hostname`) with `Burstable` QoS (dedicate or taint the head pool if non-JobSet workloads could otherwise co-locate on it). Its containers set baseline `requests` and omit `limits` so they can burst into the node's remaining allocatable CPU and memory:
+
+| Container | CPU request | Memory request | Modes |
+| :--- | :--- | :--- | :--- |
+| `pathways-rm` | `2` | `8Gi` | Standard, headless, `--pathways-deploy-sps` |
+| `pathways-proxy` | `8` | `32Gi` | Standard, headless, `--pathways-run-sps-workload` |
+| `workload-container` | `2` | `8Gi` | Standard, in-cluster `--pathways-run-sps-workload` |
+
+Combined baseline requests per `pathways-head` pod are `12` vCPU / `48Gi` in standard mode, `10` vCPU / `40Gi` in headless or in-cluster `--pathways-run-sps-workload` mode, `8` vCPU / `32Gi` in terminal `--pathways-run-sps-workload` mode, and `2` vCPU / `8Gi` with `--pathways-deploy-sps`.
+
+For large models with heavy host-side weight staging or IFRT proxy transfers, size the CPU head node pool (`--pathways-head-np`, auto-detected from `cpu-np` / `pathways-np` or inherited from the target SPS instance) above the combined peak memory of your workload container, `pathways-proxy`, and `pathways-rm`, with enough nodes for concurrent head pods. When the default `n4-standard-64` `cpu-np` is too small, override `pathways_cpu_node_pool_machine_type` on `gke-cluster` (for example, 640–768 GiB machines such as `n4-highmem-80`, or `n2d-highmem-96` / `c3-highmem-88` when confidential nodes are enabled), or add a custom CPU `gke-node-pool` and target it with `--pathways-head-np`. On GKE clusters with Kueue enabled, live Pathways submissions may create or update a `pathways-flavor-<pool>` `ResourceFlavor` and update the `ClusterQueue` so the head pod matches before accelerator flavors (requires Kueue write access); a subsequent `kueue-config` Helm/Terraform update can drop the runtime-added flavor until the next submit re-adds it, so set `kueue.config_template_vars.pathways_node_pool` declaratively on Terraform-managed clusters when replacing `cpu-np`. Also note that the default `pathways_cpu_quota` (`480`) and `pathways_memory_quota` (`2000G`) cap total head requests (roughly 38 concurrent heads at the `12` vCPU / `48Gi` baseline), so raise them in `kueue.config_template_vars` alongside larger head requests or higher concurrency.
+
+> [!NOTE]
+>
+> * Before applying the manifest, `gcluster` runs a best-effort warning preflight against namespace `LimitRange` and `ResourceQuota` objects (skipped on `--dry-run-out` or any policy read/parse error, such as RBAC `403`).
+> * If the target namespace defines a Kubernetes `LimitRange` with `default` limits, `gcluster` warns when a container's `requests` exceed the default (which may cause Pod rejection unless overridden) and when the default will cap container bursting.
+> * If the target namespace enforces a Kubernetes `ResourceQuota` on `limits.cpu`, `limits.memory`, `requests.cpu`, or `requests.memory` without a matching `LimitRange` default, `gcluster` warns that Pod creation may be rejected; supply explicit resources via a custom `pathways_jobset.tmpl` (`--gke-custom-templates-path`) or a namespace `LimitRange` with default limits when required.
+> * If you maintain a custom `pathways_jobset.tmpl` extracted from an earlier `gcluster` release (`--gke-custom-templates-path`), remove any leftover `limits` blocks on `pathways-rm` and `pathways-proxy` (or re-extract and merge with `gcluster job gke-template-extract --output-dir=<new-dir>`) unless you intentionally set limits (for example, for a namespace `ResourceQuota`).
 
 ---
 
@@ -1121,7 +1482,7 @@ NAP integration provides the following capabilities:
 
 * **Consumption targeting:** The `--gke-nap-provisioning` flag lets you target `spot`, `on-demand`, or `reservation` compute models.
 * **Reservation integration:** The `--gke-nap-reservation RESERVATION_NAME` flag injects reservation affinity selectors, letting NAP spawn node pools directly in specific Compute Engine reservations.
-* **Pre-flight limit verification:** Cluster Toolkit validates requested machine types against cluster NAP limits before job submission, failing quickly with a diagnostic error if limits would be exceeded.
+* **Pre-flight limit verification:** When `--gke-nap-provisioning` is passed, Cluster Toolkit validates before submission that the requested accelerator resource type (or the `cpu` limit for CPU machine types) has a non-zero maximum in the cluster's NAP resource limits.
 
 #### Example CLI commands
 
@@ -1130,6 +1491,7 @@ To target Spot VMs, enter the following command:
 ```shell
 ./gcluster job submit \
   --name my-nap-spot-job \
+  --image <CONTAINER_IMAGE> \
   --command "python app.py" \
   --compute-type v6e-4 \
   --gke-nap-provisioning spot
@@ -1140,6 +1502,7 @@ To target a Compute Engine reservation, enter the following command:
 ```shell
 ./gcluster job submit \
   --name my-nap-reservation-job \
+  --image <CONTAINER_IMAGE> \
   --command "python app.py" \
   --compute-type v6e-4 \
   --gke-nap-provisioning reservation \
@@ -1162,9 +1525,18 @@ First, use the `gke-template-extract` command to extract the embedded default te
 
 *(Use `--overwrite` if the directory already contains files you want to replace).*
 
+Extracted templates match the `gcluster` version that generated them. After upgrading `gcluster`, re-extract the defaults and re-apply your changes so you pick up template-level feature updates and bug fixes; `gcluster` warns or returns an error when it detects stale patterns.
+
 #### 2. Modify the templates
 
-Open the extracted `.tmpl` files in your preferred editor. These are standard Go text templates (`text/template` and `yamltemplate`). You can inject any static Kubernetes YAML or modify the existing template variables.
+Open the extracted `.tmpl` files in your preferred editor. Workload manifests are composed from the following templates (`yamltemplate`):
+
+* `jobset.tmpl`: Standard (non-Pathways) `JobSet` wrapper used by `gcluster job submit`. Delegates shared labels, network settings, and `pod_template` to `base.tmpl`.
+* `pathways_jobset.tmpl`: Pathways (`--pathways`) `JobSet` manifest. Defines `pathways-head` and `worker` pod specs inline while reusing `workload_labels`, `jobset_network`, `pod_auth_and_priority`, `pod_placement`, and `telemetry_sidecar` from `base.tmpl`.
+* `base.tmpl`: Shared named `{{- define "<block>" -}}` blocks rendered at a target YAML column width via `{{(StructuralData (.RenderBlock "<block>" <indent>))}}`. To add custom sidecars, pod annotations, or volumes to standard workloads, edit `pod_template` in `base.tmpl`. If you add a default environment variable to a container, wrap it in `{{- if not ($.Env.Has "NAME") }}` ... `{{- end }}` (use the container's own list, such as `$.PathwaysWorkerEnv`, in `pathways_jobset.tmpl`) so a value the user passes for the same name replaces it instead of duplicating it.
+* `job.tmpl`: Standalone `batch/v1` Indexed `Job` and headless `Service` template used by `gcluster job submit` for single-slice, non-Pathways workloads when JobSet is disabled (`GCLUSTER_DISABLE_JOBSET=1`) or unavailable (air-gapped/offline, or when continuing without installing JobSet).
+* `filestore.tmpl` & `gcs_fuse_pv_pvc.tmpl`: Storage templates used when provisioning Filestore, generic NFS (`nfs://`), and Cloud Storage FUSE storage-profile `PersistentVolume` / `PersistentVolumeClaim` resources.
+* `local_queue.tmpl` & `priority_classes.tmpl`: Kueue templates used when bootstrapping default `LocalQueue` and `PriorityClass` resources.
 
 > [!NOTE]
 > `gcluster job logs --main-only` lets `kubectl` choose which container to read: the one named by the pod-template annotation `kubectl.kubernetes.io/default-container`, otherwise the first entry in `containers` (kubectl 1.24 or later; older versions require the annotation when there are several containers). Set this annotation if your template lists a regular (non-native) sidecar before your workload container.
@@ -1180,30 +1552,30 @@ Pass the `--gke-custom-templates-path` flag to the `submit` command:
 ```
 
 > [!TIP]
-> If a template file (e.g., `jobset.tmpl`) is not found in your custom directory, `gcluster` will automatically fall back to using its embedded default version for that specific file.
+> If a template file (e.g., `jobset.tmpl` or `base.tmpl`) or a specific block in `base.tmpl` is omitted from your custom directory, `gcluster` automatically falls back to its embedded default—so you can place only `base.tmpl` (or only the single `define` block you want to override) in `--gke-custom-templates-path`. Two caveats: features and overrides in `base.tmpl` only take effect when the workload template being rendered calls `.RenderBlock` (a `jobset.tmpl` or `pathways_jobset.tmpl` extracted from an older release does not, and `gcluster` warns whenever a custom workload template omits `.RenderBlock`), and an override whose body is empty (only whitespace or comments) does not replace the embedded block. To suppress an optional `with`-guarded block (`pod_auth_and_priority` or `pod_placement`) in `base.tmpl`, define it with an empty string action (`{{- define "pod_auth_and_priority" -}}{{""}}{{- end -}}`); to drop any other block entirely, override `jobset.tmpl` or `pathways_jobset.tmpl` and remove its `.RenderBlock` call.
 
 ## 9. `gcluster job` Command Reference
 
 ### 9.1 Common Flags
-*These flags are common to almost all `gcluster job` subcommands (except `config`). `project`, `cluster`, and `location` can be set as defaults via `config set`.*
+*These flags are common to almost all `gcluster job` subcommands (except `config`). `project`, `cluster`, and `location` can be set as defaults via `config set` (to discover clusters and storage volumes in your project, see `gcluster cluster list|describe|info|volume` in [`cmd/README.md`](../cmd/README.md#gcluster-cluster)).*
 
 | Flag | Type | Description |
 | :--- | :--- | :--- |
-| `-c, --cluster` | `string` | Name of the target GKE cluster. |
-| `-l, --location` | `string` | Google Cloud location (Zone or Region) of the GKE cluster. |
-| `-p, --project` | `string` | Google Cloud Project ID. |
-| `--gke-namespace` | `string` | Target GKE namespace for the operation. Supported across all job commands. If omitted, automatic detection is used. |
-| `--skip-prereqs` | `flag` | Bypasses local workstation pre-flight environment checks (e.g. gcloud SDK, IAM checks, Docker config). |
+| `-c, --cluster` | `string` | Name of the target GKE cluster or Kubernetes `kubeconfig` context. *(Required for GKE; optional in Kubernetes mode when `current-context` is set)* |
+| `-l, --location` | `string` | Google Cloud location (Zone or Region) of the GKE cluster. *(Required for GKE; not used in Kubernetes mode)* |
+| `-p, --project` | `string` | Google Cloud Project ID. *(Required for GKE; not used in Kubernetes mode)* |
+| `--gke-namespace` | `string` | Target Kubernetes namespace for the operation. Supported across all job commands. If omitted, automatic detection is used. |
+| `--skip-prereqs` | `flag` | Bypasses local workstation pre-flight environment checks (`kubectl`, `gcloud`, registry auth, etc.). |
 
 ### 9.2 Configuration Commands
-*Use these commands to manage persistent defaults for your job submissions, avoiding the need to pass common flags repeatedly.*
+*Use `gcluster job config` to manage persistent defaults for your job submissions, avoiding the need to pass common flags repeatedly.*
 
 #### `gcluster job config set [key] [value]`
 Modifies configuration defaults. If run without any arguments (`./gcluster job config set`), it automatically opens your default system text editor (`$EDITOR` or `nano`) to edit the configuration file interactively.
 
 * **Supported Keys:**
   * `project`: Google Cloud Project ID
-  * `cluster`: GKE Cluster Name
+  * `cluster`: GKE Cluster Name or Kubernetes `kubeconfig` context
   * `location`: GKE Cluster Location (region or zone)
 
 **Examples:**
@@ -1218,6 +1590,16 @@ Modifies configuration defaults. If run without any arguments (`./gcluster job c
 ./gcluster job config set location us-central1-a
 ```
 
+#### `gcluster job config unset <key>`
+Clears a saved configuration default (`project`, `cluster`, `location`), or clears all saved defaults when `<key>` is `all` (useful before targeting a generic Kubernetes `KUBECONFIG` context without passing `GCLUSTER_ORCHESTRATOR=k8s`).
+
+**Examples:**
+
+```bash
+./gcluster job config unset project
+./gcluster job config unset all
+```
+
 #### `gcluster job config show`
 Prints the current saved configuration defaults and configuration file path.
 
@@ -1228,30 +1610,32 @@ Prints the current saved configuration defaults and configuration file path.
 ```
 
 ### 9.3 `submit` Flags
-The `gcluster job submit` command deploys a container image as a job (Kubernetes JobSet) on a GKE cluster, integrated with Kueue for advanced queuing. It can use pre-built images or build images on-the-fly without a local Docker daemon (powered internally by the [Crane](https://github.com/google/go-containerregistry/blob/main/cmd/crane/README.md) container utility).
+The `gcluster job submit` command deploys a container image as a job (Kubernetes `JobSet`, or a standalone `batch/v1` Indexed `Job` + headless `Service` when `JobSet` is absent or disabled) on a GKE or Kubernetes cluster, with optional Kueue integration. It can use pre-built images or build images on-the-fly without a local Docker daemon (powered internally by the [Crane](https://github.com/google/go-containerregistry/blob/main/cmd/crane/README.md) container utility).
 
 #### 9.3.1 General Flags
 *These flags control core workload execution, identity, and basic build context options regardless of the underlying hardware paradigm.*
 
 | Flag | Type | Description |
 | :--- | :--- | :--- |
-| `-n, --name` | `string` | Name of the job (JobSet) to create. Used for Kubernetes resources. Maximum of 28 characters. *(Required)* |
-| `-e, --command` | `string` | Command to execute inside the container (e.g., `'python app.py'`). *(Required)* |
-| `--compute-type` | `string` | The hardware target for the job. Accepts a full GCE machine type (e.g., 'n2-standard-32'), a GKE accelerator type (e.g., 'nvidia-l4'), or a TPU shorthand string representing total chips/cores (e.g., 'v6e-8'). *(Required)* The tool will automatically resolve the machine type, calculate num-nodes, and deduce the correct TPU topology if needed. |
-| `-i, --image` | `string` | Full registry path of a pre-built container image to run. |
-| `-B, --base-image` | `string` | Name of the base container image to build upon (e.g., `python:3.9-slim`). |
-| `-b, --build-context` | `string` | Path to the local build context directory for on-the-fly image builds. |
+| `-n, --name` | `string` | Name of the job (`JobSet` or standalone `batch/v1` `Job`) to create. Used for Kubernetes resources. Maximum of 28 characters for standard workloads, or 22 characters when `--pathways` is enabled. *(Required)* |
+| `-e, --command` | `string` | Command to execute inside the container (e.g., `'python app.py'`). *(Required except when `--pathways-headless` or `--pathways-deploy-sps` is set)* |
+| `--compute-type` | `string` | The hardware target for the job. GPU/TPU shorthands (e.g., `h100-80gb-8`, `l4-1`, `v6e-8`), built-in shorthand machine types (e.g., `a3-highgpu-8g`), and predefined non-legacy GCE CPU machine types on NAP-enabled clusters (e.g., `n2-standard-32`; excluding `custom-*`, `*-custom-*`, `f1-micro`, and `g1-small`) resolve without an existing matching node pool. Other GCE machine types on static clusters or GKE accelerator labels (e.g., `nvidia-l4`) resolve against the cluster's existing node pools. *(Required in GKE mode except when `--pathways-run-sps-workload` is set; optional in Kubernetes (`k8s`) mode only when cluster inventory resolves unambiguously—a named TPU slice, a single worker hardware class/pool, or a single matching GPU pool—otherwise required)* The tool will automatically resolve the machine type, calculate `num-nodes`, and deduce the correct TPU topology if needed. |
+| `-i, --image` | `string` | Full registry path of a pre-built container image to run. Either `--image`, **or** both `--base-image` and `--build-context`, is required and the two forms are mutually exclusive (except when `--pathways-headless` or `--pathways-deploy-sps` is set, where no image is needed, or when `--pathways-run-sps-workload` is used in terminal mode). |
+| `-B, --base-image` | `string` | Name of the base container image to build upon (e.g., `python:3.9-slim`). Requires `--build-context`; mutually exclusive with `--image`. |
+| `-b, --build-context` | `string` | Path to the local build context directory for on-the-fly image builds. Requires `--base-image`; mutually exclusive with `--image`. |
 | `-f, --platform` | `string` | Target platform architecture for the image build (Default: `linux/amd64`). |
 | `-o, --dry-run-out` | `string` | Local file path to save the generated Kubernetes manifest instead of applying it (must specify a file path, not a directory). |
 | `--num-slices` | `int` | Number of independent groups/slices to use (Default: `1`). |
 | `--num-nodes` | `int` | Number of nodes to use per group/slice (Default: `1`). Auto-calculated for TPUs based on topology. |
-| `--node-constraint` | `string` | Maps to Kubernetes node labels to target specific hardware instance types. Supports pipe separator (`|`) for multiple values. |
-| `--restarts` | `int` | Maximum number of restarts allowed for the JobSet before marked as failed (Default: `1`). |
-| `--mount` | `stringArray` | Mount storage volumes, buckets, filestore instances, or PVCs using the `<src>;<dest>[;<mode>][;profile=<profile>][;options=<options>][;attributes=<k=v,...>]` format. Examples of `<src>`: `gs://my-bucket`, `filestore://my-instance/share`, `my-pvc` (for Lustre/etc), or `/host/path`. `profile=` (`training`, `checkpointing`, `serving`) is GCS-only and provisions a shared GCS FUSE storage-profile PV/PVC gateway instead of an inline CSI volume. |
-| `--env` | `stringArray` | Custom environment variables to pass exclusively to the user's workload container in KEY=VALUE format (e.g. `--env KEY=VALUE`). Applies to both standard and Pathways workloads. Can be specified multiple times. |
+| `--cpu` | `string` | CPU request per pod for CPU-only jobs in Kubernetes quantity format (e.g., `8`, `4500m`). Renders `resources.requests` only (no full-node sizing) and omits `exclusive-topology` for node sharing. Validated against estimated node allocatable CPU. See [Fractional CPU and memory requests for CPU jobs](#fractional-cpu-and-memory-requests-for-cpu-jobs). |
+| `--memory` | `string` | Memory request per pod for CPU-only jobs in Kubernetes quantity format (e.g., `64Gi`, `200G`). Renders `resources.requests` only (no full-node sizing) and omits `exclusive-topology` for node sharing. Validated against estimated node allocatable memory. See [Fractional CPU and memory requests for CPU jobs](#fractional-cpu-and-memory-requests-for-cpu-jobs). |
+| `--node-constraint` | `string` | Maps to Kubernetes node labels to target specific hardware instance types. Supports pipe separator (`\|`) for multiple values. |
+| `--restarts` | `int` | Maximum number of restarts allowed for the JobSet before marked as failed (`0` to `2147483647`; Default: `1`, `30` when `--pathways-deploy-sps` is set, or `0` when `--pathways-run-sps-workload` is set). Ignored with a warning when running as a standalone `batch/v1` `Job` without JobSet (uses `backoffLimit: 0`). |
+| `--mount` | `stringArray` | Mount storage volumes, buckets, filestore/NFS shares, or PVCs using the `<src>;<dest>[;<mode>][;profile=<profile>][;options=<options>][;attributes=<k=v,...>]` format. Examples of `<src>`: `gs://my-bucket[/<sub-path>]`, `filestore://my-instance/share`, `nfs://10.0.0.1/export`, `my-pvc` or `my-pvc/sub-dir` (for Lustre/NFS PVCs), or `/host/path`. `profile=` (`training`, `checkpointing`, `serving`) is GCS-only and provisions a shared GCS FUSE storage-profile PV/PVC gateway instead of an inline CSI volume. |
+| `--env` | `stringArray` | Custom environment variables to pass exclusively to the user's workload container in KEY=VALUE format (e.g. `--env KEY=VALUE`). Applies to both standard and Pathways workloads and can be specified multiple times. For standard workloads, `WORKERS_0_HOSTNAME` and `MASTER_ADDR` are preset to `<name>-main-job-0-0.<name>` (`JobSet`) or `<name>-0.<name>` (standalone `batch/v1` `Job`) unless overridden via `--env`. A variable that gcluster also sets in the workload container (for example `JAX_PLATFORMS` on Pathways, or a `--verbose` logging variable) is replaced by your value. |
 | `--await-job-completion` | `bool` | If true, the CLI waits for the job to complete before exiting. |
 | `--timeout` | `string` | Time to wait for job completion (e.g., `1h`, `10m`). Used with `--await-job-completion`. |
-| `--verbose` | `bool` | Enable verbose logging for the workload. |
+| `--verbose` | `bool` | Enable verbose logging for the workload. Sets `TPU_STDERR_LOG_LEVEL=0`, `TPU_MIN_LOG_LEVEL=0`, `TF_CPP_MIN_LOG_LEVEL=0` and `TPU_VMODULE=real_program_continuator=1` on standard TPU workloads, `NCCL_DEBUG=INFO` on GPU workloads, and `TPU_MIN_LOG_LEVEL=0` and `TF_CPP_MIN_LOG_LEVEL=0` on the Pathways `pathways-worker` container. Values set for the same variables with `--env` (standard jobs) or `--pathways-worker-env` (Pathways jobs) take precedence. |
 
 *(Note: `--cluster`, `--location`, and `--project` are also supported as common flags, see 9.1)*
 
@@ -1260,46 +1644,52 @@ The `gcluster job submit` command deploys a container image as a job (Kubernetes
 
 | Flag | Type | Description |
 | :--- | :--- | :--- |
-| `--topology` | `string` | TPU slice topology (e.g., `2x2x1`, `2x4`, `2x4x4`). Required if `--num-nodes` is omitted. |
+| `--topology` | `string` | TPU slice topology (e.g., `2x2x1`, `2x4`, `2x4x4`, or `*_twisted` such as `4x4x8_twisted` for GKE TPU 7x dynamic slicing). Applies to TPU workloads only (rejected for GPU/CPU jobs). **Required for TPU 7x on GKE**, and **required on `tpu-slice` Kubernetes clusters** when dynamically provisioning a new slice (unless resolved from a chip-count shorthand such as `v6e-16` -> `4x4`). When targeting existing slices via `--node-constraint tpu.google.com/slice-name=<slice>`, the topology is auto-discovered from the targeted slice(s). For other TPU types on GKE and non-`tpu-slice` clusters, when omitted, `gcluster` resolves it from a slice shorthand or auto-discovers it from matching TPU node pools on the cluster. |
 | `--pathways` | `flag` | If present, generates a manifest tailored for a Pathways distributed job paradigm. |
-| `--pathways-gcs-location` | `string` | GCS bucket location to store Pathways artifacts. *(Required when --pathways is set)* |
-| `--pathways-proxy-server-image` | `string` | Container image for the Pathways proxy server. |
-| `--pathways-server-image` | `string` | Container image for the Pathways resource manager / server. |
-| `--pathways-worker-image` | `string` | Container image for the Pathways workers. |
+| `--pathways-gcs-location` | `string` | GCS bucket location to store Pathways artifacts. *(Required when `--pathways` is set, except with `--pathways-run-sps-workload` which inherits it from the SPS instance)* |
+| `--pathways-proxy-server-image` | `string` | Container image for `pathways-proxy` (Default: `us-docker.pkg.dev/cloud-tpu-v2-images/pathways/proxy_server:latest`, or, with the public colocated Python sidecar, the `cloud-pathways/proxy_server` image of the sidecar's release; see [Colocated Python sidecar images](#colocated-python-sidecar-images)). With `--pathways-run-sps-workload` it defaults to the `proxy_server` image that matches the SPS instance's server image, and is required when that image is pinned by digest. |
+| `--pathways-server-image` | `string` | Container image for `pathways-rm` and, unless `--pathways-worker-image` is set, `pathways-worker` (Default: `us-docker.pkg.dev/cloud-tpu-v2-images/pathways/server:latest`, or, with the public colocated Python sidecar, the `cloud-pathways/server` image of the sidecar's release; see [Colocated Python sidecar images](#colocated-python-sidecar-images)). |
+| `--pathways-worker-image` | `string` | Container image for `pathways-worker` (Default: the server image). |
 | `--pathways-headless` | `flag` | If present, the user workload container will not be deployed in the `pathways-head` job. |
+| `--pathways-deploy-sps` | `flag` | If present, deploys a Shared Pathways Service (SPS) instance (`pathways-rm` on `pathways-head` without a proxy or workload container, plus the TPU worker pods). Mutually exclusive with `--pathways-headless`. |
+| `--pathways-run-sps-workload` | `string` | Name or endpoint (`<name>-pathways-head-0-0.<name>:29001`) of an existing SPS instance to run `--command` against. Runs locally in the terminal via a port-forwarded `pathways-proxy` pod when no image is specified, or inside the cluster when `--image` (or `--base-image` + `--build-context`) is passed. In terminal mode the local process gets `JAX_PLATFORMS=proxy` unless `--env` sets it, and always gets a `JAX_BACKEND_TARGET` pointing at the port-forward, even if `--env` sets one. |
 | `--pathways-elastic-slices` | `int` | Configures the number of elastic slices for resilient training scaling. |
-| `--pathways-max-slice-restarts` | `int` | Maximum number of times the workers within a single slice can be restarted (Default: `4000`). Maps to `backoffLimitPerIndex: N` and `backoffLimit: N * nodesPerSlice` on the Pathways worker Job. |
+| `--pathways-max-slice-restarts` | `int` | Maximum number of times (`N`) each worker pod in a slice can be replaced after it fails or its node is lost (Default: `0`, `4000` when `--pathways-elastic-slices > 0` or `--pathways-headless` is set, or `1000000` when `--pathways-deploy-sps` is set). Sets `backoffLimitPerIndex: N` and `backoffLimit: max(N, 4) * nodesPerSlice` (at least `4` per node, capped at `2147483647`) on the Pathways worker Job, whose pods use `restartPolicy: OnFailure`: Pathways restarts each worker after its client disconnects, and worker containers restart in place until their restarts, summed across the slice (sidecars included), reach `backoffLimit`. With `N = 0` a worker pod that fails or is preempted fails the worker Job (`MaxFailedIndexesExceeded`). |
 | `--pathways-proxy-args` | `string` | Arbitrary additional command-line arguments passed to `pathways-proxy`. |
 | `--pathways-server-args` | `string` | Arbitrary additional command-line arguments passed to `pathways-rm`. |
 | `--pathways-worker-args` | `string` | Arbitrary additional command-line arguments passed to `pathways-worker`. |
-| `--pathways-proxy-env` | `stringArray` | Custom environment variables injected specifically into the Pathways proxy container (KEY=VALUE). |
-| `--pathways-server-env` | `stringArray` | Custom environment variables injected specifically into the Pathways server container (KEY=VALUE). |
-| `--pathways-worker-env` | `stringArray` | Custom environment variables injected specifically into the Pathways worker containers (KEY=VALUE). |
-| `--pathways-colocated-python-sidecar-image` | `string` | Image for an optional Python-based sidecar container running alongside workers. |
-| `--pathways-head-np` | `string` | The node pool name to target for the Pathways head job. |
+| `--pathways-proxy-env` | `stringArray` | Custom environment variables injected specifically into the Pathways proxy container (KEY=VALUE). A variable that gcluster also sets in the container is replaced by your value. |
+| `--pathways-server-env` | `stringArray` | Custom environment variables injected specifically into the Pathways server container (KEY=VALUE). A variable that gcluster also sets in the container is replaced by your value. |
+| `--pathways-worker-env` | `stringArray` | Custom environment variables injected specifically into the Pathways worker containers (KEY=VALUE). A variable that gcluster also sets in the container is replaced by your value. |
+| `--pathways-colocated-python-sidecar-image` | `string` | Image for an optional Python-based sidecar container running alongside workers. Also passes `--sidecar_name=external` to `pathways-proxy` so Pathways routes colocated Python work to the sidecar, unless `--pathways-proxy-args` already sets `--sidecar_name`. The sidecar, server and proxy images should come from the same Pathways release; see [Colocated Python sidecar images](#colocated-python-sidecar-images) for how `gcluster` picks the server and proxy images and how to choose a version. |
+| `--pathways-sidecar-env` | `stringArray` | Custom environment variables injected into the `colocated-python-sidecar` container (KEY=VALUE; repeatable). Requires `--pathways-colocated-python-sidecar-image` and cannot be used with `--pathways-run-sps-workload`. A variable that gcluster also sets (`TCMALLOC_RELEASE_RATE=10`, `GRPC_SERVER_ADDRESS=0.0.0.0:50051`, `CLOUD_PATHWAYS_SIDECAR_SHM_DIRECTORY=/tmp/sidecar`, `PYTHONUNBUFFERED=1`) is replaced by your value while the other defaults stay. Warning: the default `pathways_jobset.tmpl` hardcodes the `/tmp/sidecar` shared-memory volume mount on both containers and `containerPort: 50051`, so changing `GRPC_SERVER_ADDRESS` or `CLOUD_PATHWAYS_SIDECAR_SHM_DIRECTORY` requires matching `--pathways-worker-args` and customizing `pathways_jobset.tmpl` via `--gke-custom-templates-path`. |
+| `--pathways-head-np` | `string` | CPU node pool name for the `pathways-head` job (auto-detected from `cpu-np` or `pathways-np`, or inherited from the SPS instance when omitted). See [Head node resources and sizing](#head-node-resources-and-sizing). |
 
 #### 9.3.3 GPU Related Flags
 *Use these flags to tune specialized multi-GPU topologies and related node parameters.*
 
 > [!NOTE]
-> Currently, GPU workloads leverage the standard **General Flags** (such as passing `--compute-type nvidia-l4` or `--compute-type nvidia-h100-8px`) and **GKE Only Flags** (such as placement policies). Specialized GPU flags (e.g., multi-node NVLink topologies or custom GPU drivers) will be documented here as they are added.
+> Currently, GPU workloads leverage the standard **General Flags** (such as passing GPU shorthands like `--compute-type h100-80gb-8` or `--compute-type l4-1`, mapped machine types like `--compute-type a3-highgpu-8g`, or an accelerator label matching an existing node pool like `--compute-type nvidia-l4`) and **GKE Only Flags** (such as placement policies). Specialized GPU flags (e.g., multi-node NVLink topologies or custom GPU drivers) will be documented here as they are added.
 
 #### 9.3.4 GKE & Advanced Orchestration Flags
 *These flags unlock advanced GKE capabilities, including Kueue queue priorities, workload identities, network placements, and robust lifecycle failure policies.*
 
 | Flag | Type | Description |
 | :--- | :--- | :--- |
-| `-q, --queue` | `string` | Name of the Kueue `LocalQueue` to submit the job to (Auto-discovered by default). |
+| `-q, --queue` | `string` | Name of the Kueue `LocalQueue` to submit the job to (Auto-discovered by default). Ignored with a warning when Kueue is absent or disabled. |
 | `--priority` | `string` | Priority class name assigned to the job queue (supports default classes like `low`, `medium`, `high`, or any custom PriorityClass defined in the cluster). If empty, the cluster's default priority class will be used. |
-| `--grace-period` | `string` | Buffer period given to pods to save checkpoints before forced termination (Default: `30s`). |
+| `--grace-period` | `string` | Buffer period given to pods to save checkpoints before forced termination (Default: `30s`). On Pathways jobs it applies to the worker pods; `pathways-head`, where the workload runs, keeps the Kubernetes default of `30s` (see [section 6.4](#64-graceful-termination--signal-handling)). |
 | `--gke-mtc-enabled` | `flag` | If present, enables Multi-Tier Checkpointing (MTC) for the workload. |
 | `--gke-mtc-ramdisk-dir` | `string` | The ramdisk directory path for local checkpoints in MTC (required when `--gke-mtc-enabled` is set). |
-| `--gke-ttl-after-finished` | `string` | Time duration to retain the JobSet resources after completion (Default: `1h`). |
+| `--enable-ml-diagnostics` | `bool` | Enables ML Diagnostics for the workload. On GKE, uses the managed webhook (`managed-mldiagnostics-gke: "true"`, requiring `gke-cluster` setting `enable_ml_diagnostics: true`) by default, or injects the native `ai-telemetry-collector` sidecar on Kubernetes 1.29+ TPU pods when `--ml-diagnostics-image` or `GCLUSTER_TELEMETRY_IMAGE` is set. Also works with `enable_ml_diagnostics_daemon: true` for on-demand profiling and TPU continuous snapshots, with or without `--service-account` (see [section 1.2](#12-google-cloud-ml-diagnostics-prerequisites)). In Kubernetes (`k8s`) mode, injects the native `ai-telemetry-collector` sidecar on Kubernetes 1.29+ TPU pods directly, auto-discovering the cached collector image from TPU nodes when `--ml-diagnostics-image` and `GCLUSTER_TELEMETRY_IMAGE` are unset (adding pod label `tpu-workload-name: <name>`, port `tpu-metrics`, and `TPU_RUNTIME_METRICS_PORTS="8431,8432,8433,8434,8435,8436,8437,8438"` unless overridden via `--env` / `--pathways-worker-env`; for GKE `--pathways` jobs, injected only on TPU `worker` pods). |
+| `--ml-diagnostics-image` | `string` | Container image for the ML Diagnostics collector native sidecar on Kubernetes 1.29+ TPU workloads (requires `--enable-ml-diagnostics`; overrides `GCLUSTER_TELEMETRY_IMAGE` and TPU node auto-discovery in `k8s` mode). `--ml-diagnostics-image=""` ignores `GCLUSTER_TELEMETRY_IMAGE`, so GKE jobs use the managed webhook. |
+| `--ml-diagnostics-telemetry-port` | `int` | Prometheus metrics port exposed by the ML Diagnostics collector sidecar (Default: `8889`; requires `--enable-ml-diagnostics`, plus `--ml-diagnostics-image` or `GCLUSTER_TELEMETRY_IMAGE` on GKE, and is rejected in GKE managed webhook mode). TPU pods use the host network, so the port must not be one of the libtpu runtime metric (`8431`-`8438`) or SliceBuilder / `TPU_PROCESS_PORT` (`8471`, `8476`-`8479`) ports, the collector's health port (`13133`), or a port declared by another container in the pod; `gcluster` rejects those. |
+| `--gke-ttl-after-finished` | `string` | Time duration to retain the `JobSet` or standalone `Job` resources after completion (Default: `1h`). |
 | `--placement-policy` | `string` | Name of an existing GCE compact placement or workload policy; the job is pinned to nodes carrying it via `cloud.google.com/placement-policy-name`. Auto-resolved for A4X and multi-host TPU 7x when omitted. |
-| `--restart-on-exit-codes` | `string` | Comma-separated list of retriable exit codes that bypass the main restart budget. |
-| `--gke-scheduler` | `string` | Specific GKE scheduler selection (e.g., `gke.io/topology-aware-auto`). |
-| `--image-pull-secret` | `string` | Secret name required to authenticate and pull images from private container registries. |
-| `--service-account` | `string` | Kubernetes service account name used to provide fine-grained IAM roles to the job pods. |
+| `--restart-on-exit-codes` | `string` | Comma-separated allowlist of retriable container exit codes (`1..255`). Exit codes in this list allow the job to restart up to `--restarts`, while any other non-zero exit code from the workload container fails the job immediately (`action: FailJob` on `NotIn`, always scoped to the `workload-container` container(s); sidecar exit codes are never evaluated). |
+| `--gke-scheduler` | `string` | Custom Kubernetes pod `schedulerName` (e.g., `gke.io/topology-aware-auto` on GKE). In Kubernetes (`k8s`) mode, `gke.io/*` schedulers are rejected locally; on dynamically provisioned `tpu-slice` `JobSet`s, `schedulerName` defaults to `slice-scheduler` unless overridden with this flag. |
+| `--image-pull-secret` | `string` | Comma-separated secret names for pulling images from private registries. When omitted, matching `kubernetes.io/dockerconfigjson` secrets in the target namespace are attached; `--image-pull-secret=""` attaches none. See [Example 6](#61-run-with-advanced-scheduling-flags). |
+| `--service-account` | `string` | Kubernetes service account name used to provide fine-grained IAM roles to the job pods via GKE Workload Identity (or standard Kubernetes pod identity). On GKE TPU and Pathways jobs, setting `--service-account` disables `hostNetwork` (which otherwise bypasses `gke-metadata-server` and falls back to the node pool's IAM service account, though GKE recommends `hostNetwork: true` for multislice DCN performance when Workload Identity is not needed); generic Kubernetes (`k8s`) mode preserves `hostNetwork: true` on TPU jobs. |
 | `--cpu-affinity` | `string` | CPU affinity rules (e.g., `'numa'`). |
 | `--gke-disable-parallel-containers` | `bool` | Disable parallel containers for TPU v7/v7x on GKE. (Default: `false`) |
 | `--gke-nap-provisioning` | `string` | Compute provisioning model for GKE NAP. Allowed values: `on-demand`, `spot`, `reservation`. |
@@ -1311,7 +1701,7 @@ The `gcluster job submit` command deploys a container image as a job (Kubernetes
 
 | Flag | Type | Description |
 | :--- | :--- | :--- |
-| `--status` | `string` | Filter jobs by status (e.g., `Pending`, `Running`, `Succeeded`, `Failed`, `Suspended`). |
+| `--status` | `string` | Filter jobs by status (`Pending`, `Running`, `Succeeded`, `Failed`, `Suspended`). For `JobSet` workloads, `job list` derives status from the `JobSet` object (`Suspended` while queued in Kueue, `Running` once admitted, `Succeeded`, or `Failed`); standalone `batch/v1` Indexed `Job` workloads can also report `Pending` before pods become active. For admission and pod details, use `gcluster job inspect --name <job-name> --show`, `kubectl get pods -l jobset.sigs.k8s.io/jobset-name=<job-name>`, or `kubectl get pods -l gcluster.google.com/workload=<job-name>`. |
 | `--name-contains` | `string` | Filter jobs by name containing the specified string. |
 
 ### 9.5 `logs` Flags
@@ -1320,10 +1710,20 @@ The `gcluster job submit` command deploys a container image as a job (Kubernetes
 | Flag | Type | Description |
 | :--- | :--- | :--- |
 | `-f, --follow` | `flag` | Stream logs continuously (like `tail -f`). |
-| `--main-only` | `bool` | Fetch logs only from the rank-0 pod of the JobSet's first replicated job (`main-job`, or `pathways-head` for Pathways), using that pod's default container. |
+| `--main-only` | `bool` | Fetch logs only from the rank-0 pod (`main-job` or `pathways-head` for `JobSet`, or completion index `0` for a standalone `batch/v1` `Job`), using that pod's default container. |
 
 > [!NOTE]
-> **Smart Logging Defaults**: If a job has more than 5 pods, `gcluster` dynamically defaults to `--main-only=true` to prevent terminal spam from duplicate worker rank logs. For jobs with up to 10 pods, you can override this to stream logs from all pods by explicitly passing `--main-only=false`; for jobs with more than 10 pods, `gcluster` prints a link to view all-pod logs in the Google Cloud Console.
+> **Smart Logging Defaults**: If a job has more than 5 pods, `gcluster` dynamically defaults to `--main-only=true` to prevent terminal spam from duplicate worker rank logs. For jobs with up to 10 pods, you can override this to stream logs from all pods by explicitly passing `--main-only=false`; for jobs with more than 10 pods, `gcluster` prints a Google Cloud Console link on GKE or a pinned `kubectl --context <context> logs ...` command in Kubernetes (`k8s`) mode.
+
+### 9.6 `inspect` Flags
+*Use these flags when inspecting cluster health or a specific workload. In Kubernetes (`k8s`) mode, `gcluster job inspect` runs `kubectl` diagnostics directly against the pinned `KUBECONFIG` context and skips GKE-only `gcloud`, blueprint metadata ConfigMap, and Cloud Console sections.*
+
+| Flag | Type | Description |
+| :--- | :--- | :--- |
+| `-n, --name` | `string` | Specific workload name to inspect. |
+| `-o, --output` | `string` | Custom path/filename to write logs to. |
+| `-s, --show` | `flag` | Print output to terminal in addition to file. |
+| `--filter` | `string` | Filter inspect output to a specific component (allowed values: `pathways-sps`; requires `--name`). Writes to `gcluster-inspect-<cluster>-<timestamp>-sps.log` by default. |
 
 ## 10. Troubleshooting
 
@@ -1338,7 +1738,7 @@ Every `gcluster job` command first makes `kubectl` target your cluster. A GKE co
 
 `gcluster` handles this as follows:
 
-1. **Reuse first.** If your `kubeconfig` already contains a context for the cluster (`gke_<project>_<location>_<cluster>`) that *verifiably* belongs to it — its server is one of the cluster's endpoints, its pinned CA matches the cluster CA (IP endpoint only), and it authenticates through `gke-gcloud-auth-plugin` — `gcluster` runs a short (5s) connectivity probe against that context and, on success, **uses it as-is** without calling `gcloud container clusters get-credentials`. Your namespace and endpoint choice are preserved. You will see:
+1. **Reuse first.** If your `kubeconfig` already contains a context for the cluster (`gke_<project>_<location>_<cluster>`) that *verifiably* belongs to it — its server is one of the cluster's endpoints, its pinned CA matches the cluster CA (IP endpoint only), it keeps TLS verification on and doesn't point at a CA file (no `insecure-skip-tls-verify` or `certificate-authority`), and it authenticates through `gke-gcloud-auth-plugin` — `gcluster` runs a short (5s) connectivity probe against that context and, on success, **uses it as-is** without calling `gcloud container clusters get-credentials`. Your namespace and endpoint choice are preserved. You will see:
 
    ```text
    Reusing existing kubeconfig context 'gke_my-project_us-central1_my-cluster' (DNS endpoint).
@@ -1353,7 +1753,7 @@ Every `gcluster job` command first makes `kubectl` target your cluster. A GKE co
 
    Authentication errors (`Unauthorized`, `gke-gcloud-auth-plugin` failures) are **not** retried against another endpoint because a different endpoint cannot fix credentials; `gcluster` fails immediately and tells you to run `gcloud auth application-default login`.
 
-After this step, every `kubectl` call and Kubernetes API request that `gcluster` makes passes the chosen context explicitly (`kubectl --context <context> ...`). Switching `current-context` in another terminal, or another tool running `get-credentials` while `gcluster` is running, does not redirect the job to a different cluster. When an existing context is reused, `gcluster` does not modify your kubeconfig at all; `current-context` only changes when credentials have to be fetched, because `gcloud container clusters get-credentials` sets it.
+After this step, every `kubectl` call and Kubernetes API request that `gcluster` makes passes the chosen context explicitly (`kubectl --context <context> ...`). Switching `current-context` in another terminal, or another tool running `get-credentials` while `gcluster` is running, does not redirect the job to a different cluster. When an existing context is reused (or when running in Kubernetes `k8s` mode, which resolves your `kubeconfig` context directly without calling `gcloud`), `gcluster` does not change `current-context` or rewrite your `kubeconfig` entries (aside from standard `client-go` OIDC token refresh when an `oidc` `auth-provider` refreshes an expired token); `current-context` only changes on GKE when credentials have to be fetched via `gcloud container clusters get-credentials`.
 
 > [!TIP]
 > **Forcing a credential refresh.** Set `GCLUSTER_REFRESH_CREDENTIALS=1` to skip step 1 and always re-run `get-credentials` (step 2 still applies). Use this if you suspect the reused context is wrong in a way the checks above cannot detect — for example, after deliberately editing the entry by hand, or when sharing a `kubeconfig` between tools that expect a specific endpoint:
@@ -1366,7 +1766,7 @@ If **both** endpoints are unreachable, the error lists what was attempted for ea
 
 ### 10.2 ImagePullBackOff
 
-If your job status remains `Pending` and the underlying pods show `ImagePullBackOff` or `ErrImagePull`, the GKE node pool service account may lack permission to read from the Artifact Registry repository.
+If `gcluster job list` keeps reporting your job as `Running` but its pods (`kubectl get pods -l jobset.sigs.k8s.io/jobset-name=<job-name>`) show `ImagePullBackOff` or `ErrImagePull`, the GKE node pool service account may lack permission to read from the Artifact Registry repository.
 
 A project administrator can grant the necessary access manually by running:
 

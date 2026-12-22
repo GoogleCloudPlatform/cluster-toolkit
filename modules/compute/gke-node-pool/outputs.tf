@@ -16,7 +16,7 @@
 
 output "node_pool_names" {
   description = "Names of the node pools."
-  value       = google_container_node_pool.node_pool[*].name
+  value       = local.all_node_pools[*].name
 }
 
 locals {
@@ -48,8 +48,33 @@ output "allocatable_gpu_per_node" {
 }
 
 output "static_gpu_count" {
-  description = "Total number of GPUs in the node pool. Available only for static node pools."
+  description = "Total number of GPUs in one node pool. Available only for static node pools. See total_static_gpu_count for all node pools created by this module."
   value       = local.static_gpu_count
+}
+
+output "node_pool_count" {
+  description = "Number of node pools created by this module."
+  value       = length(local.all_node_pools)
+}
+
+output "total_static_node_count" {
+  description = "Number of static nodes summed across all node pools created by this module."
+  value       = coalesce(var.static_node_count, var.initial_node_count, 0) * length(local.all_node_pools)
+}
+
+output "total_static_gpu_count" {
+  description = "Number of GPUs summed across all static node pools created by this module. Use for cluster-wide quotas."
+  value       = local.static_gpu_count * length(local.all_node_pools)
+}
+
+output "reservation_subblock_node_pools" {
+  description = "Map of reservation_subblocks key to the node pool name and reservation sub-block it is pinned to. Empty when reservation_subblocks is not set."
+  value = {
+    for k, np in google_container_node_pool.subblock_node_pool : k => {
+      node_pool_name       = np.name
+      reservation_subblock = local.reservation_subblocks[k]
+    }
+  }
 }
 
 locals {
@@ -58,7 +83,7 @@ locals {
     NO_SCHEDULE        = "NoSchedule"
     NO_EXECUTE         = "NoExecute"
   }
-  taints = google_container_node_pool.node_pool[0].node_config[0].taint
+  taints = local.all_node_pools[0].node_config[0].taint
   tolerations = [for taint in local.taints : {
     key      = taint.key
     operator = "Equal"
@@ -112,7 +137,7 @@ output "instructions" {
 }
 
 output "node_count_static" {
-  description = "The number of static nodes in node-pool."
+  description = "The number of static nodes in one node pool. See total_static_node_count for all node pools created by this module."
   value       = coalesce(var.static_node_count, var.initial_node_count, 0)
 }
 
@@ -134,6 +159,11 @@ output "machine_type" {
 output "instance_templates" {
   description = "The URLs of Instance Templates"
   value       = [for key, template in data.google_compute_region_instance_template.instance_template : template.self_link]
+}
+
+output "node_network_tags" {
+  description = "Network tags on the GKE node VMs."
+  value       = distinct(flatten([for t in data.google_compute_region_instance_template.instance_template : t.tags != null ? tolist(t.tags) : []]))
 }
 
 output "tpu_accelerator_type" {
@@ -159,6 +189,11 @@ output "accelerator_topology_mode" {
 output "enable_dranet" {
   description = "Boolean indicating whether managed DRANET is enabled on this node pool."
   value       = local.enable_dranet_actual
+}
+
+output "accelerator_network_profile" {
+  description = "The Accelerator Network Profile configured on this node pool (e.g., 'auto' or 'auto-share'), or null if DRANET is disabled."
+  value       = local.enable_dranet_actual ? coalesce(try(local.all_node_pools[0].network_config[0].accelerator_network_profile, null), local.accelerator_network_profile_actual) : null
 }
 
 output "dranet_template_name" {
