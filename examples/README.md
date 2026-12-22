@@ -1965,7 +1965,7 @@ NetApp Volume provides:
 * a [rich feature set][service-levels]
 * scalable [performance](https://cloud.google.com/netapp/volumes/docs/performance/performance-benchmarks)
 * FlexCache: Caching of ONTAP-based volumes to provide high-throughput and low latency read access to compute clusters of on-premises data
-* [Auto-tiering](https://cloud.google.com/netapp/volumes/docs/configure-and-use/volumes/manage-auto-tiering) of unused data to optimse cost
+* [Auto-tiering](https://cloud.google.com/netapp/volumes/docs/configure-and-use/volumes/manage-auto-tiering) of unused data to optimize cost
 
 Support for NetApp Volumes is split into two modules.
 
@@ -1976,7 +1976,7 @@ You can provision multiple volumes in a pool. For service levels Standard, Premi
 
 #### Steps to deploy the blueprint
 
-To provision the bluebrint, please run:
+To provision the blueprint, please run:
 
 ```shell
 ./gcluster create examples/netapp-volumes.yaml --vars "project_id=${GOOGLE_CLOUD_PROJECT}" --vars region=us-central1 --vars zone=us-central1-a
@@ -1997,7 +1997,7 @@ df -h -t nfs
 ```
 
 #### Clean Up
-To destroy all resources associated with creating the GKE cluster, run the following command:
+To destroy all resources created by this blueprint, run the following command:
 
 ```sh
 ./gcluster destroy netapp-volumes
