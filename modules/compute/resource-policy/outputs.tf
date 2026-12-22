@@ -24,7 +24,7 @@ output "placement_policy" {
 
   value = {
     type         = (var.group_placement_max_distance > 0 || var.workload_policy.type != null) ? "COMPACT" : null
-    name         = (var.group_placement_max_distance > 0 || var.workload_policy.type != null) ? local.name : null
+    name         = (var.group_placement_max_distance > 0 || var.workload_policy.type != null) ? google_compute_resource_policy.policy.name : null
     tpu_topology = (var.workload_policy.type != null) ? var.workload_policy.accelerator_topology : null
   }
 }
