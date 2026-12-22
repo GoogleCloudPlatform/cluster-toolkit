@@ -63,6 +63,9 @@ func (sm *StorageManager) isCloudMountSource(src string) bool {
 }
 
 func (sm *StorageManager) supportedMountSchemes() []string {
+	if sm == nil || sm.cloud == nil {
+		return []string{"nfs://"}
+	}
 	return append(sm.cloudMountSchemes(), "nfs://")
 }
 

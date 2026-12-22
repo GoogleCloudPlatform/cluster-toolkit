@@ -908,9 +908,11 @@ func TestValidateClusterMounts_TypeK8sRejectsCloudURIsWithProjectID(t *testing.T
 }
 
 type stubCustomCloudMounts struct {
-	schemes    []string
-	validated  []string
-	dispatched []string
+	schemes     []string
+	projectID   string
+	validated   []string
+	dispatched  []string
+	validateErr error
 }
 
 func (s *stubCustomCloudMounts) CloudMountSchemes() []string { return s.schemes }
@@ -924,9 +926,10 @@ func (s *stubCustomCloudMounts) PVCNeedsGCSFuseSidecar(_ *StorageManager, _, _ s
 	return false
 }
 
-func (s *stubCustomCloudMounts) ValidateCloudMounts(_ *StorageManager, _ string, cloudMounts []string) error {
+func (s *stubCustomCloudMounts) ValidateCloudMounts(_ *StorageManager, projectID string, cloudMounts []string) error {
+	s.projectID = projectID
 	s.validated = append(s.validated, cloudMounts...)
-	return nil
+	return s.validateErr
 }
 
 func (s *stubCustomCloudMounts) StorageProfilePreflight(_ *StorageManager, _ []string, _, _ string, _ bool) error {
@@ -940,22 +943,35 @@ func TestStorageManager_CustomCloudMountsValidateAndDispatch(t *testing.T) {
 
 	if err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
 		ProjectID: "proj",
-		RawMounts: []string{"s3://my-bucket;/data"},
+		RawMounts: []string{"s3://my-bucket;/data", "s3://other-bucket;/data2"},
 	}); err != nil {
 		t.Fatalf("ValidateClusterMounts(s3://) err = %v", err)
 	}
-	if !reflect.DeepEqual(cloud.validated, []string{"s3://my-bucket"}) || len(mockExec.Calls) != 0 {
-		t.Errorf("ValidateClusterMounts(s3://) validated=%v calls=%v, want [s3://my-bucket] and 0 calls", cloud.validated, mockExec.Calls)
+	wantValidated := []string{"s3://my-bucket", "s3://other-bucket"}
+	if cloud.projectID != "proj" || !slices.Equal(cloud.validated, wantValidated) || len(mockExec.Calls) != 0 {
+		t.Errorf("ValidateClusterMounts(s3://) projectID=%q validated=%v calls=%v, want proj, %v, and 0 calls", cloud.projectID, cloud.validated, mockExec.Calls, wantValidated)
 	}
+
+	wantErr := errors.New("s3 validation failed")
+	cloud.validateErr = wantErr
+	if err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
+		ProjectID: "proj",
+		RawMounts: []string{"s3://my-bucket;/data"},
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("ValidateClusterMounts(s3:// err) = %v, want %v", err, wantErr)
+	}
+	cloud.validateErr = nil
 
 	infos, _, err := sm.ProcessMounts([]string{"s3://my-bucket;/data"}, orchestrator.JobDefinition{})
 	if err != nil || len(infos) != 1 || infos[0].Type != "s3" {
 		t.Fatalf("ProcessMounts(s3://) = (%+v, %v), want single s3 mount", infos, err)
 	}
-	if !reflect.DeepEqual(cloud.dispatched, []string{"s3://my-bucket"}) {
+	if !slices.Equal(cloud.dispatched, []string{"s3://my-bucket"}) {
 		t.Errorf("CloudMountResources received %v, want [s3://my-bucket]", cloud.dispatched)
 	}
+}
 
+func TestCloudMountUnsupportedError_NoScheme(t *testing.T) {
 	for _, raw := range []string{"plain-mount", "://empty-scheme"} {
 		err := CloudMountUnsupportedError(raw, "is unsupported")
 		if strings.Contains(err.Error(), "()") || !strings.Contains(err.Error(), "uses a Cloud URI, which is unsupported") {
