@@ -1,0 +1,130 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Project-specific secure coding rules, run on pull requests by
+# .github/workflows/semgrep.yml. To accept a reviewed exception, add
+# `nosemgrep: <rule-id>` with a short reason in a comment on the matching line.
+---
+rules:
+- id: world-writable-permissions
+  languages: [regex]
+  severity: ERROR
+  message: >-
+    World-writable permissions let any local user change this path. Use the
+    narrowest mode that works, for example 0755, 0750 or 0600.
+  pattern-either:
+  - pattern-regex: \bchmod\s+(-\w+\s+)*0?777\b
+  - pattern-regex: \b(chmod|makedirs|mkdir|Mkdir|MkdirAll|WriteFile|OpenFile|Chmod)\([^\n]*\b0o?777\b
+  # Mount options such as dir_mode=777 are not matched: Cloud Storage FUSE needs
+  # them for access by non-root users.
+  - pattern-regex: \b(mode|defaultMode)["']?\s*:\s*["']?0?777\b
+  paths:
+    exclude: ["*.md", "*_test.go", "**/tests/**"]
+
+- id: response-text-inserted-as-html
+  languages: [regex]
+  severity: ERROR
+  message: >-
+    Server response text is inserted as HTML. Use .text() or
+    document.createTextNode() so that it is displayed as plain text.
+  pattern-regex: \.(append|prepend|html|before|after)\(\s*[\w{}.\s]*\.responseText
+  paths:
+    include: ["*.html", "*.js"]
+
+- id: ofe-view-without-access-mixin
+  languages: [regex]
+  severity: ERROR
+  message: >-
+    This view has no access-control mixin. Add LoginRequiredMixin, or
+    ClusterAdminRequiredMixin for admin pages, and limit get_queryset() to
+    objects that the user may access.
+  pattern-regex: (?m)^class\s+\w+\((?![^)]*Mixin)[^)]*\bgeneric\.\w+
+  paths:
+    include: ["community/front-end/ofe/website/ghpcfe/views/**"]
+
+- id: download-to-fixed-tmp-path
+  languages: [regex]
+  severity: ERROR
+  message: >-
+    Downloading to a fixed path in /tmp lets another local user read or replace
+    the file. Download into a directory created with `mktemp -d`.
+  pattern-either:
+  - pattern-regex: (?m)^[^#\n]*\b(curl|wget|gsutil\s+(-\w+\s+)*cp|gcloud\s+storage\s+cp)\b[^\n|;&]*\s["']?/tmp/[\w.-]+
+  - pattern-regex: \bget_url:\s*\n(\s+(?!-\s)[^\n]+\n){0,6}?\s+dest:\s*["']?/tmp/[\w.-]+
+  paths:
+    exclude: ["*.md"]
+
+- id: download-over-plain-http
+  languages: [regex]
+  severity: ERROR
+  message: >-
+    This download does not use HTTPS, so its content can be changed in transit.
+    Use an https:// URL and verify a checksum for files that are executed.
+  pattern-either:
+  - pattern-regex: (?m)^[^#\n]*\b(curl|wget)\b[^\n|;&]*[ \t]http://(?!metadata|169\.254\.|localhost|127\.|\$|\[)
+  - pattern-regex: \bcurl\s+(-\w+\s+)*ifconfig\.me\b
+  paths:
+    exclude: ["*.md"]
+
+- id: download-piped-to-shell
+  languages: [regex]
+  severity: ERROR
+  message: >-
+    Piping a download straight into a shell runs unverified code. Download it,
+    verify a pinned checksum, and then run it.
+  pattern-regex: (?m)^[^#\n]*\b(curl|wget)\b[^\n;&]*\|\s*(sudo\s+(-\w+\s+)*)?(ba)?sh\b
+  paths:
+    exclude: ["*.md"]
+
+- id: ofe-print-in-server-code
+  languages: [python]
+  severity: WARNING
+  message: >-
+    print() output goes to the server log and can include sensitive state. Use
+    logger, and do not log credentials or Terraform state.
+  pattern: print(...)
+  paths:
+    include: ["community/front-end/ofe/website/ghpcfe/**"]
+    exclude: ["**/tests/**"]
+
+- id: ofe-access-token-in-python
+  languages: [regex]
+  severity: WARNING
+  message: >-
+    Do not write access tokens to scripts, files or logs that other users can
+    read. Use a credential helper or the metadata server when the job runs.
+  pattern-regex: print-access-token
+  paths:
+    include: ["community/front-end/ofe/**/*.py"]
+    exclude: ["**/tests/**"]
+
+- id: subprocess-with-shell
+  languages: [python]
+  severity: WARNING
+  message: >-
+    shell=True runs the command through a shell. Pass a list of arguments
+    without shell=True so that input is not treated as shell syntax.
+  pattern: subprocess.$FUNC(..., shell=True, ...)
+  paths:
+    exclude: ["**/tests/**"]
+
+- id: go-binary-not-stripped
+  languages: [regex]
+  severity: WARNING
+  message: >-
+    Build released Go binaries with -ldflags="-s -w" to leave out symbol tables
+    and debug information.
+  pattern-regex: (?m)^[^#\n]*\bgo\s+build\b(?!([^\n]*\\\n)*[^\n]*(-s\s+-w|GO_STRIP_FLAGS))
+  paths:
+    include: ["Makefile", "Dockerfile", "*.Dockerfile"]
