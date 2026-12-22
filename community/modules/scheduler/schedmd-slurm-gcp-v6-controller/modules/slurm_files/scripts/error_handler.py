@@ -63,21 +63,22 @@ def classify_gcp_error(error_code: str, error_message: str) -> tuple[Action, str
     """
     msg_lower = error_message.lower()
     code_lower = error_code.lower()
-    
-    # 1. Quota Errors -> Transient (active usage limits), require REQUEUE
+
+    # 1. API Rate Limits -> Transient, require REQUEUE
+    # Checked first: the message of a rate limit often reads "Quota exceeded for quota metric ...".
+    if any(code in code_lower for code in _RATE_LIMIT_CODES):
+        return Action.REQUEUE, f"GCP Rate Limit Exceeded: {error_message}"
+
+    # 2. Quota Errors -> Transient (active usage limits), require REQUEUE
     if (("quota" in code_lower and "exceeded" in code_lower) or 
         ("quota" in msg_lower and "exceeded" in msg_lower)):
         return Action.REQUEUE, f"GCP Quota Exceeded: {error_message}"
         
-    # 2. Capacity Errors -> Transient, require REQUEUE
+    # 3. Capacity Errors -> Transient, require REQUEUE
     if (any(code in code_lower for code in _CAPACITY_CODES)
             or "sufficient capacity" in code_lower
             or "sufficient capacity" in msg_lower):
         return Action.REQUEUE, f"GCP Capacity Exhausted: {error_message}"
-
-    # 3. API Rate Limits -> Transient, require REQUEUE
-    if any(code in code_lower for code in _RATE_LIMIT_CODES):
-        return Action.REQUEUE, f"GCP Rate Limit Exceeded: {error_message}"
 
     # 4. Default fallback
     return Action.IGNORE, f"GCP Error [{error_code}]: {error_message}"

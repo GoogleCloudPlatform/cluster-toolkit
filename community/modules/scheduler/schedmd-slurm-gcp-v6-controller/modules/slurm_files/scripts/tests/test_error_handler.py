@@ -56,6 +56,9 @@ def test_extract_gcp_error(exc, expected):
 @pytest.mark.parametrize("error_code, expected_comment", [
     ("ZONE_RESOURCE_POOL_EXHAUSTED", "GCP Capacity Exhausted: msg"),
     ("rateLimitExceeded: Too many requests", "GCP Rate Limit Exceeded: msg"),
+    # a rate limit whose text says "Quota exceeded" is still a rate limit
+    ("RATE_LIMIT_EXCEEDED: Quota exceeded for quota metric 'Queries'", "GCP Rate Limit Exceeded: msg"),
+    ("QUOTA_EXCEEDED", "GCP Quota Exceeded: msg"),
 ])
 def test_classify_gcp_error_comment(error_code, expected_comment):
     assert classify_gcp_error(error_code, "msg") == (Action.REQUEUE, expected_comment)

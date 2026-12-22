@@ -2986,11 +2986,13 @@ def test_group_nodes_bulk_exclusive_guards_prevent_coalescing(guard_kind):
     assert got["c-n:job77:0"].is_job_request is True
 
 
-def test_requires_exclusive_job_group_coalesces_dws_flex_without_job_duration():
-    """A single-node job on a DWS Flex bulkInsert nodeset is coalesced when use_job_duration is off."""
+@pytest.mark.parametrize("use_bulk_insert,expected", [(True, False), (False, True)])
+def test_requires_exclusive_job_group_coalesces_dws_flex_without_job_duration(use_bulk_insert, expected):
+    """A single-node job on a DWS Flex nodeset is coalesced only when use_bulk_insert is on
+    and use_job_duration is off."""
     ns = TstNodeset(
         nodeset_name="n",
-        dws_flex=util.NSDict(enabled=True, use_bulk_insert=True, use_job_duration=False),
+        dws_flex=util.NSDict(enabled=True, use_bulk_insert=use_bulk_insert, use_job_duration=False),
     )
     cfg = TstCfg(
         slurm_cluster_name="c",
@@ -3000,10 +3002,7 @@ def test_requires_exclusive_job_group_coalesces_dws_flex_without_job_duration():
     lkp = util.Lookup(cfg)
     job = ResumeJobData(job_id=77, partition="compute", nodes_alloc=["c-n-0"])
 
-    with unittest.mock.patch.object(lkp, "is_node_mig", return_value=False), \
-         unittest.mock.patch.object(lkp, "is_tpu_node", return_value=False), \
-         unittest.mock.patch.object(lkp, "is_flex_node", return_value=False):
-        assert resume._requires_exclusive_job_group(job, lkp) is False
+    assert resume._requires_exclusive_job_group(job, lkp) is expected
 
 
 def test_handle_resume_failure_batches_multi_task_array_backoff_via_squeue():
@@ -3216,13 +3215,18 @@ def test_handle_bulk_insert_op_real_gce_rollback_payload_requeues_rolled_back_no
     assert mock_fail.call_args.args[2] == resume_data
     assert mock_fail.call_args.args[3] == error_handler.Action.REQUEUE
 
-    # When the per-VM operations cannot be listed no node is touched, as c-n-7 already has a VM.
-    with unittest.mock.patch("resume._get_failed_instance_inserts", side_effect=RuntimeError("HTTP 403")), \
-         unittest.mock.patch("resume.util.lookup"), \
-         unittest.mock.patch("resume.handle_resume_failure") as mock_fail:
-        resume._handle_bulk_insert_op(op, nodes, resume_data)
+    # When the per-VM operations cannot be listed, or do not show the node that already has
+    # a VM, no node is touched.
+    for listing in (
+        unittest.mock.Mock(side_effect=RuntimeError("HTTP 403")),
+        unittest.mock.Mock(return_value=[]),
+    ):
+        with unittest.mock.patch("resume._get_failed_instance_inserts", listing), \
+             unittest.mock.patch("resume.util.lookup"), \
+             unittest.mock.patch("resume.handle_resume_failure") as mock_fail:
+            resume._handle_bulk_insert_op(op, nodes, resume_data)
 
-    mock_fail.assert_not_called()
+        mock_fail.assert_not_called()
 
 
 def test_handle_bulk_insert_op_without_per_vm_operations_handles_all_nodes():
@@ -3580,3 +3584,30 @@ def test_create_instances_request_coerces_target_shape_for_placement():
         assert user_pg_body["locationPolicy"]["targetShape"] == "ANY"
         # none of the cases that keep ANY log a replacement
         assert not [c for c in mock_info.call_args_list if "targetShape" in c.args[0]]
+
+        # A policy attached to the reservation needs a single zone too, also without a
+        # placement group and with zone_target_shape not set.
+        ns = cast(Any, cfg.nodeset["n"])
+        ns.pop("instance_properties")
+        ns["zone_target_shape"] = None
+        policy_res = unittest.mock.Mock(
+            bulk_insert_name="projects/testproj/reservations/r2",
+            dense=True,
+            policies=["projects/testproj/regions/us-central1/resourcePolicies/res-pg"],
+        )
+        future_res = unittest.mock.Mock(specific=True, active_reservation=policy_res, calendar=False)
+        mock_compute.regionInstances().bulkInsert.reset_mock()
+        with unittest.mock.patch.object(lkp, "future_reservation", return_value=future_res):
+            resume.create_instances_request(
+                ["c-n-0", "c-n-1"],
+                placement_group=None,
+                excl_job_id=None,
+                is_job_request=False,
+            )
+        res_pol_body = mock_compute.regionInstances().bulkInsert.call_args.kwargs["body"]
+        assert res_pol_body["instanceProperties"]["resourcePolicies"] == policy_res.policies
+        assert res_pol_body["locationPolicy"]["targetShape"] == "ANY_SINGLE_ZONE"
+        assert [c.args[0] for c in mock_info.call_args_list if "targetShape" in c.args[0]] == [
+            "nodeset n: using targetShape ANY_SINGLE_ZONE instead of unset, "
+            "an attached placement policy needs a single zone"
+        ]

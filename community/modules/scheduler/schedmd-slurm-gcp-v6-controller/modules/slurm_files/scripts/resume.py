@@ -1400,6 +1400,7 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
     handled_job_ids: set[int] = set()
     # (action, admin comment, message) of the child error that caused a rollback
     root_cause: Optional[tuple[error_handler.Action, str, str]] = None
+    existing_vm_found = False  # a per-VM operation shows which node already has a VM
     
     # Multiple errors are possible, group by all of them (joined string codes)
     by_error_inserts = util.groupby_unsorted(
@@ -1416,6 +1417,7 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
         )
 
         msg = _format_op_errors(failed_ops[0]["error"]["errors"])
+        existing_vm_found = existing_vm_found or "RESOURCE_ALREADY_EXISTS" in code.split("+")
         if code != "RESOURCE_ALREADY_EXISTS":
             action, admin_comment = error_handler.classify_gcp_error(code, msg)
             # a permanent error wins over a transient one
@@ -1439,7 +1441,16 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
         unaccounted = [n for n in nodes if n not in accounted_nodes]
         if unaccounted:
             errs = op["error"].get("errors") or [{"code": "UNKNOWN", "message": str(op["error"])}]
-            code = "+".join(err.get("code", "UNKNOWN") for err in errs)
+            codes = [err.get("code", "UNKNOWN") for err in errs]
+            if "RESOURCE_ALREADY_EXISTS" in codes and not existing_vm_found:
+                # One of these nodes already has a VM and we do not know which one,
+                # so leave all of them to ResumeTimeout.
+                log.warning(
+                    f"bulkInsert reported RESOURCE_ALREADY_EXISTS but no per-VM operation shows the node: "
+                    f"operationGroupId={group_id} nodes={to_hostlist(unaccounted)}"
+                )
+                return
+            code = "+".join(codes)
             msg = _format_op_errors(errs)
             action, admin_comment = error_handler.classify_gcp_error(code, msg)
             if root_cause is not None:
