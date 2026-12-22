@@ -2438,7 +2438,7 @@ The expressions in `settings`-block of Terraform modules can additionally use an
 
 #### `ghpc_stage`
 
-Using local files in the blueprint can be challenging, relative paths may become invalid relatively to deployment directory, or
+Using local files in the blueprint can be challenging, relative paths may become invalid relative to the deployment directory, or
 deployment directory can get moved to another machine.
 
 To avoid these issues, the `ghpc_stage` function can be used to copy a file (or whole directory) to the deployment directory. The returned value is the path to the staged file relative to the root of deployment group directory.
