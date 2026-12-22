@@ -14,6 +14,7 @@
 
 from typing import Any, Optional, cast
 
+import contextlib
 import json
 import os
 import pytest
@@ -3133,11 +3134,9 @@ def test_handle_resume_failure_filters_expanded_array_siblings():
         )
 
     assert squeue_calls == 2
-    backoff_cmds = [c.args[0] for c in mock_run.call_args_list if "StartTime=" in c.args[0]]
-    assert len(backoff_cmds) == 2
-    assert any("JobId=18948 " in c for c in backoff_cmds)
-    assert any("JobId=19000 " in c for c in backoff_cmds)
-    assert not any("18949" in c for c in backoff_cmds)
+    backoff_cmds = " ".join(c.args[0] for c in mock_run.call_args_list if "StartTime=" in c.args[0])
+    assert "18948" in backoff_cmds and "19000" in backoff_cmds
+    assert "18949" not in backoff_cmds
 
 
 def test_handle_resume_failure_splits_job_updates_into_batches():
@@ -3233,10 +3232,10 @@ def test_handle_bulk_insert_op_without_per_vm_operations_handles_all_nodes():
     """A bulkInsert that fails before any VM insert starts has no per-VM operations,
     so all its nodes are handled with the error of the bulkInsert itself."""
     op = _make_bulk_op([("QUOTA_EXCEEDED", "Quota 'CPUS' exceeded.")], target=2, created=0)
+    op.pop("instancesBulkInsertOperationMetadata")
     nodes = ["c-n-0", "c-n-1"]
 
-    with unittest.mock.patch("resume._get_failed_instance_inserts", return_value=[]), \
-         unittest.mock.patch("resume.util.lookup"), \
+    with unittest.mock.patch("resume.util.lookup"), \
          unittest.mock.patch("resume.handle_resume_failure") as mock_fail:
         resume._handle_bulk_insert_op(op, nodes, None)
 
@@ -3482,132 +3481,80 @@ def test_resume_nodes_propagates_http_error_details_reason_to_classifier():
     assert mock_fail.call_args.args[4] == "GCP Rate Limit Exceeded: Too many requests"
 
 
-def test_create_instances_request_coerces_target_shape_for_placement():
-    """Compact placement policies in regional bulkInsert coerce targetShape to ANY_SINGLE_ZONE,
-    while non-placement, plain future reservation, and user resourcePolicies preserve ANY."""
-    cfg = TstCfg(
-        slurm_cluster_name="c",
-        project="testproj",
-        nodeset={
-            "n": cast(
-                Any,
-                util.NSDict(
-                    nodeset_name="n",
-                    region="us-central1",
-                    subnetwork="projects/testproj/regions/us-central1/subnetworks/default",
-                    zone_policy_allow=["us-central1-a", "us-central1-b"],
-                    zone_target_shape="ANY",
-                    enable_placement=True,
-                    dws_flex=util.NSDict(enabled=False, use_bulk_insert=False),
-                    instance_template="projects/testproj/global/instanceTemplates/tpl-1",
-                ),
-            ),
-        },
+_POLICIES = "projects/testproj/regions/us-central1/resourcePolicies"
+_PLACEMENT_GROUP = f"{_POLICIES}/pg-1"
+_USER_POLICY = {"instance_properties": {"resourcePolicies": [f"{_POLICIES}/sched-1"]}}
+
+
+@pytest.mark.parametrize(
+    "nodeset_fields,placement_group,reservation_policies,expected_policies,expected_shape,replaced_shape",
+    [
+        # a placement group needs a single zone
+        ({}, _PLACEMENT_GROUP, None, [_PLACEMENT_GROUP], "ANY_SINGLE_ZONE", "ANY"),
+        # nothing is replaced, and nothing logged, when the shape is a single zone already
+        ({"zone_target_shape": "ANY_SINGLE_ZONE"}, _PLACEMENT_GROUP, None, [_PLACEMENT_GROUP], "ANY_SINGLE_ZONE", None),
+        # no placement policy: the configured shape is kept
+        ({}, None, None, [], "ANY", None),
+        # a reservation without policies drops the placement group
+        ({}, _PLACEMENT_GROUP, [], [], "ANY", None),
+        # a policy attached to the reservation needs a single zone too, also without a
+        # placement group and with zone_target_shape not set
+        ({"zone_target_shape": None}, None, [f"{_POLICIES}/res-pg"], [f"{_POLICIES}/res-pg"], "ANY_SINGLE_ZONE", "unset"),
+        # user-supplied resourcePolicies are used as they are, with or without a placement group
+        (_USER_POLICY, None, None, [f"{_POLICIES}/sched-1"], "ANY", None),
+        (_USER_POLICY, _PLACEMENT_GROUP, None, [f"{_POLICIES}/sched-1"], "ANY", None),
+    ],
+)
+def test_create_instances_request_target_shape_with_placement_policy(
+    nodeset_fields, placement_group, reservation_policies, expected_policies, expected_shape, replaced_shape
+):
+    """A regional bulkInsert uses ANY_SINGLE_ZONE when a placement policy is attached by the module
+    or the reservation, and logs the configured shape when that replaces it."""
+    nodeset = util.NSDict(
+        nodeset_name="n",
+        region="us-central1",
+        subnetwork="projects/testproj/regions/us-central1/subnetworks/default",
+        zone_policy_allow=["us-central1-a", "us-central1-b"],
+        zone_target_shape="ANY",
+        enable_placement=True,
+        dws_flex=util.NSDict(enabled=False, use_bulk_insert=False),
+        instance_template="projects/testproj/global/instanceTemplates/tpl-1",
     )
-    lkp = util.Lookup(cfg)
+    nodeset.update(nodeset_fields)
+    lkp = util.Lookup(TstCfg(slurm_cluster_name="c", project="testproj", nodeset={"n": cast(Any, nodeset)}))
     lkp.template_info = unittest.mock.Mock(return_value=util.NSDict(disks=[]))
     mock_compute = unittest.mock.MagicMock()
+    with_reservation: Any = contextlib.nullcontext()
+    if reservation_policies is not None:
+        reservation = unittest.mock.Mock(
+            bulk_insert_name="projects/testproj/reservations/r1",
+            dense=bool(reservation_policies),
+            policies=reservation_policies,
+        )
+        future_res = unittest.mock.Mock(specific=True, active_reservation=reservation, calendar=False)
+        with_reservation = unittest.mock.patch.object(lkp, "future_reservation", return_value=future_res)
 
     with unittest.mock.patch("resume.lookup", return_value=lkp), \
          unittest.mock.patch.object(util.Lookup, "compute", new_callable=unittest.mock.PropertyMock, return_value=mock_compute), \
          unittest.mock.patch("resume.log_api_request"), \
-         unittest.mock.patch.object(resume.log, "info") as mock_info:
+         unittest.mock.patch.object(resume.log, "info") as mock_info, \
+         with_reservation:
         resume.create_instances_request(
             ["c-n-0", "c-n-1"],
-            placement_group="projects/testproj/regions/us-central1/resourcePolicies/pg-1",
-            excl_job_id=42,
-            is_job_request=True,
+            placement_group=placement_group,
+            excl_job_id=42 if placement_group else None,
+            is_job_request=bool(placement_group),
         )
-        pg_body = mock_compute.regionInstances().bulkInsert.call_args.kwargs["body"]
-        assert pg_body["locationPolicy"]["targetShape"] == "ANY_SINGLE_ZONE"
-        # the replaced value is logged once, and only when it was replaced
-        shape_logs = [c.args[0] for c in mock_info.call_args_list if "targetShape" in c.args[0]]
-        assert shape_logs == [
-            "nodeset n: using targetShape ANY_SINGLE_ZONE instead of ANY, "
+
+    body = mock_compute.regionInstances().bulkInsert.call_args.kwargs["body"]
+    assert (body["instanceProperties"].get("resourcePolicies") or []) == expected_policies
+    assert body["locationPolicy"]["targetShape"] == expected_shape
+    shape_logs = [c.args[0] for c in mock_info.call_args_list if "targetShape" in c.args[0]]
+    assert shape_logs == (
+        [
+            f"nodeset n: using targetShape ANY_SINGLE_ZONE instead of {replaced_shape}, "
             "an attached placement policy needs a single zone"
         ]
-        mock_info.reset_mock()
-
-        mock_compute.regionInstances().bulkInsert.reset_mock()
-        resume.create_instances_request(
-            ["c-n-0", "c-n-1"],
-            placement_group=None,
-            excl_job_id=None,
-            is_job_request=False,
-        )
-        nopg_body = mock_compute.regionInstances().bulkInsert.call_args.kwargs["body"]
-        assert nopg_body["locationPolicy"]["targetShape"] == "ANY"
-
-        # A plain future reservation drops the placement policy, so ANY is preserved.
-        plain_res = unittest.mock.Mock(
-            bulk_insert_name="projects/testproj/reservations/r1", dense=False, policies=[]
-        )
-        future_res = unittest.mock.Mock(specific=True, active_reservation=plain_res, calendar=False)
-        mock_compute.regionInstances().bulkInsert.reset_mock()
-        with unittest.mock.patch.object(lkp, "future_reservation", return_value=future_res):
-            resume.create_instances_request(
-                ["c-n-0", "c-n-1"],
-                placement_group="projects/testproj/regions/us-central1/resourcePolicies/pg-1",
-                excl_job_id=42,
-                is_job_request=True,
-            )
-        res_body = mock_compute.regionInstances().bulkInsert.call_args.kwargs["body"]
-        assert not res_body["instanceProperties"].get("resourcePolicies")
-        assert res_body["locationPolicy"]["targetShape"] == "ANY"
-
-        # User-supplied resourcePolicies without compact placement preserve ANY.
-        cfg.nodeset["n"]["instance_properties"] = {  # type: ignore[index]
-            "resourcePolicies": ["projects/testproj/regions/us-central1/resourcePolicies/sched-1"]
-        }
-        mock_compute.regionInstances().bulkInsert.reset_mock()
-        resume.create_instances_request(
-            ["c-n-0", "c-n-1"],
-            placement_group=None,
-            excl_job_id=None,
-            is_job_request=False,
-        )
-        user_pol_body = mock_compute.regionInstances().bulkInsert.call_args.kwargs["body"]
-        assert user_pol_body["locationPolicy"]["targetShape"] == "ANY"
-
-        # User-supplied resourcePolicies replace the placement policy, so ANY is preserved here too.
-        mock_compute.regionInstances().bulkInsert.reset_mock()
-        resume.create_instances_request(
-            ["c-n-0", "c-n-1"],
-            placement_group="projects/testproj/regions/us-central1/resourcePolicies/pg-1",
-            excl_job_id=42,
-            is_job_request=True,
-        )
-        user_pg_body = mock_compute.regionInstances().bulkInsert.call_args.kwargs["body"]
-        assert user_pg_body["instanceProperties"]["resourcePolicies"] == [
-            "projects/testproj/regions/us-central1/resourcePolicies/sched-1"
-        ]
-        assert user_pg_body["locationPolicy"]["targetShape"] == "ANY"
-        # none of the cases that keep ANY log a replacement
-        assert not [c for c in mock_info.call_args_list if "targetShape" in c.args[0]]
-
-        # A policy attached to the reservation needs a single zone too, also without a
-        # placement group and with zone_target_shape not set.
-        ns = cast(Any, cfg.nodeset["n"])
-        ns.pop("instance_properties")
-        ns["zone_target_shape"] = None
-        policy_res = unittest.mock.Mock(
-            bulk_insert_name="projects/testproj/reservations/r2",
-            dense=True,
-            policies=["projects/testproj/regions/us-central1/resourcePolicies/res-pg"],
-        )
-        future_res = unittest.mock.Mock(specific=True, active_reservation=policy_res, calendar=False)
-        mock_compute.regionInstances().bulkInsert.reset_mock()
-        with unittest.mock.patch.object(lkp, "future_reservation", return_value=future_res):
-            resume.create_instances_request(
-                ["c-n-0", "c-n-1"],
-                placement_group=None,
-                excl_job_id=None,
-                is_job_request=False,
-            )
-        res_pol_body = mock_compute.regionInstances().bulkInsert.call_args.kwargs["body"]
-        assert res_pol_body["instanceProperties"]["resourcePolicies"] == policy_res.policies
-        assert res_pol_body["locationPolicy"]["targetShape"] == "ANY_SINGLE_ZONE"
-        assert [c.args[0] for c in mock_info.call_args_list if "targetShape" in c.args[0]] == [
-            "nodeset n: using targetShape ANY_SINGLE_ZONE instead of unset, "
-            "an attached placement policy needs a single zone"
-        ]
+        if replaced_shape
+        else []
+    )

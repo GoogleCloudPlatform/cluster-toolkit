@@ -268,7 +268,7 @@ def _requires_exclusive_job_group(job: ResumeJobData, lkp: util.Lookup) -> bool:
     placement. Single-node jobs on non-exclusive BulkInsert nodesets coalesce into
     groups[None] (minCount=1); failed nodes still map back to jobs via resume_data.
     """
-    if len(job.nodes_alloc) > 1:
+    if len(job.nodes_alloc) != 1:
         return True
     part = (lkp.cfg.partitions or {}).get(job.partition)
     if not part or part.enable_job_exclusive:
@@ -1405,7 +1405,9 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
     # Multiple errors are possible, group by all of them (joined string codes)
     by_error_inserts = util.groupby_unsorted(
         failed,
-        lambda op: "+".join(err["code"] for err in op["error"]["errors"]),
+        lambda op: "+".join(
+            err.get("code", "UNKNOWN") for err in op.get("error", {}).get("errors", [])
+        ),
     )
     for code, failed_ops in by_error_inserts:
         failed_ops = list(failed_ops)
@@ -1416,7 +1418,7 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
             f"{len(failed_nodes)} instances failed to start: {code} ({hostlist}) operationGroupId={group_id}"
         )
 
-        msg = _format_op_errors(failed_ops[0]["error"]["errors"])
+        msg = _format_op_errors(failed_ops[0].get("error", {}).get("errors", []))
         existing_vm_found = existing_vm_found or "RESOURCE_ALREADY_EXISTS" in code.split("+")
         if code != "RESOURCE_ALREADY_EXISTS":
             action, admin_comment = error_handler.classify_gcp_error(code, msg)
@@ -1450,11 +1452,11 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
                     f"operationGroupId={group_id} nodes={to_hostlist(unaccounted)}"
                 )
                 return
-            code = "+".join(codes)
-            msg = _format_op_errors(errs)
-            action, admin_comment = error_handler.classify_gcp_error(code, msg)
             if root_cause is not None:
                 action, admin_comment, msg = root_cause
+            else:
+                msg = _format_op_errors(errs)
+                action, admin_comment = error_handler.classify_gcp_error("+".join(codes), msg)
             rollback_resume_data = (
                 ResumeData(jobs=[j for j in resume_data.jobs if j.job_id not in handled_job_ids])
                 if resume_data and handled_job_ids
@@ -1587,7 +1589,9 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
 
         # Batch execute the StartTime updates to prevent massive subprocess generation
         for backoff_time, job_ids in jobs_by_backoff_time.items():
-            log.info(f"Setting backoff until {backoff_time} for {len(job_ids)} jobs: {','.join(job_ids)}")
+            # a coalesced group can put thousands of jobs on one start time, so log only a few ids
+            shown = ",".join(job_ids[:10]) + (",..." if len(job_ids) > 10 else "")
+            log.info(f"Setting backoff until {backoff_time} for {len(job_ids)} jobs: {shown}")
             for ids_chunk in chunked(job_ids, JOB_BATCH_SIZE):
                 run(f"{lookup().scontrol} update JobId={','.join(ids_chunk)} StartTime={backoff_time}", check=False)
 
