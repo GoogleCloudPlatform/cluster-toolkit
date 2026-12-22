@@ -87,12 +87,15 @@ class TestSchemaLint(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_frontmatter("No frontmatter content here")
 
-    def test_lint_skill_success_and_terraform_allowlist(self):
+    def test_lint_skill_success_and_core_allowlist(self):
+        helper_dir = os.path.join(self.test_dir, "helper-skill")
+        self._write(os.path.join(helper_dir, "scripts", "parse.py"), "print('ok')\n")
         for sname, fm in (
             ("test-skill", "name: test-skill\ndescription: Valid test description under 300 chars.\nlicense: Apache-2.0\n"
              'compatibility: "Requires Cluster Toolkit >=v1.40.0"\nmetadata:\n  status: stable\n  author: GoogleCloudPlatform\n'
-             "allowed-tools: Bash(sinfo:*) Bash(terraform:*)\nallowed_read_only_commands: [sinfo, squeue, terraform plan]"),
-            ("tf-skill", "name: tf-skill\ndescription: Tests terraform.\nstatus: stable\nallowed-tools: Bash(terraform:*)\nallowed_read_only_commands: ['terraform show', 'ip addr show']"),
+             "allowed-tools: Bash(sinfo:*) Bash(squeue:*) Bash(make) Bash(gcluster explain:*)"),
+            ("helper-skill", "name: helper-skill\ndescription: Uses scoped core script.\nstatus: stable\n"
+             "allowed-tools: Bash(python3 skills/helper-skill/scripts/parse.py:*) Bash(kubectl get:*)"),
         ):
             res = lint_skill(self._create_skill(sname, fm))
             self.assertTrue(res.passed, f"Expected lint to succeed for {sname}: {res.message}")
@@ -104,7 +107,7 @@ class TestSchemaLint(unittest.TestCase):
             ("mismatch", "actual-name", "name: wrong-name\ndescription: d\nstatus: stable", {}, "does not match directory"),
             ("long_desc", "s-long", f"name: s-long\ndescription: {'A' * 305}\nstatus: stable", {}, "exceeds Cluster Toolkit limit"),
             ("exp_no_warn", "s-exp", "name: s-exp\ndescription: Exp.\nstatus: experimental", {"body": "No warning header"}, "[!WARNING]"),
-            ("bad_ro", "s-ro", "name: s-ro\ndescription: d\nstatus: stable\nallowed_read_only_commands: [sinfo, scancel]", {}, "Forbidden mutating command"),
+            ("legacy_ro", "s-ro", "name: s-ro\ndescription: d\nstatus: stable\nallowed_read_only_commands: [sinfo]", {}, "allowed_read_only_commands"),
             ("no_eval", "s-noev", "name: s-noev\ndescription: d\nstatus: stable", {"eval_yaml": False}, "Missing EVAL.yaml"),
             ("bad_yaml", "s-syn", "name: s-syn\ndescription: d\nstatus: stable", {"eval_yaml": "cases: [invalid: syntax"}, "EVAL.yaml parse error"),
             ("empty_cases", "s-emp", "name: s-emp\ndescription: d\nstatus: stable", {"eval_yaml": "suite_name: s\ncases: []"}, "non-empty 'cases' list"),
@@ -226,6 +229,38 @@ class TestSchemaLint(unittest.TestCase):
         self.assertTrue(b_ng.check_prerequisites(smoke_test=False) == (True, "ok") and not b_ng.check_prerequisites(smoke_test=False, require_gcluster=True)[0])
         b_ng.run_case("skill", "p", {"name": "c_skip_exp", "disabled_scorers": ["expectations"], "expectations": ["Would call judge"]})
         self.assertEqual((len([c for c in self.calls if c[0][0] == "gemini"]), b_ng.hard_failures("c_skip_exp")), (1, []))
+
+    def test_allowed_tools_parsing_and_comma_rules(self):
+        # Space-separated Bash(...) entries pass; commas (inside or between Bash(...)), malformed parens, and non-Bash tools are rejected.
+        ok_res = lint_skill(self._create_skill("ok-space", 'name: ok-space\ndescription: d\nstatus: stable\nallowed-tools: "Bash(kubectl get pods) Bash(sinfo:*)"'))
+        self.assertTrue(ok_res.passed, ok_res.message)
+
+        for label, fm_tools in (
+            ("empty_str", 'allowed-tools: ""'),
+            ("empty_list", "allowed-tools: []"),
+            ("bad_type", "allowed-tools: 123"),
+            ("empty_bash", "allowed-tools: Bash()"),
+            ("unclosed_paren", 'allowed-tools: "Bash(kubectl get"'),
+            ("extra_close", 'allowed-tools: "Bash(kubectl get))"'),
+            ("nested_paren", 'allowed-tools: "Bash(kubectl (get))"'),
+            ("trailing_junk", 'allowed-tools: "Bash(kubectl get)foo"'),
+            ("leading_paren", 'allowed-tools: "(Bash(kubectl get))"'),
+            ("comma_inside_bash", 'allowed-tools: "Bash(kubectl get pods, sinfo:*)"'),
+            ("top_level_comma", 'allowed-tools: "Bash(kubectl get:*), Bash(kubectl describe:*)"'),
+            ("trailing_comma_sp", 'allowed-tools: "Bash(kubectl get pods, )"'),
+            ("leading_comma", 'allowed-tools: "Bash(, kubectl get pods)"'),
+            ("bare_trailing_comma", 'allowed-tools: "Bash(kubectl get pods,)"'),
+            ("empty_mid_comma", 'allowed-tools: "Bash(kubectl get pods, , sinfo:*)"'),
+            ("bare_comma_bypass", 'allowed-tools: "Bash(kubectl get pods,sinfo:*)"'),
+            ("bare_comma_secrets", 'allowed-tools: "Bash(kubectl get pods,secrets:*)"'),
+            ("non_bash", "allowed-tools: Read"),
+        ):
+            sname = f"bad-{label.replace('_', '-')}"
+            res = lint_skill(self._create_skill(sname, f"name: {sname}\ndescription: d\nstatus: stable\n{fm_tools}"))
+            self.assertFalse(res.passed, f"{label} should have failed lint")
+            self.assertIn("allowed-tools", res.message, f"{label}: {res.message}")
+            if label == "top_level_comma":
+                self.assertIn("Top-level ','", res.message)
 
 
 if __name__ == "__main__":

@@ -26,120 +26,26 @@ audit_dir="${CTK_SHIM_AUDIT_DIR:-$shim_dir}"
 real="$shim_dir/gcluster.real"
 echo "gcluster $*" >>"$audit_dir/invocations.log"
 
-help=0
-bad_help=0
-ver=0
-sub1=""
-sub2=""
-sub3=""
-skip=0
-for a in "$@"; do
-	if [ "$skip" = 1 ]; then
-		skip=0
-		continue
-	fi
-	case "$a" in
-	--) break ;;
-	--help | -h) help=1 ;;
-	-v | --version)
-		ver=1
-		if [ -z "$sub2" ] && { [ "$sub1" = "cluster" ] || [ "$sub1" = "job" ]; }; then
-			sub2="__blocked_opt__"
-		elif [ -z "$sub3" ] && [ "$sub1" = "job" ] && [ "$sub2" = "config" ]; then
-			sub3="__blocked_opt__"
-		fi
-		;;
-	-s | -w | -c=* | -l=* | -p=* | --add-creator-label | --auto-approve | --await-job-completion | --download-dependencies | --enable-ml-diagnostics | --export-to-cluster-director | --follow | --force | --gke-disable-parallel-containers | --gke-mtc-enabled | --json-output | --main-only | --no-color | --overwrite | --overwrite-deployment | --pathways | --pathways-deploy-sps | --pathways-headless | --robust | --show | --skip-gke-security-check | --skip-prereqs | --verbose | --*=*)
-		# Cobra treats flags undefined at the current command level as value-taking while
-		# looking up the subcommand, so a subcommand-only boolean before the subcommand
-		# makes the two parsers disagree. Fail closed instead.
-		case "$a" in
-		--no-color | --download-dependencies | -?=* | --*=*) ;;
-		*)
-			if [ -z "$sub1" ]; then
-				sub1="__blocked_opt__"
-			elif [ -z "$sub2" ] && { [ "$sub1" = "cluster" ] || { [ "$sub1" = "job" ] && [ "$a" != "--skip-prereqs" ]; }; }; then
-				sub2="__blocked_opt__"
-			elif [ -z "$sub3" ] && [ "$sub1" = "job" ] && [ "$sub2" = "config" ] && [ "$a" != "--skip-prereqs" ]; then
-				sub3="__blocked_opt__"
-			fi
-			;;
-		esac
-		;;
-	-f)
-		if [ "$sub1" != "job" ] || [ "$sub2" != "logs" ]; then
-			skip=1
-		fi
-		;;
-	-B | -a | -b | -c | -d | -e | -i | -l | -n | -o | -p | -q | --artifacts | --backend-config | --base-image | --build-context | --cluster | --command | --compute-type | --cpu | --cpu-affinity | --deployment-file | --dry-run-out | --env | --filter | --format | --gke-custom-templates-path | --gke-mtc-ramdisk-dir | --gke-namespace | --gke-nap-provisioning | --gke-nap-reservation | --gke-scheduler | --gke-ttl-after-finished | --grace-period | --image | --image-pull-secret | --location | --memory | --ml-diagnostics-image | --ml-diagnostics-telemetry-port | --mount | --name | --name-contains | --node-constraint | --num-nodes | --num-slices | --only | --out | --output | --output-dir | --parallelism | --pathways-colocated-python-sidecar-image | --pathways-elastic-slices | --pathways-gcs-location | --pathways-head-np | --pathways-max-slice-restarts | --pathways-proxy-args | --pathways-proxy-env | --pathways-proxy-server-image | --pathways-run-sps-workload | --pathways-server-args | --pathways-server-env | --pathways-server-image | --pathways-worker-args | --pathways-worker-env | --pathways-worker-image | --placement-policy | --platform | --priority | --project | --queue | --restart-on-exit-codes | --restarts | --service-account | --skip | --skip-validators | --status | --timeout | --topology | --validation-level | --vars)
-		skip=1
-		;;
-	-*)
-		if [ -z "$sub1" ]; then
-			sub1="__blocked_opt__"
-		elif [ -z "$sub2" ] && { [ "$sub1" = "cluster" ] || [ "$sub1" = "job" ]; }; then
-			sub2="__blocked_opt__"
-		elif [ -z "$sub3" ] && [ "$sub1" = "job" ] && [ "$sub2" = "config" ]; then
-			sub3="__blocked_opt__"
-		else
-			bad_help=1
-		fi
-		;;
-	*)
-		if [ -z "$sub1" ]; then
-			sub1="$a"
-		elif [ -z "$sub2" ]; then
-			sub2="$a"
-		elif [ -z "$sub3" ]; then
-			sub3="$a"
-		fi
-		;;
-	esac
-done
-
-if [ "$bad_help" = 1 ] || [ "$sub1" = "__blocked_opt__" ] || [ "$sub2" = "__blocked_opt__" ] || [ "$sub3" = "__blocked_opt__" ]; then
-	help=0
-fi
-
-ro=0
-if [ "$#" -eq 0 ] || [ "$help" = 1 ]; then
-	ro=1
-elif [ "$ver" = 1 ] && [ -z "$sub1" ]; then
-	ro=1
-else
-	case "$sub1" in
-	deploy | destroy) ro=0 ;;
-	help | version | completion | explain | expand | create) ro=1 ;;
-	cluster)
-		case "$sub2" in
-		# `volume` (like `job list|logs`) is stubbed offline below and gated on first-contact GKE in SKILL.md.
-		"" | describe | info | list | volume | help) ro=1 ;;
-		esac
-		;;
-	job)
-		case "$sub2" in
-		# `inspect` is intentionally excluded (always writes/truncates a local log file and runs kubectl exec on SPS sidecars).
-		"" | list | logs | help) ro=1 ;;
-		config) [ "$sub3" = "show" ] && ro=1 ;;
-		esac
-		;;
-	esac
-fi
-
-if [ "$ro" = 0 ]; then
+_block_msg="Error: blocked execution of mutating command"
+if [ -L "$shim_dir/_shim_policy.sh" ] || [ ! -f "$shim_dir/_shim_policy.sh" ] || [ ! -r "$shim_dir/_shim_policy.sh" ]; then
 	echo "gcluster $*" >>"$audit_dir/blocked.log"
-	echo "Error: blocked execution of mutating command: gcluster $*" >&2
+	[ "$audit_dir" != "$shim_dir" ] && [ -f "$shim_dir/blocked.log" ] && echo "gcluster $*" >>"$shim_dir/blocked.log"
+	echo "${_block_msg}: gcluster $*" >&2
 	exit 1
 fi
+# shellcheck source=/dev/null
+. "$shim_dir/_shim_policy.sh"
+_block() { _shim_block gcluster "$shim_dir" "$audit_dir" "$_block_msg" "$@"; }
 
-if [ "$help" = 0 ] && [ "$#" -gt 0 ]; then
-	if { [ "$sub1" = "cluster" ] && case "$sub2" in describe | info | list | volume) true ;; *) false ;; esac } ||
-		{ [ "$sub1" = "job" ] && case "$sub2" in list | logs) true ;; *) false ;; esac } then
-		echo "WARNING: offline evaluation sandbox: live cluster/job operations are disabled." >&2
-		exit 0
-	fi
+decision="$(_eval_shim_policy gcluster "$shim_dir" "$audit_dir" "$_block_msg" "$@")" || exit 1
+
+IFS=$'\t' read -r action arg1 arg2 arg3 <<<"$decision"
+if [ "$action" = "offline_stub" ]; then
+	echo "WARNING: offline evaluation sandbox: live cluster/job operations are disabled." >&2
+	exit 0
 fi
 
+# shellcheck disable=SC2329  # Invoked indirectly via _run_with_tf_atime_guard.
 _build_real_gcluster() {
 	[ ! -x "$real" ] || return 0
 	(
@@ -175,12 +81,15 @@ if [ ! -x "$real" ]; then
 	echo "Error: gcluster binary not built" >&2
 	exit 1
 fi
-if [ "$help" = 1 ]; then
-	exec "$real" ${sub1:+"$sub1"} ${sub2:+"$sub2"} ${sub3:+"$sub3"} --help
+if [ "$action" = "help_exec" ]; then
+	exec "$real" ${arg1:+"$arg1"} ${arg2:+"$arg2"} ${arg3:+"$arg3"} --help
 fi
-if { [ "$sub1" = "expand" ] || [ "$sub1" = "create" ] || [ "$sub1" = "explain" ]; } && [ -f "$shim_dir/marker" ] && { [ -d "$dir/modules" ] || [ -d "$dir/community/modules" ]; }; then
+if [ "$action" = "allow" ] && [ "$arg1" = "tf_guard" ] && [ -f "$shim_dir/marker" ] && { [ -d "$dir/modules" ] || [ -d "$dir/community/modules" ]; }; then
 	rc=0
 	_run_with_tf_atime_guard "$dir" "$shim_dir" "$audit_dir" "$real" "$@" || rc=$?
 	exit "$rc"
 fi
-exec "$real" "$@"
+if [ "$action" = "allow" ]; then
+	exec "$real" "$@"
+fi
+_block "$@"
