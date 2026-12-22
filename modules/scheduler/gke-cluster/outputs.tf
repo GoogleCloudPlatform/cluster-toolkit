@@ -38,7 +38,7 @@ locals {
   master_authorized_networks_message = length(local.master_authorized_networks) == 0 ? "" : trimspace(
     <<-EOT
     The following networks have been authorized to access this cluster:
-    ${join("\n", [for x in local.master_authorized_networks : "  ${x.display_name}: ${x.cidr_block}"])}"
+    ${join("\n", [for x in local.master_authorized_networks : "  ${x.display_name}: ${x.cidr_block}"])}
     EOT
   )
   public_endpoint_message = trimspace(
