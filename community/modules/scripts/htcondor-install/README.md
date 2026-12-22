@@ -95,8 +95,12 @@ updating running pool VMs:
    - **In-place Linux upgrade (alternative to VM replacement):** Import the
      26.0 signing key
      (`sudo rpm --import https://htcss-downloads.chtc.wisc.edu/repo/keys/HTCondor-26.0-Key`),
-     update both `baseurl` and `gpgkey` in `/etc/yum.repos.d/htcondor.repo` to
-     `26.0`, run `sudo dnf upgrade -y condor && sudo systemctl restart condor`,
+     set
+     `baseurl=https://htcss-downloads.chtc.wisc.edu/repo/26.0/el$releasever/$basearch/release`
+     and
+     `gpgkey=https://htcss-downloads.chtc.wisc.edu/repo/keys/HTCondor-26.0-Key`
+     in `/etc/yum.repos.d/htcondor.repo`, run
+     `sudo dnf upgrade -y condor && sudo systemctl restart condor`,
      and verify the installed RPM meets the `>= 26.0.3` floor with
      `rpm -q --qf '%{VERSION}\n' condor` (or `condor_version`). On the Access
      Point, also upgrade the autoscaler Python bindings:
