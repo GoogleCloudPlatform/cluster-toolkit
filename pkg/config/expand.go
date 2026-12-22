@@ -680,11 +680,7 @@ func getModuleInputMap(inputs []modulereader.VarInfo) map[string]cty.Type {
 
 // initialize a Toolkit setting that corresponds to a module input of type list
 // create new list if unset, append if already set, error if value not a list
-func (mod *Module) addListValue(setting string, value cty.Value) {
-	mod.addListValues(setting, []cty.Value{value})
-}
-
-func (mod *Module) addListValues(setting string, values []cty.Value) {
+func (mod *Module) addListValue(setting string, values ...cty.Value) {
 	mods := map[ModuleID]bool{}
 	for _, v := range values {
 		for _, m := range IsProductOfModuleUse(v) {
@@ -706,25 +702,20 @@ func (mod *Module) addListValues(setting string, values []cty.Value) {
 }
 
 // useModule matches input variables in a "using" module to output values
-// from a "used" module. It may be used iteratively to successively apply used
-// modules in order of precedence. New input variables are added to the using
+// from "used" modules, applied in order of precedence. New input variables
+// are added to the using
 // module as Toolkit variable references (in same format as a blueprint). If
 // the input variable already has a setting, it is ignored, unless the value is
 // a list, in which case output values are appended and flattened using HCL.
 //
 //	mod: "using" module as defined above
-//	use: "used" module as defined above
-func useModule(mod *Module, use Module) {
-	useModules(mod, []Module{use})
-}
-
-func useModules(mod *Module, usedModules []Module) {
+//	usedModules: "used" modules as defined above
+func useModule(mod *Module, usedModules ...Module) {
 	if len(usedModules) == 0 {
 		return
 	}
 	modInputsMap := getModuleInputMap(mod.InfoOrDie().Inputs)
 	pendingLists := map[string][]cty.Value{}
-	var pendingOrder []string
 
 	for _, use := range usedModules {
 		for _, useOutput := range use.InfoOrDie().Outputs {
@@ -753,18 +744,14 @@ func useModules(mod *Module, usedModules []Module) {
 			if !isList {
 				mod.Settings = mod.Settings.With(setting, v)
 			} else {
-				if _, seen := pendingLists[setting]; !seen {
-					pendingOrder = append(pendingOrder, setting)
-				}
 				pendingLists[setting] = append(pendingLists[setting], v)
 			}
 		}
 	}
 
-	for _, setting := range pendingOrder {
-		vals := pendingLists[setting]
+	for setting, vals := range pendingLists {
 		slices.Reverse(vals)
-		mod.addListValues(setting, vals)
+		mod.addListValue(setting, vals...)
 	}
 }
 
@@ -782,7 +769,7 @@ func (bp Blueprint) applyUseModules(m *Module) error {
 		}
 		usedMods = append(usedMods, *used)
 	}
-	useModules(m, usedMods)
+	useModule(m, usedMods...)
 	return nil
 }
 

@@ -904,3 +904,62 @@ func (s *MySuite) TestSharedComputeServiceRetriesAfterInitError(c *C) {
 	c.Assert(TestProjectExists("proj"), IsNil)
 	c.Check(attempts, Equals, 2)
 }
+
+func (s *MySuite) TestValidatorCachingOfFailedLookups(c *C) {
+	oldCreator := newComputeService
+	resetSharedComputeCachesForTest()
+	defer func() {
+		newComputeService = oldCreator
+		resetSharedComputeCachesForTest()
+	}()
+
+	const regions = "https://www.googleapis.com/compute/v1/projects/proj/regions/"
+	reqCounts := map[string]int{}
+	newComputeService = func(ctx context.Context) (*compute.Service, error) {
+		return mockComputeService(func(w http.ResponseWriter, r *http.Request) {
+			reqCounts[r.URL.Path]++
+			switch r.URL.Path {
+			case "/projects/proj/regions/us-central1":
+				_, _ = w.Write([]byte(`{"name": "us-central1", "selfLink": "` + regions + `us-central1"}`))
+			case "/projects/proj/zones/us-central1-a":
+				_, _ = w.Write([]byte(`{"name": "us-central1-a", "region": "` + regions + `us-central1"}`))
+			case "/projects/proj/zones/us-east1-b":
+				_, _ = w.Write([]byte(`{"name": "us-east1-b", "region": "` + regions + `us-east1"}`))
+			default: // a zone or machine type that does not exist
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}), nil
+	}
+
+	// A failed lookup is not cached, the next call asks again.
+	c.Check(TestZoneExists("proj", "no-such-zone"), NotNil)
+	c.Check(TestZoneExists("proj", "no-such-zone"), NotNil)
+	c.Check(reqCounts["/projects/proj/zones/no-such-zone"], Equals, 2)
+
+	// A cached region and zone keep the fields TestZoneInRegion compares.
+	for i := 0; i < 2; i++ {
+		c.Check(TestZoneInRegion("proj", "us-central1-a", "us-central1"), IsNil)
+		c.Check(TestZoneInRegion("proj", "us-east1-b", "us-central1"), NotNil)
+	}
+	c.Check(reqCounts["/projects/proj/regions/us-central1"], Equals, 1)
+	c.Check(reqCounts["/projects/proj/zones/us-central1-a"], Equals, 1)
+	c.Check(reqCounts["/projects/proj/zones/us-east1-b"], Equals, 1)
+
+	// A machine type missing in the zone is looked up once and reported for each module that uses it.
+	missing := config.NewDict(map[string]cty.Value{"machine_type": cty.StringVal("no-such-type")})
+	bp := config.Blueprint{
+		Groups: []config.Group{{
+			Name:    "primary",
+			Modules: []config.Module{{ID: "ns1", Settings: missing}, {ID: "ns2", Settings: missing}},
+		}},
+	}
+	inputs := config.NewDict(map[string]cty.Value{
+		"project_id": cty.StringVal("proj"),
+		"zone":       cty.StringVal("us-central1-a"),
+	})
+	err := testMachineTypeInZoneAvailability(bp, inputs)
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, `(?s).*"ns1".*`)
+	c.Check(err.Error(), Matches, `(?s).*"ns2".*`)
+	c.Check(reqCounts["/projects/proj/zones/us-central1-a/machineTypes/no-such-type"], Equals, 1)
+}
