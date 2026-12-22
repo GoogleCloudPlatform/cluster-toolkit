@@ -2474,7 +2474,7 @@ def test_ensure_execute_retries_socket_timeout_and_raises_on_exhaustion(mocker):
 
 
 def _fake_batch_api(mocker, on_exec):
-    """Run util.batch_execute against a fake compute batch API.
+    """Patch util so that batch_execute talks to a fake compute batch API.
 
     Each batch.execute() calls on_exec(added, callback), where added is the list of
     (request_id, request) pairs in that batch. Returns the util.sleep mock.
@@ -2499,11 +2499,14 @@ def test_batch_execute_caps_transient_retries(mocker):
 
     err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
     exec_calls = 0
+    node0_calls = 0
 
     def on_exec_503(added, callback):
-        nonlocal exec_calls
+        nonlocal exec_calls, node0_calls
         exec_calls += 1
         for rid, _ in added:
+            if rid == "node-0":
+                node0_calls += 1
             # Newly pulled wave-2 request fails once on wave 5 then succeeds on wave 6
             if rid == "late-node" and exec_calls > 5:
                 callback(rid, {"status": "DONE"}, None)
@@ -2522,6 +2525,7 @@ def test_batch_execute_caps_transient_retries(mocker):
     assert orig_requests == {"node-0": req_bad, "late-node": req_late}
     assert done == {"late-node": {"status": "DONE"}}
     assert failed == {"node-0": (req_bad, err_503)}
+    assert node0_calls == 4  # the first try and 3 retries
     assert exec_calls == 6  # 4 attempts (3 retries) on node-0 + 2 attempts on late-node
     assert log_err.call_count == 1
     assert mock_warn.call_count >= 1
