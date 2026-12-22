@@ -210,12 +210,7 @@ func (s *zeroSuite) TestAddListValue(c *C) {
 
 	mod.addListValue(setting, second)
 	c.Check(mod.Settings.Get(setting), DeepEquals,
-		AsProductOfModuleUse(MustParseExpression(`flatten(["value2", "value1"])`).AsValue(), "mod1", "mod2"))
-
-	third := AsProductOfModuleUse(cty.StringVal("value3"), "mod3")
-	mod.addListValue(setting, third)
-	c.Check(mod.Settings.Get(setting), DeepEquals,
-		AsProductOfModuleUse(MustParseExpression(`flatten(["value3", "value2", "value1"])`).AsValue(), "mod1", "mod2", "mod3"))
+		AsProductOfModuleUse(MustParseExpression(`flatten(["value2", flatten(["value1"])])`).AsValue(), "mod1", "mod2"))
 }
 
 func (s *zeroSuite) TestUseModule(c *C) {

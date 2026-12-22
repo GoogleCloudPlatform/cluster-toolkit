@@ -681,6 +681,7 @@ func getModuleInputMap(inputs []modulereader.VarInfo) map[string]cty.Type {
 // initialize a Toolkit setting that corresponds to a module input of type list
 // create new list if unset, append if already set, error if value not a list
 func (mod *Module) addListValue(setting string, values ...cty.Value) {
+	args := slices.Clone(values)
 	mods := map[ModuleID]bool{}
 	for _, v := range values {
 		for _, m := range IsProductOfModuleUse(v) {
@@ -688,15 +689,15 @@ func (mod *Module) addListValue(setting string, values ...cty.Value) {
 		}
 	}
 
-	cur := cty.NilVal
 	if mod.Settings.Has(setting) {
-		cur = mod.Settings.Get(setting)
+		cur := mod.Settings.Get(setting)
 		for _, m := range IsProductOfModuleUse(cur) {
 			mods[m] = true
 		}
+		args = append(args, cur)
 	}
 
-	exp := prependFlattenValues(values, cur)
+	exp := FunctionCallExpression("flatten", cty.TupleVal(args))
 	val := AsProductOfModuleUse(exp.AsValue(), maps.Keys(mods)...)
 	mod.Settings = mod.Settings.With(setting, val)
 }
@@ -750,6 +751,7 @@ func useModule(mod *Module, usedModules ...Module) {
 	}
 
 	for setting, vals := range pendingLists {
+		// the last used module goes first, same as when the modules are applied one by one
 		slices.Reverse(vals)
 		mod.addListValue(setting, vals...)
 	}

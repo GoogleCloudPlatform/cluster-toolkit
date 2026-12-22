@@ -945,7 +945,8 @@ func (s *MySuite) TestValidatorCachingOfFailedLookups(c *C) {
 	c.Check(reqCounts["/projects/proj/zones/us-central1-a"], Equals, 1)
 	c.Check(reqCounts["/projects/proj/zones/us-east1-b"], Equals, 1)
 
-	// A machine type missing in the zone is looked up once and reported for each module that uses it.
+	// A machine type missing in the zone is reported for each module that uses it; the failed
+	// lookup is not saved, so each module asks again.
 	missing := config.NewDict(map[string]cty.Value{"machine_type": cty.StringVal("no-such-type")})
 	bp := config.Blueprint{
 		Groups: []config.Group{{
@@ -961,5 +962,5 @@ func (s *MySuite) TestValidatorCachingOfFailedLookups(c *C) {
 	c.Assert(err, NotNil)
 	c.Check(err.Error(), Matches, `(?s).*"ns1".*`)
 	c.Check(err.Error(), Matches, `(?s).*"ns2".*`)
-	c.Check(reqCounts["/projects/proj/zones/us-central1-a/machineTypes/no-such-type"], Equals, 1)
+	c.Check(reqCounts["/projects/proj/zones/us-central1-a/machineTypes/no-such-type"], Equals, 2)
 }

@@ -1034,15 +1034,16 @@ func testResourceInZoneAvailability(
 		return err
 	}
 
-	// 3. Case: Implicitly check all modules for this setting (memoizing per (zone, resource) pair)
-	memo := make(map[[2]string]error)
+	// 3. Case: Implicitly check all modules for this setting. A (zone, resource) pair that
+	// was found is not looked up again; a failed lookup is not saved, same as for regions and zones.
+	found := make(map[[2]string]bool)
 	return validateSettingsInModules(bp, globalZone, projectID, settingSuffix, resourceLabel, validatorName, func(z, name string, vName string) error {
 		key := [2]string{z, name}
-		if cachedErr, seen := memo[key]; seen {
-			return cachedErr
+		if found[key] {
+			return nil
 		}
 		resErr := validateFn(s, projectID, z, name, vName)
-		memo[key] = resErr
+		found[key] = resErr == nil
 		return resErr
 	})
 }
