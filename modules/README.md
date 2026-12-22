@@ -132,7 +132,7 @@ Modules that are still in development and less stable are labeled with the
 * **[pre-existing-network-storage]** ![core-badge] : Specifies a
   pre-existing file system that can be mounted on a VM.
 * **[managed-lustre]** ![core-badge] ![experimental-badge]: Creates a
-  [managed-lustred](https://cloud.google.com/managed-lustre) file system.
+  [managed-lustre](https://cloud.google.com/managed-lustre) file system.
 * **[cloud-storage-bucket]** ![core-badge] : Creates a Google Cloud Storage (GCS) bucket.
 * **[gke-persistent-volume]** ![core-badge] ![experimental-badge] : Creates
   persistent volumes and persistent volume claims for shared storage.
@@ -632,9 +632,9 @@ In this snippet, the VM instance `workstation` uses the outputs of vpc
 `network1`.
 
 In this case both `network_self_link` and `subnetwork_self_link` in the
-[workstation settings](compute/vm-instance/README.md#Inputs) will be set
+[workstation settings](compute/vm-instance/README.md#inputs) will be set
 to `$(network1.network_self_link)` and `$(network1.subnetwork_self_link)` which
-refer to the [network1 outputs](network/vpc/README.md#Outputs)
+refer to the [network1 outputs](network/vpc/README.md#outputs)
 of the same names.
 
 The order of precedence that `gcluster` uses in determining when to infer a setting
@@ -655,7 +655,7 @@ The `outputs` field adds the output of individual Terraform modules to the
 output of its deployment group. This enables the value to be available via
 `terraform output`. This can useful for displaying the IP of a login node or
 printing instructions on how to use a module, as we have in the
-[monitoring dashboard module](monitoring/dashboard/README.md#Outputs).
+[monitoring dashboard module](monitoring/dashboard/README.md#outputs).
 
 The outputs field is a lists that it can be in either of two formats: a string
 equal to the name of the module output, or a map specifying the `name`,
