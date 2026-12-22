@@ -536,7 +536,7 @@ func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
 		sm := g.NewStorageManager(nil)
 		var existing existingGatewayPV
 		existing.Status.Phase = "Released"
-		err := sm.recreateStaleGatewayPV(pvName, existing, "")
+		_, err := sm.recreateStaleGatewayPV(pvName, existing, "")
 		want := "kubectl --context " + kubeCtx + " delete pv " + pvName
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("recreateStaleGatewayPV() = %v, want %q", err, want)
@@ -565,7 +565,7 @@ func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
 		var existing existingGatewayPV
 		existing.Metadata.Labels = map[string]string{ManagedByLabel: ManagedByValue}
 		existing.Status.Phase = "Released"
-		if err := sm.recreateStaleGatewayPV(pvName, existing, ""); err != nil {
+		if _, err := sm.recreateStaleGatewayPV(pvName, existing, ""); err != nil {
 			t.Fatalf("recreateStaleGatewayPV() = %v, want nil", err)
 		}
 		if len(mock.Deleted["persistentvolumes"]) != 1 || mock.Deleted["persistentvolumes"][0] != pvName {
@@ -593,7 +593,7 @@ func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
 		g.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := g.NewStorageManager(nil)
 		sm.Now = func() time.Time { return now }
-		err := sm.waitForGatewayRelease(pvName, pvcName, ns, "")
+		_, err := sm.waitForGatewayRelease(pvName, pvcName, ns, "")
 		wantDesc := "kubectl --context " + kubeCtx + " describe pvc " + pvcName + " -n " + ns
 		wantDel := "kubectl --context " + kubeCtx + " delete pvc " + pvcName + " -n " + ns + " --ignore-not-found"
 		if err == nil || !strings.Contains(err.Error(), wantDesc) || !strings.Contains(err.Error(), wantDel) {
@@ -749,8 +749,8 @@ func TestStaleGatewayPVCleanup_ErrorsAndEdgeCases(t *testing.T) {
 		}
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		c.SetKubeClient(mock)
-		if err := c.NewStorageManager(nil).recreateStaleGatewayPV(pvName, managed, ""); err != nil {
-			t.Fatalf("recreateStaleGatewayPV(NotFound) = %v, want nil", err)
+		if replaced, err := c.NewStorageManager(nil).recreateStaleGatewayPV(pvName, managed, ""); err != nil || replaced {
+			t.Fatalf("recreateStaleGatewayPV(NotFound) = (%v, %v), want (false, nil)", replaced, err)
 		}
 	})
 
@@ -758,7 +758,7 @@ func TestStaleGatewayPVCleanup_ErrorsAndEdgeCases(t *testing.T) {
 		boom := errors.New("delete forbidden")
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		c.SetKubeClient(&k8stest.MockKubeClient{DeleteErrs: map[string]error{"persistentvolumes": boom}})
-		if err := c.NewStorageManager(nil).recreateStaleGatewayPV(pvName, managed, ""); !errors.Is(err, boom) {
+		if _, err := c.NewStorageManager(nil).recreateStaleGatewayPV(pvName, managed, ""); !errors.Is(err, boom) {
 			t.Fatalf("recreateStaleGatewayPV(delete err) = %v, want %v", err, boom)
 		}
 
@@ -772,7 +772,7 @@ func TestStaleGatewayPVCleanup_ErrorsAndEdgeCases(t *testing.T) {
 		c2.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := c2.NewStorageManager(nil)
 		sm.Now = func() time.Time { return now }
-		if err := sm.recreateStaleGatewayPV(pvName, managed, ""); err == nil || !strings.Contains(err.Error(), "timed out") {
+		if _, err := sm.recreateStaleGatewayPV(pvName, managed, ""); err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("recreateStaleGatewayPV(timeout) = %v, want timeout error", err)
 		}
 	})
@@ -793,7 +793,7 @@ func TestStaleGatewayPVCleanup_ErrorsAndEdgeCases(t *testing.T) {
 		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := c.NewStorageManager(nil)
 		sm.Now = func() time.Time { return now }
-		if err := sm.waitForGatewayRelease(pvName, "pvc", "ns", ""); err != nil {
+		if _, err := sm.waitForGatewayRelease(pvName, "pvc", "ns", ""); err != nil {
 			t.Fatalf("waitForGatewayRelease() = %v, want nil", err)
 		}
 		if calls != 3 {
@@ -803,7 +803,7 @@ func TestStaleGatewayPVCleanup_ErrorsAndEdgeCases(t *testing.T) {
 		apiErr := apierrors.NewForbidden(PVGVR.GroupResource(), pvName, errors.New("forbidden"))
 		cErr := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		cErr.SetKubeClient(&k8stest.MockKubeClient{GetErr: apiErr})
-		if err := cErr.NewStorageManager(nil).waitForGatewayRelease(pvName, "pvc", "ns", ""); !errors.Is(err, apiErr) {
+		if _, err := cErr.NewStorageManager(nil).waitForGatewayRelease(pvName, "pvc", "ns", ""); !errors.Is(err, apiErr) {
 			t.Fatalf("waitForGatewayRelease(apiErr) = %v, want %v", err, apiErr)
 		}
 	})
@@ -832,7 +832,7 @@ func TestWaitForGatewayRelease_TransientErrors(t *testing.T) {
 		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := c.NewStorageManager(nil)
 		sm.Now = func() time.Time { return now }
-		if err := sm.waitForGatewayRelease(pvName, "pvc", "ns", ""); err != nil {
+		if _, err := sm.waitForGatewayRelease(pvName, "pvc", "ns", ""); err != nil {
 			t.Fatalf("waitForGatewayRelease(transient 503) = %v, want nil", err)
 		}
 		if calls != 3 {
@@ -848,7 +848,7 @@ func TestWaitForGatewayRelease_TransientErrors(t *testing.T) {
 		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := c.NewStorageManager(nil)
 		sm.Now = func() time.Time { return now }
-		err := sm.waitForGatewayRelease(pvName, "pvc", "ns", "")
+		_, err := sm.waitForGatewayRelease(pvName, "pvc", "ns", "")
 		if !errors.Is(err, transientErr) || strings.Contains(err.Error(), "waiting for PVC") {
 			t.Fatalf("waitForGatewayRelease(persistent 503) = %v, want wrapped ServiceUnavailable without PVC hint", err)
 		}
@@ -886,8 +886,8 @@ func TestGatewayPVCleanup_UIDPreconditionsAndConcurrentRecreate(t *testing.T) {
 		if err := sm.CheckExistingGatewayPV(pvName, "pvc", "ns", "metadata:\n  name: "+pvName+"\n", false); err != nil {
 			t.Fatalf("CheckExistingGatewayPV(terminating -> recreated UID) = %v, want nil", err)
 		}
-		if calls != 2 {
-			t.Errorf("GetResource calls = %d, want 2 (initial inspect + 1 poll seeing new UID)", calls)
+		if calls != 3 {
+			t.Errorf("GetResource calls = %d, want 3 (initial inspect + 1 poll seeing new UID + re-validate)", calls)
 		}
 	})
 
@@ -926,8 +926,8 @@ func TestGatewayPVCleanup_UIDPreconditionsAndConcurrentRecreate(t *testing.T) {
 		if pre == nil || pre.UID == nil || *pre.UID != oldUID {
 			t.Fatalf("DeleteResource precondition = %+v, want UID %q", pre, oldUID)
 		}
-		if calls != 2 {
-			t.Errorf("GetResource calls = %d, want 2", calls)
+		if calls != 3 {
+			t.Errorf("GetResource calls = %d, want 3", calls)
 		}
 	})
 
@@ -940,10 +940,115 @@ func TestGatewayPVCleanup_UIDPreconditionsAndConcurrentRecreate(t *testing.T) {
 		}
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		c.SetKubeClient(mock)
-		if err := c.NewStorageManager(nil).recreateStaleGatewayPV(pvName, managed, oldUID); err != nil {
-			t.Fatalf("recreateStaleGatewayPV(Conflict) = %v, want nil", err)
+		if replaced, err := c.NewStorageManager(nil).recreateStaleGatewayPV(pvName, managed, oldUID); err != nil || !replaced {
+			t.Fatalf("recreateStaleGatewayPV(Conflict) = (%v, %v), want (true, nil)", replaced, err)
 		}
 	})
+}
+
+func TestCheckExistingGatewayPV_RevalidatesReplacement(t *testing.T) {
+	const pvName = "gcluster-filestore-myinst-my-share-default"
+	const pvcName = "gcluster-filestore-myinst-my-share"
+	renderedYAML := "apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: " + pvName + "\nspec:\n  storageClassName: \"\"\n  capacity:\n    storage: 1024Gi\n  nfs:\n    path: /my-share\n    server: 10.0.0.2\n"
+	pvJSON := func(uid, extraMeta, path, storage, claimRef, phase string) *unstructured.Unstructured {
+		obj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`","uid":"`+uid+`"`+extraMeta+`},"spec":{"storageClassName":"","capacity":{"storage":"`+storage+`"}`+claimRef+`,"nfs":{"path":"`+path+`","server":"10.0.0.2"}},"status":{"phase":"`+phase+`"}}`)
+		return &obj
+	}
+	managedMeta := `,"labels":{"` + ManagedByLabel + `":"` + ManagedByValue + `"}`
+	termMeta := `,"deletionTimestamp":"2026-12-16T00:00:00Z"`
+
+	tests := []struct {
+		name           string
+		gets           []*unstructured.Unstructured
+		deleteConflict bool
+		wantErr        string
+		wantGets       int
+	}{
+		{
+			name:           "409 conflict with mismatched NFS export fails",
+			gets:           []*unstructured.Unstructured{pvJSON("uid-1", managedMeta, "/my-share", "1024Gi", "", "Released"), pvJSON("uid-2", "", "/my_share", "1024Gi", "", "Bound")},
+			deleteConflict: true,
+			wantErr:        "already serves a different NFS export",
+			wantGets:       2,
+		},
+		{
+			name:     "pvReplaced with mismatched capacity fails",
+			gets:     []*unstructured.Unstructured{pvJSON("uid-1", termMeta, "/my-share", "1024Gi", "", "Bound"), pvJSON("uid-2", "", "/my-share", "2048Gi", "", "Bound"), pvJSON("uid-2", "", "/my-share", "2048Gi", "", "Bound")},
+			wantErr:  "2048Gi",
+			wantGets: 3,
+		},
+		{
+			name:     "pvReplaced with conflicting claimRef fails",
+			gets:     []*unstructured.Unstructured{pvJSON("uid-1", termMeta, "/my-share", "1024Gi", "", "Bound"), pvJSON("uid-2", "", "/my-share", "1024Gi", `,"claimRef":{"namespace":"other-ns","name":"other-pvc"}`, "Bound"), pvJSON("uid-2", "", "/my-share", "1024Gi", `,"claimRef":{"namespace":"other-ns","name":"other-pvc"}`, "Bound")},
+			wantErr:  "other-ns/other-pvc",
+			wantGets: 3,
+		},
+		{
+			name:           "409 conflict with unmanaged Released PV fails",
+			gets:           []*unstructured.Unstructured{pvJSON("uid-1", managedMeta, "/my-share", "1024Gi", "", "Released"), pvJSON("uid-2", "", "/my-share", "1024Gi", "", "Released")},
+			deleteConflict: true,
+			wantErr:        "will not delete it",
+			wantGets:       2,
+		},
+		{
+			name:           "409 conflict with terminating replacement waits until deleted",
+			gets:           []*unstructured.Unstructured{pvJSON("uid-1", managedMeta, "/my-share", "1024Gi", "", "Released"), pvJSON("uid-2", termMeta, "/my-share", "1024Gi", "", "Bound"), nil},
+			deleteConflict: true,
+			wantGets:       3,
+		},
+		{
+			name:           "409 conflict where replacement already disappeared succeeds",
+			gets:           []*unstructured.Unstructured{pvJSON("uid-1", managedMeta, "/my-share", "1024Gi", "", "Released"), nil},
+			deleteConflict: true,
+			wantGets:       2,
+		},
+		{
+			name:           "repeated replacements stop after max attempts",
+			gets:           []*unstructured.Unstructured{pvJSON("uid-1", managedMeta, "/my-share", "1024Gi", "", "Released"), pvJSON("uid-2", managedMeta, "/my-share", "1024Gi", "", "Released"), pvJSON("uid-3", managedMeta, "/my-share", "1024Gi", "", "Released")},
+			deleteConflict: true,
+			wantErr:        "was recreated concurrently with a new UID by another operation on all 3 attempts; wait a moment and resubmit",
+			wantGets:       3,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			mock := &k8stest.MockKubeClient{
+				GetFunc: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
+					if calls >= len(tc.gets) {
+						t.Fatalf("unexpected GetResource call %d", calls+1)
+					}
+					obj := tc.gets[calls]
+					calls++
+					if obj == nil {
+						return nil, apierrors.NewNotFound(PVGVR.GroupResource(), pvName)
+					}
+					return obj.DeepCopy(), nil
+				},
+			}
+			if tc.deleteConflict {
+				mock.DeleteErrs = map[string]error{"persistentvolumes": apierrors.NewConflict(PVGVR.GroupResource(), pvName, errors.New("UID precondition failed"))}
+			}
+			now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+			c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+			c.SetKubeClient(mock)
+			c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
+			sm := c.NewStorageManager(nil)
+			sm.Now = func() time.Time { return now }
+			err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("CheckExistingGatewayPV() = %v, want nil", err)
+				}
+			} else {
+				k8stest.AssertErrContains(t, err, tc.wantErr)
+			}
+			if calls != tc.wantGets {
+				t.Errorf("GetResource calls = %d, want %d", calls, tc.wantGets)
+			}
+		})
+	}
 }
 
 func TestStorageManager_KubernetesSkipsGCSFuseSidecar(t *testing.T) {
