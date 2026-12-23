@@ -29,7 +29,7 @@ vars:
   # configures /mnt/lssd RAID0 local NVMe, and enables irdma_health_check).
   compute_machine_type: h4d-highmem-192-lssd
   h4d_cluster_size: 0
-  h4d_max_nodes: 4
+  h4d_node_count_dynamic_max: 4
 
   # Provisioning model, select one, lack of selection will rely on on-demand capacity
   h4d_reservation_name: ""
@@ -115,7 +115,7 @@ deployment_groups:
       bandwidth_tier: gvnic_enabled
       machine_type: $(vars.compute_machine_type)
       node_count_static: $(vars.h4d_cluster_size)
-      node_count_dynamic_max: $(vars.h4d_max_nodes)
+      node_count_dynamic_max: $(vars.h4d_node_count_dynamic_max)
       enable_placement: false
       enable_spot_vm: $(vars.h4d_enable_spot_vm)
 

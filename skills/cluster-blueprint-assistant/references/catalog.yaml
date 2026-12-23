@@ -6546,13 +6546,13 @@ blueprints:
   workloads: [hpc]
   required_services: [compute.googleapis.com, iam.googleapis.com, storage.googleapis.com]
   vars:
-    burst_cluster_size: 0
-    burst_max_nodes: 16
     burst_subnet_cidr: 10.130.0.0/20
     compute_machine_type: h4d-highmem-192-lssd
     deployment_name: burst-cluster
+    h4d_cluster_size: 0
     h4d_dws_flex_enabled: false
     h4d_enable_spot_vm: false
+    h4d_node_count_dynamic_max: 16
     h4d_reservation_name: ""
     nfs_remote_mount: /exports/home
     nfs_server_ip: null
@@ -6609,7 +6609,7 @@ blueprints:
     h4d_cluster_size: 0
     h4d_dws_flex_enabled: false
     h4d_enable_spot_vm: false
-    h4d_max_nodes: 4
+    h4d_node_count_dynamic_max: 4
     h4d_reservation_name: ""
     primary_subnet_cidr: 10.128.0.0/20
     project_id: null

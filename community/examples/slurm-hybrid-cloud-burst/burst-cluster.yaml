@@ -32,8 +32,8 @@ vars:
   # Must be an H4D -lssd machine type (this blueprint attaches an IRDMA VPC,
   # configures /mnt/lssd RAID0 local NVMe, and enables irdma_health_check).
   compute_machine_type: h4d-highmem-192-lssd
-  burst_cluster_size: 0 # Dynamic cluster: 0 static nodes
-  burst_max_nodes: 16   # Autoscales up to 16 nodes on demand
+  h4d_cluster_size: 0             # Dynamic cluster: 0 static nodes
+  h4d_node_count_dynamic_max: 16  # Autoscales up to 16 nodes on demand
 
   # Provisioning model, select one, lack of selection will rely on on-demand capacity
   h4d_reservation_name: ""
@@ -115,8 +115,8 @@ deployment_groups:
       allow_automatic_updates: false
       bandwidth_tier: gvnic_enabled
       machine_type: $(vars.compute_machine_type)
-      node_count_static: $(vars.burst_cluster_size)
-      node_count_dynamic_max: $(vars.burst_max_nodes)
+      node_count_static: $(vars.h4d_cluster_size)
+      node_count_dynamic_max: $(vars.h4d_node_count_dynamic_max)
       enable_placement: false
       enable_spot_vm: $(vars.h4d_enable_spot_vm)
 
