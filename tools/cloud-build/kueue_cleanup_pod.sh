@@ -49,7 +49,12 @@ cleanup_pod() {
 		echo "      file: tools/cloud-build/daily-tests/ansible_playbooks/tasks/rescue_gcluster_failure.yml"
 	} >/workspace/cleanup-playbook.yml
 
-	ansible-playbook /workspace/cleanup-playbook.yml -e deployment_name="$DEPLOYMENT_NAME" -e workspace="/workspace" || true
+	local skip_triage_wait=false
+	if [ "$exit_code" -eq 130 ] || [ "$exit_code" -eq 143 ]; then
+		skip_triage_wait=true
+	fi
+
+	ansible-playbook /workspace/cleanup-playbook.yml -e deployment_name="$DEPLOYMENT_NAME" -e workspace="/workspace" -e project="${PROJECT_ID:-}" -e full_build_id="${BUILD_ID:-}" -e skip_triage_wait="$skip_triage_wait" || true
 
 	echo "Graceful cleanup finished."
 	exit "$exit_code"
