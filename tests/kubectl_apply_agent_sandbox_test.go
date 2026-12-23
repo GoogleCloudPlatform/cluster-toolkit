@@ -597,12 +597,17 @@ func TestKubectlApplyAgentSandboxValidationErrors(t *testing.T) {
 		{
 			name:       "version missing v prefix",
 			in:         agentSandboxEvalInput{install: boolPtr(true), version: strPtr("1.0.15")},
-			wantSubstr: "semantic version tag starting with 'v'",
+			wantSubstr: "release tag of v1.0.0 or later",
 		},
 		{
 			name:       "version invalid string",
 			in:         agentSandboxEvalInput{install: boolPtr(true), version: strPtr("latest")},
-			wantSubstr: "semantic version tag starting with 'v'",
+			wantSubstr: "release tag of v1.0.0 or later",
+		},
+		{
+			name:       "version before v1.0.0",
+			in:         agentSandboxEvalInput{install: boolPtr(true), version: strPtr("v0.5.6")},
+			wantSubstr: "release tag of v1.0.0 or later",
 		},
 		{
 			name:       "replicas zero",

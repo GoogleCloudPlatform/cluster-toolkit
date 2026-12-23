@@ -281,19 +281,19 @@ variable "agent_sandbox" {
 
   validation {
     condition     = try(var.agent_sandbox.version, null) == null || can(regex("^v([1-9][0-9]*)\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.]+)?$", var.agent_sandbox.version))
-    error_message = "agent_sandbox.version must be a valid semantic version tag starting with 'v' (e.g., 'v1.0.15')."
+    error_message = "agent_sandbox.version must be a release tag of v1.0.0 or later, starting with 'v' (e.g., 'v1.0.15')."
   }
 
   validation {
     condition = try(var.agent_sandbox.replicas, null) == null || (
-      coalesce(try(var.agent_sandbox.replicas, null), 1) >= 1 &&
-      floor(coalesce(try(var.agent_sandbox.replicas, null), 1)) == coalesce(try(var.agent_sandbox.replicas, null), 1)
+      var.agent_sandbox.replicas >= 1 &&
+      floor(var.agent_sandbox.replicas) == var.agent_sandbox.replicas
     )
     error_message = "agent_sandbox.replicas must be a positive integer (>= 1) or null."
   }
 
   validation {
-    condition     = try(var.agent_sandbox.manifest_url, null) == null || trimspace(coalesce(try(var.agent_sandbox.manifest_url, null), "")) == "" || startswith(coalesce(try(var.agent_sandbox.manifest_url, null), ""), "https://")
+    condition     = try(var.agent_sandbox.manifest_url, null) == null || trimspace(var.agent_sandbox.manifest_url) == "" || startswith(var.agent_sandbox.manifest_url, "https://")
     error_message = "agent_sandbox.manifest_url must be null, empty, or start with 'https://'."
   }
 
