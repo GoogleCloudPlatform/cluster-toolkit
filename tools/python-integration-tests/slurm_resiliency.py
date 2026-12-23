@@ -19,7 +19,6 @@
 
 import logging
 import subprocess
-import time
 
 import ssh
 import test
@@ -66,9 +65,9 @@ class SlurmResiliencyTest(test.SlurmTest):
 
         log.info(f"Deleting VM {node} of job {lost}")
         subprocess.run(
-            f"gcloud compute instances delete {node} --zone={self.deployment.zone} "
-            f"--project={self.deployment.project_id} --quiet",
-            shell=True, check=True)
+            ["gcloud", "compute", "instances", "delete", node, f"--zone={self.deployment.zone}",
+             f"--project={self.deployment.project_id}", "--quiet"],
+            check=True)
 
         wait_until(
             lambda: "Unbacked instance" in self.exec(f"sinfo -h -N -n {node} -o %E"),
@@ -100,7 +99,9 @@ class SlurmResiliencyTest(test.SlurmTest):
     def jobs_cancelled_during_resume(self):
         """Jobs cancelled while their nodes boot leave no VM and no node stuck in a power state."""
         self.submit("--array=1-6 -N 1 --wrap 'sleep 600'")
-        time.sleep(30)  # nodes are booting
+        wait_until(
+            lambda: any(s.endswith("#") for s in self.exec("sinfo -h -o %t").split()),
+            timeout=180, what="a node to start powering up", interval=5)
         self.cancel_all()
 
         wait_until(

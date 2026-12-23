@@ -63,10 +63,10 @@ def wait_until(check: Callable[[], bool], timeout: int, what: str, interval: int
 def compute_instances(deployment) -> List[str]:
     """Names of the compute VMs of the cluster. The controller and login nodes are left out."""
     prefix = cluster_name(deployment.deployment_name)
-    cmd = (
-        f"gcloud compute instances list --project={deployment.project_id} "
-        f"--filter='name~^{prefix}- AND NOT name~-controller AND NOT name~-slurm-login' "
-        "--format='value(name)'"
-    )
-    res = subprocess.run(cmd, shell=True, text=True, check=True, stdout=subprocess.PIPE)
+    cmd = [
+        "gcloud", "compute", "instances", "list", f"--project={deployment.project_id}",
+        f"--filter=name~^{prefix}- AND NOT name~-controller AND NOT name~-slurm-login",
+        "--format=value(name)",
+    ]
+    res = subprocess.run(cmd, text=True, check=True, stdout=subprocess.PIPE)
     return res.stdout.split()
