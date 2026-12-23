@@ -167,7 +167,7 @@ class _FakeRepo(unittest.TestCase):
         os.chmod(self.skill_script, 0o755)
         self.binary = fake_binary(os.path.join(self._tmp.name, "gcluster"), "linux_amd64")
         self.notices = os.path.join(self._tmp.name, "THIRD_PARTY_NOTICES.txt")
-        _write(self.notices, notices_for())
+        _write(self.notices, notices_for().encode("utf-8"))  # LF, like third_party_notices.py
 
     def binary_for(self, plat, name=None, **kw):
         return fake_binary(os.path.join(self._tmp.name, "bin", name or plat), plat, **kw)
