@@ -19,7 +19,7 @@ vars:
   deployment_name: burst-cluster
   region: us-central1
   zone: us-central1-a
-  # Non-overlapping CIDR ranges for Primary and Burst VPC peering
+  # Non-overlapping CIDR ranges for Primary and Burst VPC peering (must match in both blueprints)
   primary_subnet_cidr: "10.128.0.0/20"
   burst_subnet_cidr: "10.130.0.0/20"
   rdma_net_range: "192.168.128.0/18"
@@ -72,7 +72,7 @@ deployment_groups:
 
 - group: cluster
   modules:
-  # Mount Primary Cluster's Shared /home Storage across VPC peering / interconnect
+  # Mount Primary Cluster's shared /home NFS export over VPC peering
   - id: homefs
     source: modules/file-system/pre-existing-network-storage
     settings:
@@ -91,6 +91,7 @@ deployment_groups:
       enable_cloud_router: false
       enable_cloud_nat: false
       enable_internal_traffic: false
+      enable_iap_ssh_ingress: false
       subnetworks:
       - subnet_name: $(vars.deployment_name)-rdma-sub-0
         subnet_region: $(vars.region)
@@ -107,11 +108,13 @@ deployment_groups:
         mountpoint: /mnt/lssd
         permissions: "1777"
 
-  # Elastic Bursting Compute Nodeset (0 -> 16 nodes)
+  # Elastic Bursting Compute Nodeset (default 0 -> 16 nodes)
   - id: burst_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     use: [h4d_startup, network]
     settings:
+      # Unattended upgrades are disabled to prevent automatic daily updates which may lead to potential instability.
+      # For more details, see https://cloud.google.com/compute/docs/instances/create-hpc-vm#disable_automatic_updates
       allow_automatic_updates: false
       bandwidth_tier: gvnic_enabled
       machine_type: $(vars.compute_machine_type)
@@ -168,6 +171,8 @@ deployment_groups:
           mkdir -m 0755 -p "${SLURM_ROOT}/scripts"
 
           # enable the use of password-free sudo within Slurm jobs on all compute nodes
+          # feature is restricted to users with OS Admin Login IAM role
+          # https://cloud.google.com/iam/docs/understanding-roles#compute.osAdminLogin
           mkdir -p "${SLURM_ROOT}/prolog_slurmd.d"
           mkdir -p "${SLURM_ROOT}/epilog_slurmd.d"
           if curl "${CURL_OPTS[@]}" -o "${SLURM_ROOT}/scripts/sudo-oslogin" \
@@ -189,20 +194,15 @@ deployment_groups:
           fi
 
           # Demo-only: import Primary Cluster's master slurm.key from shared /home
-          KEY_SRC=""
+          KEY_SRC="/home/.shared_slurm.key"
           for i in {1..60}; do
-            [ -s /home/.shared_slurm.key ] && KEY_SRC="/home/.shared_slurm.key" && break
+            [ -s "$KEY_SRC" ] && break
             sleep 1
           done
-          if [ -z "$KEY_SRC" ]; then
+          if [ ! -s "$KEY_SRC" ]; then
             echo "ERROR: Primary Cluster slurm.key not found on /home within 60s" >&2
             exit 1
           fi
-          if ! getent passwd slurm >/dev/null; then
-            echo "ERROR: slurm user not found" >&2
-            exit 1
-          fi
-          mkdir -p /etc/slurm /var/spool/slurm /slurm/key_distribution
           for dst in /etc/slurm/slurm.key /var/spool/slurm/slurm.key /slurm/key_distribution/slurm.key; do
             install -o slurm -g slurm -m 400 "$KEY_SRC" "$dst"
           done
@@ -215,7 +215,8 @@ deployment_groups:
       machine_type: c3-standard-4
       disk_type: hyperdisk-balanced
       # Use hyperdisk-balanced for consistency with the rest of the cluster
-      # (module default is pd-ssd).
+      # (module default is pd-ssd); also persists /var/spool/slurm and slurm.key
+      # across controller re-creations.
       controller_state_disk:
         type: hyperdisk-balanced
         size: 50

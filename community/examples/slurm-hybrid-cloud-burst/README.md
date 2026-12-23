@@ -9,8 +9,8 @@ This directory contains the blueprints and deployment instructions for running *
   * Infrastructure deployment: Compute Engine, firewall, VPC Network Peering, Cloud Storage, and Service Account User permissions (for example, `roles/compute.networkAdmin`, `roles/compute.securityAdmin`, `roles/compute.instanceAdmin.v1`, `roles/storage.admin`, and `roles/iam.serviceAccountUser`).
   * User SSH & Slurm access: OS Login (`roles/compute.osLogin` or `roles/compute.osAdminLogin`), IAP tunnel access (`roles/iap.tunnelResourceAccessor`), and `roles/iam.serviceAccountUser` (required by OS Login on VMs with an attached service account) in **both** projects so SSH via `--tunnel-through-iap` works and POSIX UIDs/GIDs match across clusters. Both projects must be in the same Google Cloud organization for OS Login POSIX UIDs/GIDs to match; across different organizations, files written to shared `/home` from Burst will have mismatched ownership.
   * Default Compute Engine service account: Both blueprints attach `<PROJECT_NUMBER>-compute@developer.gserviceaccount.com` by default; in projects where default `roles/editor` grants are disabled (`iam.automaticIamGrantsForDefaultServiceAccounts`), grant that service account `roles/compute.instanceAdmin.v1`, `roles/iam.serviceAccountUser`, and `roles/storage.objectViewer` so `resume.py` can launch dynamic H4D nodes and VMs can fetch `startup-script` runners from GCS.
-* **Cluster Toolkit (`gcluster`)** built from this repository and `gcloud` authenticated.
-* **Cost**: Primary Cluster runs 1 `c3-standard-8` NFS server (2,560 GB Hyperdisk Balanced) and 2 `c3-standard-4` control/login nodes continuously, and scales dynamic `h4d-highmem-192-lssd` compute nodes from `0 -> 4` only while jobs are active (each with local NVMe SSD mounted at `/mnt/lssd` and an intra-cluster Cloud RDMA NIC). Burst Cluster runs 2 `c3-standard-4` control/login nodes continuously and scales dynamic `h4d-highmem-192-lssd` compute nodes from `0 -> 16` only while jobs are active (powered down after `SuspendTime`). You can override `h4d_cluster_size` or `h4d_node_count_dynamic_max` in either blueprint as needed.
+* **Cluster Toolkit (`gcluster`)** built from this repository and `gcloud` authenticated. Run the `./gcluster` commands below from the repository root (`test -x ./gcluster || make`).
+* **Cost**: Primary Cluster runs 1 `c3-standard-8` NFS server (2,560 GB Hyperdisk Balanced) and 2 `c3-standard-4` control/login nodes continuously, and scales dynamic `h4d-highmem-192-lssd` compute nodes from `0 -> 4` only while jobs are active (each with local NVMe SSD mounted at `/mnt/lssd` and an intra-cluster Cloud RDMA NIC). Burst Cluster runs 2 `c3-standard-4` control/login nodes continuously and scales dynamic `h4d-highmem-192-lssd` compute nodes from `0 -> 16` only while jobs are active (powered down after `SuspendTime`). You can override `h4d_cluster_size`, `h4d_node_count_dynamic_max`, `h4d_reservation_name`, `h4d_dws_flex_enabled` (see [DWS Flex Start for Slurm](../../../docs/slurm-dws-flex.md)), or `h4d_enable_spot_vm` in either blueprint as needed.
 
 > [!WARNING]
 > **Demo-Only Key Distribution**: For simplicity in this example, Primary Cluster copies `/etc/slurm/slurm.key` to `/home/.shared_slurm.key` on the shared NFS server (`community/modules/file-system/nfs-server`, which exports `/exports/home` to `*` with `no_root_squash`; network access is scoped by the VPC firewall rules). Because any VM permitted by the firewall can mount `/exports/home` with root access, treat this key-sharing mechanism as **demo/prototype only**. For production deployments, distribute `slurm.key` via Google Cloud Secret Manager or an out-of-band configuration management system.
@@ -26,7 +26,7 @@ The testbed deploys two autonomous Slurm clusters across two isolated GCP projec
 
 ```text
 ====================================================================================================
-                        PRIMARY CLUSTER: Primary Cluster (Project A)
+                        PRIMARY CLUSTER: Simulated On-Premises (Project A)
 ====================================================================================================
   [Project A] (VPC: primary-cluster-net, Subnet: 10.128.0.0/20)
   +---------------------------+                 +-------------------------------------+
@@ -136,7 +136,7 @@ gcloud compute ssh primary-controller \
 > [!IMPORTANT]
 > VPC Network Peering **must be configured in both directions** to become active in Google Cloud. Bi-directional connectivity is mandatory even if jobs are only submitted from Primary Cluster to Burst Cluster, because Burst Cluster nodes must initiate outbound connections to mount Primary Cluster's shared `/home` over NFS, communicate job states, and register Burst Cluster in Primary Cluster's `slurmdbd` (for `-M burst` cross-cluster dispatch).
 
-Create Burst Cluster **once** with the real `nfs_server_ip` and `primary_controller_ip`, deploy its `setup` VPC group, establish bidirectional VPC peering, and then deploy its `cluster` group:
+Create Burst Cluster **once** with the real `nfs_server_ip` and `primary_controller_ip`, then deploy its `setup` VPC group:
 
 ```bash
 # 1. Create Burst Cluster deployment directory and deploy its VPC (10.130.0.0/20):
@@ -149,7 +149,11 @@ zone=us-central1-a,\
 nfs_server_ip=${NFS_SERVER_IP},\
 primary_controller_ip=${PRIMARY_CTRL_IP}"
 ./gcluster deploy burst-cluster --only setup --auto-approve
+```
 
+Next, establish bidirectional VPC Network Peering between Project A and Project B:
+
+```bash
 # 2. Establish bidirectional VPC Network Peering:
 gcloud compute networks peerings create peer-a-to-b \
   --network=primary-cluster-net \
@@ -162,7 +166,11 @@ gcloud compute networks peerings create peer-b-to-a \
   --peer-project=<PROJECT_A_ID> \
   --peer-network=primary-cluster-net \
   --project=<PROJECT_B_ID>
+```
 
+After confirming both peering commands succeeded, deploy Burst Cluster's `cluster` group:
+
+```bash
 # 3. Deploy Burst Cluster compute, controller, and login infrastructure:
 ./gcluster deploy burst-cluster --only cluster --auto-approve
 ```

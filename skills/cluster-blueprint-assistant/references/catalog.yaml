@@ -6541,7 +6541,7 @@ blueprints:
 - path: community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml
   blueprint_name: burst-cluster
   scheduler: slurm
-  description: "Deploys a Multi-Cluster Slurm environment with Elastic Cloud Bursting across two autonomous projects in commercial Google Cloud Platform (GCP). Includes cross-cluster SAuth discovery, automatic compute node autoscaling on Burst Cluster..."
+  description: "Deploys a multi-cluster H4D Slurm environment with elastic cloud bursting across two GCP projects, featuring cross-cluster SAuth, dynamic burst autoscaling, and shared /home NFS over VPC peering."
   machine_types: [h4d-highmem-192-lssd]
   workloads: [hpc]
   required_services: [compute.googleapis.com, iam.googleapis.com, storage.googleapis.com]
@@ -6572,7 +6572,7 @@ blueprints:
     settings: [fs_type, local_mount, remote_mount, server_ip]
   - id: h4d-rdma-net
     source: modules/network/vpc
-    settings: [enable_cloud_nat, enable_cloud_router, enable_internal_traffic, mtu, network_name, network_profile, network_routing_mode, nic_type, subnetworks]
+    settings: [enable_cloud_nat, enable_cloud_router, enable_iap_ssh_ingress, enable_internal_traffic, mtu, network_name, network_profile, network_routing_mode, nic_type, subnetworks]
   - id: h4d_startup
     source: modules/scripts/startup-script
     settings: [install_ansible, local_ssd_filesystem, set_ofi_cloud_rdma_tunables]
@@ -6598,7 +6598,7 @@ blueprints:
 - path: community/examples/slurm-hybrid-cloud-burst/primary-cluster.yaml
   blueprint_name: primary-cluster
   scheduler: slurm
-  description: "Deploys a Multi-Cluster Slurm environment with Elastic Cloud Bursting across two autonomous projects in commercial Google Cloud Platform (GCP). Includes cross-cluster SAuth discovery, automatic compute node autoscaling on Burst Cluster..."
+  description: "Deploys a multi-cluster H4D Slurm environment with elastic cloud bursting across two GCP projects, featuring cross-cluster SAuth, dynamic burst autoscaling, and shared /home NFS over VPC peering."
   machine_types: [c3-standard-8, h4d-highmem-192-lssd]
   workloads: [hpc]
   required_services: [compute.googleapis.com, iam.googleapis.com, storage.googleapis.com]
@@ -6627,7 +6627,7 @@ blueprints:
     settings: [boot_disk_type, disk_size, local_mounts, machine_type, name, type]
   - id: h4d-rdma-net
     source: modules/network/vpc
-    settings: [enable_cloud_nat, enable_cloud_router, enable_internal_traffic, mtu, network_name, network_profile, network_routing_mode, nic_type, subnetworks]
+    settings: [enable_cloud_nat, enable_cloud_router, enable_iap_ssh_ingress, enable_internal_traffic, mtu, network_name, network_profile, network_routing_mode, nic_type, subnetworks]
   - id: h4d_startup
     source: modules/scripts/startup-script
     settings: [install_ansible, local_ssd_filesystem, set_ofi_cloud_rdma_tunables]
