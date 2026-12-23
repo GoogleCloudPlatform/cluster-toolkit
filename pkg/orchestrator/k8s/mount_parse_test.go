@@ -24,7 +24,7 @@ import (
 )
 
 func TestParseSingleVolume(t *testing.T) {
-	sm := &StorageManager{}
+	sm := &StorageManager{cloud: &stubCustomCloudMounts{schemes: defaultCloudMountSchemes}}
 
 	tests := []struct {
 		name        string
@@ -901,7 +901,7 @@ func TestInlineAttributes_AcceptedWithoutProfile(t *testing.T) {
 }
 
 func TestInlineAttributes_ProfileOnlyKeyIsWarnedNotRejected(t *testing.T) {
-	sm := &StorageManager{}
+	sm := &StorageManager{cloud: &stubCustomCloudMounts{schemes: defaultCloudMountSchemes}}
 
 	infos, manifests, err := sm.ProcessMounts(
 		[]string{"gs://my-bucket;/data;attributes=anywhereCacheZones=us-central1-a,us-central1-b"},
@@ -1151,5 +1151,42 @@ func TestCanonicalizeOnlyDirMountOptions(t *testing.T) {
 		if pm.Options != tc.wantOpts {
 			t.Errorf("parseSingleVolume(%q).Options = %q, want %q", tc.mount, pm.Options, tc.wantOpts)
 		}
+	}
+}
+
+func TestStorageManager_CustomCloudMountsSchemeParsing(t *testing.T) {
+	sm := &StorageManager{cloud: &stubCustomCloudMounts{schemes: []string{" s3:// ", "s3://", "", "nfs://"}}}
+	pm, err := sm.ParseSingleVolume("s3://my-bucket;/data")
+	if err != nil || pm.Src != "s3://my-bucket" || pm.Dest != "/data" {
+		t.Fatalf("ParseSingleVolume(s3://) = (%+v, %v), want src=s3://my-bucket dest=/data", pm, err)
+	}
+	if sm.isCloudMountSource("nfs://10.0.0.1/export") {
+		t.Errorf("isCloudMountSource(nfs://) = true, want false even if backend lists nfs://")
+	}
+
+	errCases := []struct {
+		name    string
+		cloud   CloudMounts
+		input   string
+		wantSub string
+	}{
+		{"nil cloud backend advertises nfs:// only", nil, "pvc://claim;/data", "Only nfs:// scheme is supported."},
+		{"nil cloud backend does not hint gs:// is supported", nil, "gs://my-bucket", "Expected format: <src>;<dest>"},
+		{"nil cloud backend missing nfs:// destination", nil, "nfs://10.0.0.1/export", "Missing destination."},
+		{"missing destination for custom scheme", &stubCustomCloudMounts{schemes: []string{"s3://"}}, "s3://my-bucket", "Missing destination."},
+		{"deduplicated 2-scheme list", &stubCustomCloudMounts{schemes: []string{" s3:// ", "s3://", "", "nfs://"}}, "pvc://claim;/data", "Only s3:// and nfs:// schemes are supported."},
+		{"0-scheme backend uses singular grammar", &stubCustomCloudMounts{schemes: []string{}}, "pvc://claim;/data", "Only nfs:// scheme is supported."},
+		{"3-scheme backend uses Oxford comma", &stubCustomCloudMounts{schemes: []string{"s3://", "az://"}}, "pvc://claim;/data", "Only s3://, az://, and nfs:// schemes are supported."},
+		{"GCS-only profile rejected on custom scheme", &stubCustomCloudMounts{schemes: []string{"s3://"}}, "s3://my-bucket;/data;profile=training", "profile="},
+		{"GCS-only options rejected on custom scheme", &stubCustomCloudMounts{schemes: []string{"s3://"}}, "s3://my-bucket;/data;options=implicit-dirs", "options="},
+		{"GCS-only attributes rejected on custom scheme", &stubCustomCloudMounts{schemes: []string{"s3://"}}, "s3://my-bucket;/data;attributes=k=v", "attributes="},
+	}
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sm := &StorageManager{cloud: tc.cloud}
+			if _, err := sm.ParseSingleVolume(tc.input); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Errorf("ParseSingleVolume(%q) err = %v, want substring %q", tc.input, err, tc.wantSub)
+			}
+		})
 	}
 }
