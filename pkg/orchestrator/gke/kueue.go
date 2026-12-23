@@ -97,12 +97,7 @@ func (g *GKEOrchestrator) ensureLocalQueueNonInteractive(localQueue, ns string, 
 		return fmt.Errorf("no LocalQueues exist in namespace %q and failed to inspect ClusterQueues in non-interactive mode: %w", ns, err)
 	}
 	if canAutoCreateDefaultQueues(clusterQueues) {
-		if len(clusterQueues) == 0 {
-			if detected, reason := g.checkDynamicSlicingViaGKE(); detected {
-				return fmt.Errorf("no LocalQueues exist in namespace %q and no ClusterQueues were found, but automatic default ClusterQueue creation is blocked because the cluster is set up for Dynamic-Slicing (%s) and requires custom topology and admission check configuration. Create the Dynamic-Slicing ClusterQueue and a LocalQueue in namespace %q manually, or set %s=1 to submit without Kueue (the job is then not queued and Kueue quotas are not enforced)", ns, reason, ns, k8s.DisableKueueEnvVar)
-			}
-			logging.Info("No ClusterQueues found; automatically creating default ClusterQueue and LocalQueue '%s' in namespace '%s' (non-interactive mode).", localQueue, ns)
-		} else {
+		if len(clusterQueues) > 0 {
 			logging.Info("Only default ClusterQueue '%s' found; automatically creating LocalQueue '%s' in namespace '%s' (non-interactive mode).", k8s.DefaultClusterQueue, localQueue, ns)
 		}
 		return g.createDefaultQueues(localQueue, ns)
@@ -150,7 +145,10 @@ func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 	}
 
 	if !cqExists {
-		logging.Info("Creating default ClusterQueue and LocalQueue...")
+		if detected, reason := g.checkDynamicSlicingViaGKE(); detected {
+			return fmt.Errorf("LocalQueue %q does not exist in namespace %q and default ClusterQueue creation is blocked because the cluster is set up for Dynamic-Slicing (%s) and requires custom topology and admission check configuration. Create the Dynamic-Slicing ClusterQueue and a LocalQueue in namespace %q manually, or set %s=1 to submit without Kueue (the job is then not queued and Kueue quotas are not enforced)", localQueueName, ns, reason, ns, k8s.DisableKueueEnvVar)
+		}
+		logging.Info("Creating default ClusterQueue and LocalQueue '%s' in namespace '%s'...", localQueueName, ns)
 		if err := g.ensureResourceFlavors(); err != nil {
 			return err
 		}
