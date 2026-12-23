@@ -257,6 +257,79 @@ variable "k8s_aibom" {
   default = {}
 }
 
+variable "agent_sandbox" {
+  description = "Install [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) from upstream release manifests."
+  type = object({
+    install           = optional(bool, false)
+    version           = optional(string, "v1.0.15")
+    extensions        = optional(bool, true)
+    replicas          = optional(number, 1)
+    controller_cpu    = optional(string, null)
+    controller_memory = optional(string, null)
+    node_selector     = optional(map(string), {})
+    tolerations = optional(list(object({
+      key      = optional(string, null)
+      operator = optional(string, null)
+      value    = optional(string, null)
+      effect   = optional(string, null)
+    })), [])
+    extra_args   = optional(list(string), [])
+    manifest_url = optional(string, null)
+    dependencies = optional(list(string), [])
+  })
+  default = {}
+
+  validation {
+    condition     = try(var.agent_sandbox.version, null) == null || can(regex("^v([1-9][0-9]*)\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.]+)?$", var.agent_sandbox.version))
+    error_message = "agent_sandbox.version must be a valid semantic version tag starting with 'v' (e.g., 'v1.0.15')."
+  }
+
+  validation {
+    condition = try(var.agent_sandbox.replicas, null) == null || (
+      coalesce(try(var.agent_sandbox.replicas, null), 1) >= 1 &&
+      floor(coalesce(try(var.agent_sandbox.replicas, null), 1)) == coalesce(try(var.agent_sandbox.replicas, null), 1)
+    )
+    error_message = "agent_sandbox.replicas must be a positive integer (>= 1) or null."
+  }
+
+  validation {
+    condition     = try(var.agent_sandbox.manifest_url, null) == null || trimspace(coalesce(try(var.agent_sandbox.manifest_url, null), "")) == "" || startswith(coalesce(try(var.agent_sandbox.manifest_url, null), ""), "https://")
+    error_message = "agent_sandbox.manifest_url must be null, empty, or start with 'https://'."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in(try(var.agent_sandbox.tolerations, null) != null ? var.agent_sandbox.tolerations : []) :
+      t.operator == null || contains(["Equal", "Exists"], t.operator)
+    ])
+    error_message = "Each agent_sandbox.tolerations entry must have operator 'Equal', 'Exists', or null."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in(try(var.agent_sandbox.tolerations, null) != null ? var.agent_sandbox.tolerations : []) :
+      t.effect == null || t.effect == "" || contains(["NoSchedule", "PreferNoSchedule", "NoExecute"], t.effect)
+    ])
+    error_message = "Each agent_sandbox.tolerations entry must have a Kubernetes effect ('NoSchedule', 'PreferNoSchedule', 'NoExecute'), empty string, or null (not GKE taint spellings such as 'NO_SCHEDULE')."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in(try(var.agent_sandbox.tolerations, null) != null ? var.agent_sandbox.tolerations : []) :
+      !(t.operator == "Exists" && t.value != null && t.value != "")
+    ])
+    error_message = "agent_sandbox.tolerations entries with operator 'Exists' must not set a non-empty value."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in(try(var.agent_sandbox.tolerations, null) != null ? var.agent_sandbox.tolerations : []) :
+      !((t.key == null || t.key == "") && t.operator != "Exists")
+    ])
+    error_message = "agent_sandbox.tolerations entries with an empty or omitted key must set operator to 'Exists'."
+  }
+}
+
 variable "gpu_operator" {
   description = "Install [GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/getting-started.html) which uses the [Kubernetes operator](https://kubernetes.io/docs/concepts/extend-kubernetes/operator/) to automate the management of all NVIDIA software components needed to provision GPU."
   type = object({

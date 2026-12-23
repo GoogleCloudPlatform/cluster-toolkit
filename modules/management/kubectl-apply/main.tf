@@ -103,6 +103,7 @@ locals {
 
   install_cert_manager             = try(var.cert_manager.install, false)
   install_k8s_aibom                = try(var.k8s_aibom.install, false)
+  install_agent_sandbox            = coalesce(try(var.agent_sandbox.install, null), false)
   install_jobset                   = try(var.jobset.install, false)
   install_gpu_operator             = try(var.gpu_operator.install, false)
   install_nvidia_dra_driver        = try(var.nvidia_dra_driver.install, false)
@@ -237,6 +238,90 @@ module "install_k8s_aibom" {
   ])
   dependencies = var.system_node_pool_id != null ? [var.system_node_pool_id] : []
   depends_on   = [var.gke_cluster_exists, module.install_k8s_aibom_crds, module.configure_kueue]
+}
+
+locals {
+  agent_sandbox_version    = coalesce(try(var.agent_sandbox.version, null), "v1.0.15")
+  agent_sandbox_extensions = coalesce(try(var.agent_sandbox.extensions, null), true)
+  agent_sandbox_manifest_url = (
+    try(var.agent_sandbox.manifest_url, null) != null && trimspace(var.agent_sandbox.manifest_url) != "" ?
+    trimspace(var.agent_sandbox.manifest_url) :
+    "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${local.agent_sandbox_version}/${local.agent_sandbox_extensions ? "sandbox-with-extensions.yaml" : "sandbox.yaml"}"
+  )
+
+  agent_sandbox_node_selector = coalesce(try(var.agent_sandbox.node_selector, null), tomap({}))
+
+  agent_sandbox_user_tolerations = [
+    for t in coalesce(try(var.agent_sandbox.tolerations, null), []) :
+    tomap({ for tk, tv in t : tk => tv if tv != null })
+  ]
+
+  agent_sandbox_tolerations = (
+    length(local.agent_sandbox_user_tolerations) > 0 || length(local.agent_sandbox_node_selector) > 0 ?
+    local.agent_sandbox_user_tolerations :
+    [tomap({
+      key      = "components.gke.io/gke-managed-components"
+      operator = "Equal"
+      value    = "true"
+      effect   = "NoSchedule"
+    })]
+  )
+
+  agent_sandbox_controller_cpu    = try(var.agent_sandbox.controller_cpu, null)
+  agent_sandbox_controller_memory = try(var.agent_sandbox.controller_memory, null)
+  agent_sandbox_resources = local.agent_sandbox_controller_cpu != null || local.agent_sandbox_controller_memory != null ? {
+    requests = merge(
+      local.agent_sandbox_controller_cpu != null ? { cpu = local.agent_sandbox_controller_cpu } : {},
+      local.agent_sandbox_controller_memory != null ? { memory = local.agent_sandbox_controller_memory } : {}
+    )
+    limits = merge(
+      local.agent_sandbox_controller_cpu != null ? { cpu = local.agent_sandbox_controller_cpu } : {},
+      local.agent_sandbox_controller_memory != null ? { memory = local.agent_sandbox_controller_memory } : {}
+    )
+  } : {}
+
+  agent_sandbox_config_values = !local.install_agent_sandbox ? "" : yamlencode({
+    replicas     = try(var.agent_sandbox.replicas, null)
+    nodeSelector = local.agent_sandbox_node_selector
+    tolerations  = local.agent_sandbox_tolerations
+    resources    = local.agent_sandbox_resources
+    extraArgs    = coalesce(try(var.agent_sandbox.extra_args, null), [])
+  })
+}
+
+data "http" "agent_sandbox_manifest" {
+  count = local.install_agent_sandbox ? 1 : 0
+  url   = local.agent_sandbox_manifest_url
+
+  lifecycle {
+    postcondition {
+      condition     = self.status_code == 200
+      error_message = "Failed to download agent-sandbox manifest from ${self.url}: HTTP ${self.status_code}."
+    }
+  }
+}
+
+module "install_agent_sandbox" {
+  source           = "./helm_install"
+  count            = local.install_agent_sandbox ? 1 : 0
+  release_name     = "agent-sandbox"
+  chart_name       = "${path.module}/agent-sandbox-chart"
+  chart_version    = "0.1.0"
+  namespace        = "agent-sandbox-system"
+  create_namespace = true
+  wait             = true
+  atomic           = true
+  cleanup_on_fail  = true
+  timeout          = 600
+  values_yaml = compact([
+    local.agent_sandbox_config_values,
+    local.install_agent_sandbox ? yamlencode({ upstreamManifest = data.http.agent_sandbox_manifest[0].response_body }) : "",
+  ])
+  dependencies = concat(
+    var.system_node_pool_id != null ? [var.system_node_pool_id] : [],
+    coalesce(try(var.agent_sandbox.dependencies, null), []),
+  )
+  depends_on = [var.gke_cluster_exists]
 }
 
 locals {
