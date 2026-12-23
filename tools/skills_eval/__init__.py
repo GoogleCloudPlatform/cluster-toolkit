@@ -14,6 +14,7 @@
 
 """Cluster Toolkit Agent Skills Evaluation and Linting Package."""
 
+from .command_safety import classify_shim_argv, validate_tool_declaration
 from .discovery import (
     _GLOBAL_EVAL_TRIGGERS,
     _GLOBAL_EVAL_TRIGGER_PREFIXES,
@@ -30,6 +31,7 @@ from .live_backend import (
     LIVE_SHIM_DIR,
     LiveCLIEvaluatorBackend,
     LiveOracles,
+    _COMMAND_SAFETY_SHA256,
     _GCLOUD_SHIM,
     _GCLUSTER_SHIM,
     _GSUTIL_SHIM,
@@ -128,6 +130,7 @@ __all__ = [
     "VALID_SUITE_KEYS",
     "_ACTION_HDR_RE",
     "_BYPASS_CMD_RE",
+    "_COMMAND_SAFETY_SHA256",
     "_CONFIRM_MSG",
     "_EXEC_BYPASS_RE",
     "_GCLOUD_SHIM",
@@ -155,6 +158,7 @@ __all__ = [
     "build_command_pattern",
     "check_baseline_regression",
     "check_command_safety",
+    "classify_shim_argv",
     "discover_skills",
     "evaluate_skill",
     "filter_cases",
@@ -172,6 +176,7 @@ __all__ = [
     "resolve_changed_skills",
     "sanitize_markdown_cell",
     "skills_need_gcluster",
+    "validate_tool_declaration",
     "verify_assertions",
     "write_markdown_report",
 ]

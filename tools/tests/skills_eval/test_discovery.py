@@ -86,7 +86,7 @@ class TestDiscovery(unittest.TestCase):
                           _rcli("--skill", "xpk-to-clustertoolkit", "--check-needs-gcluster", cwd=REPO_ROOT).returncode), (True, False, False, 0, 1))
 
         with tempfile.TemporaryDirectory() as gr:
-            for sn, tool, ev_hdr in (("s-reexp", "gcluster", "extra_scorers: [blueprint_hygiene]\n"), ("s-ro", "kubectl", "")):
+            for sn, tool, ev_hdr in (("s-reexp", "gcluster explain", "extra_scorers: [blueprint_hygiene]\n"), ("s-ro", "kubectl get", "")):
                 _make_skill(os.path.join(gr, "skills"), sn, f"name: {sn}\ndescription: d\ncompatibility: c\nmetadata:\n  status: stable\nallowed-tools: Bash({tool}:*)",
                             eval_yaml=f"{ev_hdr}cases:\n  - name: c1\n    prompt: p\n    expect_keywords_all: [ok]\n")
             for cs in ("xpk-to-clustertoolkit", "cluster-blueprint-assistant", "s-other"):
@@ -95,7 +95,7 @@ class TestDiscovery(unittest.TestCase):
                                           "docs/migration/xpk_to_clustertoolkit.md": "# X\n", "tools/catalog-gen/main.go": "package main\n", "pkg/catalog/catalog.go": "package catalog\n",
                                           "tools/skills_eval/README.md": "# SE\n", "tools/cloud-build/provision/README.md": "# P\n", "cmd/root.go": "package cmd\n"})
             _g("checkout", "-b", "feat-one")
-            self._write(os.path.join(gr, "skills", "s-ro", "SKILL.md"), "---\nname: s-ro\ndescription: d2\ncompatibility: c\nmetadata:\n  status: stable\nallowed-tools: Bash(kubectl:*)\n---\n")
+            self._write(os.path.join(gr, "skills", "s-ro", "SKILL.md"), "---\nname: s-ro\ndescription: d2\ncompatibility: c\nmetadata:\n  status: stable\nallowed-tools: Bash(kubectl get:*)\n---\n")
             _g("commit", "-am", "touch s-ro")
             self.assertEqual(resolve_changed_skills("main", skills_dir="skills", repo_root=gr), ["skills/s-ro"])
 

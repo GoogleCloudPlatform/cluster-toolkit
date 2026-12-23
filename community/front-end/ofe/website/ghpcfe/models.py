@@ -418,6 +418,13 @@ class Filesystem(CloudResource):
     name = models.CharField(
         max_length=40,
         help_text="Enter a name for the file system",
+        validators=[
+            RFC1035Validator(
+                40,
+                "Filesystem Name must be RFC1035 Compliant (lower case, "
+                "alphanumeric and hyphens only)",
+            )
+        ],
     )
     internal_name = models.CharField(
         max_length=40,

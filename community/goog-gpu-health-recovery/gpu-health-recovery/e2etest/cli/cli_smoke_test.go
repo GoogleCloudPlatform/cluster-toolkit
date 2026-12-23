@@ -57,17 +57,21 @@ const (
 	// The directory of hvFixture files, under the module root.
 	cliHVFixtureDir = "spec/plugin/dsx_hv/testdata"
 
-	// cliHVAllPass is the output health-validation toolkit/v0.3.2 gives when
+	// cliHVAllPass is the output health-validation v0.4.0-rc.1 gives when
 	// every check passes. The tool exits 0 with it.
-	cliHVAllPass = "v032_clean_default_run.json"
+	cliHVAllPass = "v040_gb300_clean.json"
 
-	// cliHVAllFail is a checked-in output of health-validation toolkit/v0.3.2
+	// cliHVAllFail is a checked-in output of health-validation v0.4.0-rc.1
 	// in which checks fail. The tool exits 1 with it, which still means it
 	// produced a verdict.
-	cliHVAllFail = "v032_kmsg_all_fail.json"
+	cliHVAllFail = "v040_gb300_all_fail.json"
+
+	// cliHVCheckConfig is the health-validation configuration that
+	// dsx-hv-plugin needs next to its executable, under the module root.
+	cliHVCheckConfig = "spec/plugin/dsx_hv/dsx-hv-plugin.health-validation.yaml"
 
 	// cliHVVersion is what the fake prints for `version --short`.
-	cliHVVersion = "health-validation v0.3.2 (commit 70d8418)\n"
+	cliHVVersion = "v0.4.0\n"
 
 	// The node identity flags. The all-PASS output reports the gb300 power
 	// limit, so the runs use that platform.
@@ -287,9 +291,11 @@ func (e *cliEnv) installPlugins(t *testing.T, fakes cliFakes) {
 
 	// dsx-hv-plugin and gce-emergent-maintenance-plugin read their plugin
 	// configs from next to their own executables, so the binaries are copied
-	// in, never symlinked. The other three plugins take no plugin config.
+	// in, never symlinked. dsx-hv-plugin also needs the check config that
+	// make install puts there. The other three plugins take no plugin config.
 	cliCopy(t, hvRunner, filepath.Join(e.pluginDir, "dsx-hv-plugin"), 0o755)
 	cliWriteJSON(t, filepath.Join(e.pluginDir, "dsx-hv-plugin.config.json"), map[string]string{"health_validation_path": hvPath})
+	cliCopy(t, cliAbs(t, testutil.RootPath(cliHVCheckConfig)), filepath.Join(e.pluginDir, filepath.Base(cliHVCheckConfig)), 0o644)
 	cliCopy(t, emPlugin, filepath.Join(e.pluginDir, "gce-emergent-maintenance-plugin"), 0o755)
 	cliWriteJSON(t, filepath.Join(e.pluginDir, "gce-emergent-maintenance-plugin.config.json"), map[string]string{"metadata_host": mds.Addr()})
 	cliCopy(t, rnrFormatter, filepath.Join(e.pluginDir, "gce-report-faulty-plugin"), 0o755)

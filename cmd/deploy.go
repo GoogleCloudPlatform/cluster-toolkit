@@ -26,7 +26,6 @@ import (
 	"hpc-toolkit/pkg/shell"
 	"hpc-toolkit/pkg/validators"
 	"os"
-	"path/filepath"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -122,8 +121,8 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 		checkErr(createGcsBucketsIfMissing(runCtx, withSelectedGroups(bp)), ctx)
 	}
 
-	checkErr(validateRuntimeDependencies(deplRoot, groups), ctx)
 	checkErr(shell.ValidateDeploymentDirectory(groups, deplRoot), ctx)
+	checkErr(validateRuntimeDependencies(deplRoot, groups), ctx)
 
 	for ig, group := range groups {
 		checkErr(shell.NormalizeCancelErr(runCtx, nil), ctx)
@@ -132,7 +131,8 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 			continue
 		}
 
-		groupDir := filepath.Join(deplRoot, string(group.Name))
+		groupDir, err := modulewriter.GroupDir(deplRoot, group.Name)
+		checkErr(err, ctx)
 		checkErr(shell.ImportInputs(groupDir, artDir, bp), ctx)
 
 		switch group.Kind() {
@@ -140,7 +140,8 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 			// Packer groups are enforced to have length 1
 			subPath, e := modulewriter.DeploymentSource(group.Modules[0])
 			checkErr(e, ctx)
-			moduleDir := filepath.Join(groupDir, subPath)
+			moduleDir, e := modulewriter.ConfinedPath(groupDir, subPath)
+			checkErr(e, ctx)
 			checkErr(wrapDeployErr(deployPackerGroup(runCtx, moduleDir, getApplyBehavior()), groupDir), ctx)
 		case config.TerraformKind:
 			checkErr(wrapDeployErr(deployTerraformGroupFunc(runCtx, groupDir, artDir, getApplyBehavior(), getOutputFormat()), groupDir), ctx)
@@ -193,8 +194,10 @@ func validateRuntimeDependencies(deplDir string, groups []config.Group) error {
 		case config.PackerKind:
 			err = shell.ConfigurePacker()
 		case config.TerraformKind:
-			groupDir := filepath.Join(deplDir, string(group.Name))
-			_, err = shell.ConfigureTerraform(groupDir)
+			var groupDir string
+			if groupDir, err = modulewriter.GroupDir(deplDir, group.Name); err == nil {
+				_, err = shell.ConfigureTerraform(groupDir)
+			}
 		default:
 			err = config.BpError{
 				Path: config.Root.Groups.At(ig).Name,

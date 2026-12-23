@@ -16,6 +16,8 @@
 - name: Ensure nvidia grid drivers and other binaries are installed
   hosts: localhost
   become: true
+  environment:
+    DEBIAN_FRONTEND: noninteractive
   vars:
     dist_settings:
       bullseye:

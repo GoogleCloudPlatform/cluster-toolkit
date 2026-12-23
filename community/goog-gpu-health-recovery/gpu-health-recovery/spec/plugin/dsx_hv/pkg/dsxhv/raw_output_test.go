@@ -66,10 +66,10 @@ func decodeRawOutput(t *testing.T, s string) decodedRawOutput {
 func TestBuildRawOutputVerdict(t *testing.T) {
 	// The checked-in outputs are embedded unmodified: same key order, exact
 	// number literals, all vendor evaluation fields and gpu_compute_apps.
-	for _, name := range []string{"v032_clean_default_run", "v032_kmsg_all_fail"} {
+	for _, name := range []string{"v040_gb300_clean", "v040_gb300_all_fail", "v040_vr_clean"} {
 		t.Run(name, func(t *testing.T) {
 			stdout := readRepoFile(t, testdataDir+"/"+name+".json")
-			s, err := buildRawOutput(stdout, true, verdictCatalogVersion(stdout), "0.3.2")
+			s, err := buildRawOutput(stdout, true, verdictCatalogVersion(stdout), "v0.4.0")
 			if err != nil {
 				t.Fatalf("buildRawOutput() error = %v", err)
 			}
@@ -77,8 +77,8 @@ func TestBuildRawOutputVerdict(t *testing.T) {
 			if diff := cmp.Diff(tokens(t, stdout), tokens(t, w.NodeVerdict)); diff != "" {
 				t.Errorf("node_verdict differs from stdout (-stdout +node_verdict):\n%s", diff)
 			}
-			if w.ToolInfo.CatalogVersion == "" || w.ToolInfo.BinaryVersion != "0.3.2" {
-				t.Errorf("tool_info = %+v, want the catalog version and binary_version 0.3.2", w.ToolInfo)
+			if w.ToolInfo.CatalogVersion == "" || w.ToolInfo.BinaryVersion != "v0.4.0" {
+				t.Errorf("tool_info = %+v, want the catalog version and binary_version v0.4.0", w.ToolInfo)
 			}
 		})
 	}
@@ -106,7 +106,7 @@ func TestBuildRawOutputNoVerdict(t *testing.T) {
 		want any
 	}{
 		// No verdict keeps stdout as a JSON string, even when it is valid JSON.
-		{name: "exit 2 with valid-looking JSON", stdout: `{"schema_version":"0.3"}`, want: `{"schema_version":"0.3"}`},
+		{name: "exit 2 with valid-looking JSON", stdout: `{"schema_version":"0.7"}`, want: `{"schema_version":"0.7"}`},
 		{name: "invalid JSON", stdout: "not json\n", want: "not json\n"},
 		{name: "invalid JSON flagged as verdict", stdout: `{"truncated"`, verdict: true, want: `{"truncated"`},
 		// Empty stdout encodes as null.
@@ -114,7 +114,7 @@ func TestBuildRawOutputNoVerdict(t *testing.T) {
 		{name: "empty flagged as verdict", stdout: "", verdict: true, want: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := buildRawOutput([]byte(tc.stdout), tc.verdict, "dev", "0.3.2")
+			s, err := buildRawOutput([]byte(tc.stdout), tc.verdict, "dev", "v0.4.0")
 			if err != nil {
 				t.Fatalf("buildRawOutput() error = %v", err)
 			}
@@ -126,8 +126,8 @@ func TestBuildRawOutputNoVerdict(t *testing.T) {
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("node_verdict diff (-want +got):\n%s", diff)
 			}
-			if w.ToolInfo != (toolInfo{BinaryVersion: "0.3.2"}) {
-				t.Errorf("tool_info = %+v, want empty catalog_version and binary_version 0.3.2", w.ToolInfo)
+			if w.ToolInfo != (toolInfo{BinaryVersion: "v0.4.0"}) {
+				t.Errorf("tool_info = %+v, want empty catalog_version and binary_version v0.4.0", w.ToolInfo)
 			}
 		})
 	}

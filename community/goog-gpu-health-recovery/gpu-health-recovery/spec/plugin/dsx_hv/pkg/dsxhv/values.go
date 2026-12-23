@@ -35,7 +35,7 @@ var directValues = map[string][]string{
 	"numa_node_count":              {"numa_node_count"},
 	"gpu_average_power_draw":       {"average_power_draw_w"},
 	"gpu_power_limit":              {"power_limit_w", "enforced_power_limit_w"},
-	"gpu_power_state":              {"gpu_pstate"},
+	"gpu_performance_state":        {"gpu_pstate"},
 	"gpu_sensor_throttle":          {"hw_slowdown", "hw_thermal_slowdown", "hw_power_brake_slowdown"},
 	"gpu_count":                    {"gpu_count"},
 	"nvlink_active":                {"inactive_count"},
@@ -65,23 +65,49 @@ const (
 )
 
 // XID checks. Each evaluated XID check emits its count map narrowed to its
-// own key, with an explicit 0 when the key was not observed.
+// own keys, with an explicit 0 for a key that was not observed.
 var (
 	// criticalXIDCodes are the gpu_xid_<code> checks evaluated on xid_counts.
-	criticalXIDCodes = []string{"46", "48", "62", "64", "79", "95", "109", "110", "119", "120", "140", "142", "143", "155", "156", "158"}
+	criticalXIDCodes = []string{"46", "48", "62", "64", "79", "95", "109", "110", "119", "120", "140", "142", "143", "151", "155", "156", "158", "159"}
 	// nvlink5XIDCodes are the gpu_xid_<code> checks evaluated on
 	// fatal_xid_counts (only the fatal criterion is currently evaluated).
 	nvlink5XIDCodes = []string{"144", "145", "146", "147", "148", "149", "150"}
+	// nvlink5SubXIDCodes are the critical gpu_xid_149_<subcode> checks, each
+	// evaluated on sub_xid_code_counts under the uppercase hex key
+	// "149.<SUBCODE>" (health-validation lowercases the check ID and formats
+	// the map key with %X, so gpu_xid_149_2a reads "149.2A"). A fatal Xid 149
+	// of one of these subtypes also fails gpu_xid_149.
+	nvlink5SubXIDCodes = []string{"1", "2", "4", "a", "f", "10", "11", "12", "15", "16", "20", "21", "22", "23", "24", "25", "2a", "2b"}
+	// recoveryActionCodes are the recovery_action_counts keys gpu_xid_154 is
+	// evaluated on: the recovery actions that disrupt the GPU or the node
+	// (GPU Reset, OS Reboot, Drain P2P, Drain and Reset, Bus Reset, System
+	// Reboot). None (0x0) and actions health-validation only warns about are
+	// left out.
+	recoveryActionCodes = []string{"0x1", "0x2", "0x3", "0x4", "0x6", "0x7"}
 )
 
 const (
-	xidCountsKey      = "xid_counts"
-	fatalXIDCountsKey = "fatal_xid_counts"
+	xidCountsKey            = "xid_counts"
+	fatalXIDCountsKey       = "fatal_xid_counts"
+	subXIDCodeCountsKey     = "sub_xid_code_counts"
+	recoveryActionCountsKey = "recovery_action_counts"
+
+	// recoveryActionCheck is the check evaluated on recovery_action_counts.
+	recoveryActionCheck = "gpu_xid_154"
 )
 
 var (
 	criticalXIDChecks = xidChecks(criticalXIDCodes)
 	nvlink5XIDChecks  = xidChecks(nvlink5XIDCodes)
+	// nvlink5SubXIDChecks maps the lowercase check ID gpu_xid_149_<subcode> to
+	// its uppercase hex sub_xid_code_counts key, "149.<SUBCODE>".
+	nvlink5SubXIDChecks = func() map[string]string {
+		m := make(map[string]string, len(nvlink5SubXIDCodes))
+		for _, c := range nvlink5SubXIDCodes {
+			m["gpu_xid_149_"+c] = "149." + strings.ToUpper(c)
+		}
+		return m
+	}()
 )
 
 // xidChecks maps the check ID gpu_xid_<code> to <code> for each code.
@@ -108,6 +134,27 @@ func emittedValueNames() map[string][]string {
 	}
 	for id := range nvlink5XIDChecks {
 		m[id] = []string{fatalXIDCountsKey}
+	}
+	for id := range nvlink5SubXIDChecks {
+		m[id] = []string{subXIDCodeCountsKey}
+	}
+	m[recoveryActionCheck] = []string{recoveryActionCountsKey}
+	return m
+}
+
+// emittedCountKeys returns, for each check that emits a narrowed count map,
+// the keys the plugin keeps in it. The spec's criteria can only look up
+// these keys.
+func emittedCountKeys() map[string][]string {
+	m := map[string][]string{recoveryActionCheck: recoveryActionCodes}
+	for id, code := range criticalXIDChecks {
+		m[id] = []string{code}
+	}
+	for id, code := range nvlink5XIDChecks {
+		m[id] = []string{code}
+	}
+	for id, key := range nvlink5SubXIDChecks {
+		m[id] = []string{key}
 	}
 	return m
 }
@@ -138,6 +185,15 @@ func shapeValues(checkID string, observed map[string]json.RawMessage) (Measureme
 		code := nvlink5XIDChecks[checkID]
 		return withObserved(observed, func(o map[string]json.RawMessage) (MeasurementValues, error) {
 			return narrowCount(o, fatalXIDCountsKey, code)
+		})
+	case nvlink5SubXIDChecks[checkID] != "":
+		key := nvlink5SubXIDChecks[checkID]
+		return withObserved(observed, func(o map[string]json.RawMessage) (MeasurementValues, error) {
+			return narrowCount(o, subXIDCodeCountsKey, key)
+		})
+	case checkID == recoveryActionCheck:
+		return withObserved(observed, func(o map[string]json.RawMessage) (MeasurementValues, error) {
+			return narrowCount(o, recoveryActionCountsKey, recoveryActionCodes...)
 		})
 	case directValues[checkID] != nil:
 		names := directValues[checkID]
@@ -177,21 +233,24 @@ func copyValues(observed map[string]json.RawMessage, names []string) (Measuremen
 	return values, nil
 }
 
-// narrowCount returns {mapKey: {key: N}} with N = observed[mapKey][key].
-// The map must be present: an absent map is a collection failure. A null map,
-// or a map without the key (or with a null for it), gives an explicit 0. A
-// count must be a non-negative integer.
-func narrowCount(observed map[string]json.RawMessage, mapKey, key string) (MeasurementValues, error) {
+// narrowCount returns {mapKey: {key: N, ...}} with N = observed[mapKey][key]
+// for each of keys. The map must be present: an absent map is a collection
+// failure. A null map, or a map without a key (or with a null for it), gives
+// an explicit 0 for that key. A count must be a non-negative integer.
+func narrowCount(observed map[string]json.RawMessage, mapKey string, keys ...string) (MeasurementValues, error) {
 	raw, ok := observed[mapKey]
 	if !ok {
 		return nil, fmt.Errorf("observed_values is missing %s", mapKey)
 	}
-	count := json.RawMessage("0")
+	var counts map[string]json.RawMessage
 	if !isNull(raw) {
-		var counts map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &counts); err != nil {
 			return nil, fmt.Errorf("observed_values.%s is not a map: %s", mapKey, quoteRaw(raw))
 		}
+	}
+	narrowed := make(map[string]any, len(keys))
+	for _, key := range keys {
+		count := json.RawMessage("0")
 		if c, ok := counts[key]; ok && !isNull(c) {
 			n, err := parseInteger(c)
 			if err != nil {
@@ -202,8 +261,9 @@ func narrowCount(observed map[string]json.RawMessage, mapKey, key string) (Measu
 			}
 			count = c
 		}
+		narrowed[key] = count
 	}
-	return MeasurementValues{mapKey: map[string]any{key: count}}, nil
+	return MeasurementValues{mapKey: narrowed}, nil
 }
 
 // offlineCPUCount returns {"offline_cpu_count": possible_cpu_count -

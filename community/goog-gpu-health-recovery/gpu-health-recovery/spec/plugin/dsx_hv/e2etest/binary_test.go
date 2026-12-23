@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -107,6 +108,30 @@ func TestPluginConfigInvalid(t *testing.T) {
 	}
 }
 
+// TestCheckConfigMissing verifies that the plugin reports the missing
+// check config and exits with code 1 without starting health-validation.
+func TestCheckConfigMissing(t *testing.T) {
+	t.Parallel()
+	f := healthyHV(t)
+	plugin := stagePlugin(t, runOpts{hv: f, omitCheckConfig: true})
+	r := runPlugin(t, runOpts{bin: plugin, stdin: request()})
+	e := wantError(t, r)
+	path := filepath.Join(filepath.Dir(plugin), checkConfigName)
+	if want := "health-validation config not found at " + path + ": stat: " + syscall.ENOENT.Error(); e.Reason != want {
+		t.Errorf("reason = %q, want %q", e.Reason, want)
+	}
+	if n := len(f.calls()); n != 0 {
+		t.Errorf("health-validation called %d times, want 0", n)
+	}
+	if r.elapsed >= backoff {
+		t.Errorf("plugin took %v, want no retry", r.elapsed)
+	}
+	wantNodeVerdictNull(t, r)
+	if r.raw.ToolInfo.CatalogVersion != "" || r.raw.ToolInfo.BinaryVersion != "" {
+		t.Errorf("tool_info = %+v, want empty catalog_version and binary_version", r.raw.ToolInfo)
+	}
+}
+
 // TestBinaryUnusable verifies that a configured health_validation_path that is
 // missing, not executable, a directory, or a dangling symlink returns an error
 // envelope with exit 1, no retry, and an empty raw_output wrapper.
@@ -180,7 +205,7 @@ func TestBinaryNotFromPATHOrEnv(t *testing.T) {
 	t.Parallel()
 	configured := healthyHV(t)
 	decoy := installFakeHV(t, "decoy")
-	decoy.attempts(decoy.out(readTestdata(t, kmsgFixture), 1))
+	decoy.attempts(decoy.out(readTestdata(t, allFailFixture), 1))
 	r := runPlugin(t, runOpts{
 		stdin: request(),
 		hv:    configured,
@@ -194,8 +219,8 @@ func TestBinaryNotFromPATHOrEnv(t *testing.T) {
 		t.Errorf("decoy health-validation on $PATH / %s was called %d times, want 0", hvPathEnv, n)
 	}
 	configured.wantRuns(t, 1)
-	if r.raw.ToolInfo.CatalogVersion != cleanCatalogVersion {
-		t.Errorf("catalog_version = %q, want %q (from the configured binary)", r.raw.ToolInfo.CatalogVersion, cleanCatalogVersion)
+	if r.raw.ToolInfo.CatalogVersion != fixtureCatalogVersion {
+		t.Errorf("catalog_version = %q, want %q (from the configured binary)", r.raw.ToolInfo.CatalogVersion, fixtureCatalogVersion)
 	}
 }
 

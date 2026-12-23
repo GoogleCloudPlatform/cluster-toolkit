@@ -1689,13 +1689,17 @@ func TestDiscoverRegionalWorkloadPolicy_Validation(t *testing.T) {
 	}
 
 	// Valid TPU 7x twisted topology must be accepted.
+	wantCmd := "gcloud compute resource-policies list --project=my-proj --filter=region:( us-central1 ) AND workloadPolicy.acceleratorTopology=4x4x8_twisted AND workloadPolicy.type=HIGH_THROUGHPUT --format=value(name,workloadPolicy.acceleratorTopologyMode)"
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"gcloud compute resource-policies list": {{ExitCode: 0, Stdout: "pol-twisted\n"}},
+		wantCmd: {{ExitCode: 0, Stdout: "pol-twisted\n"}},
 	})
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.setResourcePolicyCache("pol-canon", resourcePolicyCacheEntry{})
 	got, err := orc.discoverRegionalWorkloadPolicy("pol-canon", "us-central1", "my-proj", "4x4x8_twisted")
 	if err != nil || got != "pol-twisted" {
 		t.Fatalf("discoverRegionalWorkloadPolicy(4x4x8_twisted) = (%q, %v), want (pol-twisted, nil)", got, err)
+	}
+	if len(mockExec.Calls) != 1 || mockExec.Calls[0] != wantCmd {
+		t.Errorf("mockExec.Calls = %q, want [%q]", mockExec.Calls, wantCmd)
 	}
 }

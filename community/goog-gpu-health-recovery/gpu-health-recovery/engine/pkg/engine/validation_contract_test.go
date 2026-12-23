@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,6 +112,19 @@ func TestValidate_SuiteSelection(t *testing.T) {
 	})
 }
 
+// 2.3: after an unhealthy run in this pass, an unmapped verdict is a spec
+// defect, not a spec change, so its error is not ErrVerdictNotInSpec.
+func TestValidate_UnmappedVerdictAfterActionIsNotNamed(t *testing.T) {
+	req := valFinalCallWith(valDet(valDetNotInSpec(1)), valDiag(valDiagNotInSpec(1)), valRec(valRecRun(1, valResume("reboot"))))
+	got, err := engine.NewValidation(valSpec(t)).Validate(context.Background(), req)
+	if err == nil {
+		t.Fatalf("Validate() = %+v, want error", got)
+	}
+	if errors.Is(err, engine.ErrVerdictNotInSpec) {
+		t.Errorf("Validate() error = %v, want an error other than %v", err, engine.ErrVerdictNotInSpec)
+	}
+}
+
 // 2.3 Unmapped verdicts and suite selection errors (Suite selection 2).
 func TestValidate_UnmappedChecks(t *testing.T) {
 	terminalUnmapped := valFinalCallWith(valDet(valDetNotInSpec(1)), valDiag(valDiagNotInSpec(1)), valRec(valRecRun(1, valTerminal("escalate"))))
@@ -120,6 +134,7 @@ func TestValidate_UnmappedChecks(t *testing.T) {
 			name:      "verdict_not_in_spec_resume_entry",
 			req:       valResumeEntryWith(valDet(valDetNotInSpec(1)), valDiag(valDiagNotInSpec(1)), valRec(valRecRun(1, valResume("reboot")))),
 			want:      nil,
+			sentinel:  engine.ErrVerdictNotInSpec,
 			errSubstr: valCheckNotInSpec,
 		},
 		{
@@ -134,6 +149,7 @@ func TestValidate_UnmappedChecks(t *testing.T) {
 			name:      "verdict_without_a_mapping",
 			req:       valResumeEntryWith(valDet(valDetProbe(1)), valDiag(valDiagProbe(1)), valRec(valRecRun(1, valResume("reboot")))),
 			want:      nil,
+			sentinel:  engine.ErrVerdictNotInSpec,
 			errSubstr: valCheckEMProbe,
 		},
 		// Empty diagnosis returns an error and does not fall back to
