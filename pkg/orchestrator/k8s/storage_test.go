@@ -123,7 +123,7 @@ func TestValidateMounts(t *testing.T) {
 }
 
 func TestProcessMounts_Basic(t *testing.T) {
-	sm := newTestClient().NewStorageManager(&stubCustomCloudMounts{schemes: defaultCloudMountSchemes})
+	sm := newMockedTestClient(nil).NewStorageManager(&stubCustomCloudMounts{schemes: defaultCloudMountSchemes})
 	job := orchestrator.JobDefinition{}
 
 	mounts := []string{
