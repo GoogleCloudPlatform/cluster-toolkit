@@ -107,9 +107,10 @@ class SlurmResiliencyTest(test.SlurmTest):
         wait_until(
             lambda: not compute_instances(self.deployment),
             timeout=1500, what="all compute VMs to be deleted", interval=30)
-        # '#' is powering up, '%' is powering down
-        stuck = [s for s in self.exec("sinfo -h -o %t").split() if s.endswith(("#", "%"))]
-        self.assertEqual(stuck, [], "nodes are stuck powering up or down")
+        # '#' is powering up, '%' is powering down. '%' stays until SuspendTimeout or the next slurmsync run.
+        wait_until(
+            lambda: not any(s.endswith(("#", "%")) for s in self.exec("sinfo -h -o %t").split()),
+            timeout=300, what="no node powering up or down")
 
 
 if __name__ == "__main__":

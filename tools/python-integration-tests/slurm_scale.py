@@ -59,7 +59,7 @@ class SlurmScaleTest(test.SlurmTest):
         controller = open_ssh(f"{cluster_name(self.deployment.deployment_name)}-controller", self.deployment)
         self.addCleanup(controller.close)
 
-        self.check_slurm_config(cloud_parameters)
+        self.check_slurm_config(cloud_parameters, len(nodesets))
         self.check_controller_files(controller.ssh_client)
         self.check_nodes_and_dry_run(total_nodes)
         self.run_array_job()
@@ -72,7 +72,7 @@ class SlurmScaleTest(test.SlurmTest):
     def exec(self, cmd: str) -> str:
         return ssh.exec_and_check(self.ssh_client, cmd)
 
-    def check_slurm_config(self, cloud_parameters: dict):
+    def check_slurm_config(self, cloud_parameters: dict, nodesets: int):
         """The cloud_parameters of the blueprint are in the running Slurm config."""
         config = {}
         for line in self.exec("scontrol show config").splitlines():
@@ -86,10 +86,9 @@ class SlurmScaleTest(test.SlurmTest):
         self.assertLessEqual(
             set(cloud_parameters["scheduler_parameters"]), set(config["SchedulerParameters"].split(",")))
 
-        # topology_region_switches: one switch per region instead of one per nodeset
-        topology = self.exec("scontrol show topology")
-        self.assertIn("region_", topology)
-        self.assertNotIn("SwitchName=ns_", topology)
+        # topology_region_switches: one leaf switch per region instead of one per nodeset
+        switches = self.exec("scontrol show topology").count("SwitchName=")
+        self.assertTrue(0 < switches < nodesets, f"topology has {switches} switches for {nodesets} nodesets")
 
     def check_controller_files(self, controller):
         """Checks that need files on the controller."""
