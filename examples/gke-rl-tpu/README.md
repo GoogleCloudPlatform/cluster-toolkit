@@ -78,4 +78,4 @@ To avoid recurring charges, delete the resources that Cluster Toolkit created:
 ./gcluster destroy DEPLOYMENT_NAME
 ```
 
-The Cloud Storage bucket for the Terraform state isn't deleted.
+This command doesn't delete the Cloud Storage bucket that you created for the Terraform state. If you no longer need the bucket, delete it manually.
