@@ -86,6 +86,7 @@ md_toc github examples/README.md | sed -e "s/\s-\s/ * /"
   * [netapp-volumes.yaml](#netapp-volumesyaml-) ![core-badge]
   * [netapp-volumes-slurm.yaml](#netapp-volumes-slurmyaml-) ![core-badge]
   * [gke-tpu-7x](#gke-tpu-7x-) ![core-badge]
+  * [gke-rl-tpu.yaml](#gke-rl-tpuyaml-) ![core-badge]
   * [gke-inference-benchmarks](#gke-inference-benchmarks--) ![community-badge] ![experimental-badge]
   * [gcloud-example.yaml](#gcloud-exampleyaml--) ![community-badge] ![experimental-badge]
   * [eda-all-on-cloud.yaml](#eda-all-on-cloudyaml-) ![community-badge]
@@ -236,6 +237,7 @@ the experimental badge (![experimental-badge]).
 | [examples/gke-large-scale/gke-scale-multinic-lustre.yaml](./gke-large-scale/gke-scale-multinic-lustre.yaml) | gke | c3-standard-8 | Provides blueprints for deploying large-scale GKE Standard clusters (1,000–5,000 nodes) with Kueue, JobSet, Cloud Storage FUSE, Multi-NIC multivpc, and Google Cloud Managed Service for Lustre. |
 | [examples/gke-managed-hyperdisk.yaml](./gke-managed-hyperdisk.yaml) | gke | c3-standard-88 | This blueprint shows how to use managed hyperdisk storage options with GKE in the toolkit. |
 | [examples/gke-managed-lustre.yaml](./gke-managed-lustre.yaml) | gke | n2d-standard-4 | This Cluster Toolkit blueprint deploys a Google Kubernetes Engine (GKE) cluster integrated with Google Cloud Managed Lustre, providing a high-performance file system for demanding workloads. |
+| [examples/gke-tpu-7x/gke-rl-tpu.yaml](./gke-tpu-7x/gke-rl-tpu.yaml) | gke | tpu7x-standard-4t, n4-standard-64 | Creates a GKE cluster for distributed reinforcement learning, with separate TPU pools and Kueue quotas for the trainer and rollout workers, and a shared CPU pool for the orchestrator and Pathways head. See the RL README. |
 | [examples/gke-tpu-7x/gke-tpu-7x-advanced.yaml](./gke-tpu-7x/gke-tpu-7x-advanced.yaml) | gke | tpu7x-standard-4t | This example shows how TPU 7x cluster can be created and be used to run a job that requires TPU capacity on GKE. Additional information on TPU blueprint and associated changes are in this README. |
 | [examples/gke-tpu-7x/gke-tpu-7x.yaml](./gke-tpu-7x/gke-tpu-7x.yaml) | gke | tpu7x-standard-4t | This example shows how TPU 7x cluster can be created and be used to run a job that requires TPU capacity on GKE. Additional information on TPU blueprint and associated changes are in this README. |
 | [examples/gke-tpu-v4/gke-tpu-v4.yaml](./gke-tpu-v4/gke-tpu-v4.yaml) | gke | ct4p-hightpu-4t | This example shows how a TPU v4 cluster can be created and used to run a job that requires TPU capacity on GKE. Additional information on this TPU blueprint and associated workloads is in this README. |
@@ -2034,6 +2036,12 @@ After the cluster is deployed, SSH to the Slurm login node and confirm `/home` i
 This example shows how TPU 7x cluster can be created and be used to run a job that requires TPU capacity on GKE. Additional information on TPU blueprint and associated changes are in this [README](gke-tpu-7x/README.md).
 
 [gke-tpu-7x]: ../examples/gke-tpu-7x
+
+### [gke-rl-tpu.yaml] ![core-badge]
+
+Creates a GKE cluster for distributed reinforcement learning, with separate TPU pools and Kueue quotas for the trainer and rollout workers, and a shared CPU pool for the orchestrator and Pathways head. See the [RL README](gke-tpu-7x/RL-README.md).
+
+[gke-rl-tpu.yaml]: ../examples/gke-tpu-7x/gke-rl-tpu.yaml
 
 ### [gke-inference-benchmarks] ![community-badge] ![experimental-badge]
 

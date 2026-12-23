@@ -1,0 +1,222 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+blueprint_name: gke-rl-tpu
+
+vars:
+  # The following variables should be over-written in the deployment.yaml file.
+  # Your GCP Project ID
+  project_id:
+
+  # This should be unique across all of your Cluster
+  # Toolkit Deployments.
+  deployment_name: gke-rl-tpu
+
+  # The GCP Region used for this deployment.
+  region:
+
+  # The GCP Zone used for this deployment.
+  zone:
+
+  # Restrict public control-plane access to the deployment host's CIDR.
+  authorized_cidr:
+
+  # One independent node pool per static slice. Both roles use TPU 7x.
+  trainer_num_slices: 1
+  trainer_tpu_topology: 2x2x1
+  trainer_machine_type: tpu7x-standard-4t
+  trainer_reservation_affinity:
+    consume_reservation_type: NO_RESERVATION
+    specific_reservations: []
+
+  rollout_num_slices: 2
+  rollout_tpu_topology: 2x2x1
+  rollout_machine_type: tpu7x-standard-4t
+  rollout_reservation_affinity:
+    consume_reservation_type: NO_RESERVATION
+    specific_reservations: []
+
+  # Shared CPU pool for Pathways heads and the RL orchestrator.
+  pathways_cpu_node_pool_machine_type: n4-standard-64
+
+  # Illustrative Kueue admission budgets for CPU-only pods, not node sizing.
+  # Sum the requests of all heads and orchestrators that should run together.
+  pathways_cpu_quota: "256"
+  pathways_memory_quota: "1Ti"
+
+  # The namespace to be configured for running workloads
+  user_namespace: default
+
+  # Optional overrides (defaults shown)
+  # Machine type for the GKE system node pool.
+  system_node_pool_machine_type: n2d-standard-8
+
+
+deployment_groups:
+- group: primary
+  modules:
+  - id: gke-tpu-7x-net
+    source: modules/network/vpc
+    settings:
+      subnetworks:
+      - subnet_name: $(vars.deployment_name)-sub-0
+        subnet_region: $(vars.region)
+        subnet_ip: 192.168.0.0/18
+        # GKE turns this on for private nodes. Set it here so a redeploy doesn't turn it off.
+        subnet_private_access: true
+      secondary_ranges_list:
+      - subnetwork_name: $(vars.deployment_name)-sub-0
+        ranges:
+        - range_name: pods
+          ip_cidr_range: 10.4.0.0/14
+        - range_name: services
+          ip_cidr_range: 10.0.32.0/20
+      firewall_rules:
+      - name: $(vars.deployment_name)-internal-0
+        ranges: [192.168.0.0/18]
+        allow:
+        - protocol: tcp
+          ports: ["0-65535"]
+        - protocol: udp
+          ports: ["0-65535"]
+        - protocol: icmp
+
+  - id: node_pool_service_account
+    source: modules/project/service-account
+    settings:
+      name: gke-np-sa
+      project_roles:
+      - logging.logWriter
+      - monitoring.metricWriter
+      - monitoring.viewer
+      - stackdriver.resourceMetadata.writer
+      - storage.objectViewer
+      - artifactregistry.reader
+
+  - id: workload_service_account
+    source: modules/project/service-account
+    settings:
+      name: gke-wl-sa
+      project_roles:
+      - logging.logWriter
+      - monitoring.metricWriter
+      - monitoring.viewer
+      - stackdriver.resourceMetadata.writer
+      - artifactregistry.reader
+
+  - id: gke-tpu-7x-cluster
+    source: modules/scheduler/gke-cluster
+    use: [gke-tpu-7x-net, workload_service_account]
+    settings:
+      system_node_pool_machine_type: $(vars.system_node_pool_machine_type)
+      system_node_pool_taints: []
+      enable_private_endpoint: false # Allows access from authorized public IPs
+      enable_pathways_for_tpus: true
+      pathways_cpu_node_pool_machine_type: $(vars.pathways_cpu_node_pool_machine_type)
+      enable_dataplane_v2: true
+      enable_private_ipv6_google_access: false
+      configure_workload_identity_sa: true
+      namespace: $(vars.user_namespace)
+      master_authorized_networks:
+      - cidr_block: $(vars.authorized_cidr) # Allows your machine to run the kubectl command. Required for multi network setup.
+        display_name: "kubectl-access-network"
+      # Cluster versions cannot be updated through the toolkit after creation
+      # Please manage cluster version from the Google Cloud Console directly
+      version_prefix: "1.36."
+      release_channel: REGULAR
+      maintenance_exclusions:
+      - name: no-minor-or-node-upgrades-indefinite
+        exclusion_scope: NO_MINOR_OR_NODE_UPGRADES
+        exclusion_end_time_behavior: UNTIL_END_OF_SUPPORT
+    outputs: [instructions]
+
+  - id: trainer_policy
+    source: modules/compute/resource-policy
+    settings:
+      name: "tpu7x-trainer-policy"
+      project_id: $(vars.project_id)
+      region: $(vars.region)
+      workload_policy:
+        accelerator_topology: $(vars.trainer_tpu_topology)
+        type: "HIGH_THROUGHPUT"
+
+  - id: trainer-pool
+    source: modules/compute/gke-node-pool
+    use: [gke-tpu-7x-cluster, node_pool_service_account, trainer_policy]
+    settings:
+      num_slices: $(vars.trainer_num_slices)
+      name: trainer-pool
+      disk_type: hyperdisk-balanced
+      machine_type: $(vars.trainer_machine_type)
+      reservation_affinity: $(vars.trainer_reservation_affinity)
+      auto_upgrade: true
+      enable_dranet: true
+      zones: [$(vars.zone)]
+      kubernetes_labels:
+        rl-role: trainer
+    reconfigure_ignores:
+      google_container_node_pool:
+      # GKE sets this on TPU nodes. Removing it on a redeploy would recreate them.
+      - node_config[0].kubelet_config[0].topology_manager
+    outputs: [instructions, node_pool_names]
+
+  - id: rollout_policy
+    source: modules/compute/resource-policy
+    settings:
+      name: "tpu7x-rollout-policy"
+      project_id: $(vars.project_id)
+      region: $(vars.region)
+      workload_policy:
+        accelerator_topology: $(vars.rollout_tpu_topology)
+        type: "HIGH_THROUGHPUT"
+
+  - id: rollout-pool
+    source: modules/compute/gke-node-pool
+    use: [gke-tpu-7x-cluster, node_pool_service_account, rollout_policy]
+    settings:
+      num_slices: $(vars.rollout_num_slices)
+      name: rollout-pool
+      disk_type: hyperdisk-balanced
+      machine_type: $(vars.rollout_machine_type)
+      reservation_affinity: $(vars.rollout_reservation_affinity)
+      auto_upgrade: true
+      enable_dranet: true
+      zones: [$(vars.zone)]
+      kubernetes_labels:
+        rl-role: rollout
+    reconfigure_ignores:
+      google_container_node_pool:
+      # GKE sets this on TPU nodes. Removing it on a redeploy would recreate them.
+      - node_config[0].kubelet_config[0].topology_manager
+    outputs: [instructions, node_pool_names]
+
+  - id: workload-manager-install
+    source: modules/management/kubectl-apply
+    use: [gke-tpu-7x-cluster]
+    settings:
+      kueue:
+        install: true
+        config_path: $(ghpc_stage("kueue-configuration-rl.yaml.tftpl"))
+        config_template_vars:
+          namespace: $(vars.user_namespace)
+          pathways_cpu_quota: $(vars.pathways_cpu_quota)
+          pathways_memory_quota: $(vars.pathways_memory_quota)
+          trainer_topology: $(vars.trainer_tpu_topology)
+          trainer_quota: $(trainer-pool.total_static_node_count * trainer-pool.tpu_chips_per_node)
+          rollout_topology: $(vars.rollout_tpu_topology)
+          rollout_quota: $(rollout-pool.total_static_node_count * rollout-pool.tpu_chips_per_node)
+      jobset:
+        install: true
+      cert_manager:
+        install: true
