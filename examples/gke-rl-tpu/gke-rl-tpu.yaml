@@ -56,6 +56,20 @@ vars:
   # Machine type for the GKE system node pool.
   system_node_pool_machine_type: n2d-standard-8
 
+  # Optional Agent Sandbox support (off by default).
+  # Disk type must match machine type (hyperdisk-balanced for N4/C4, pd-balanced/pd-ssd for N2/N2D/E2).
+  enable_agent_sandbox: false
+  agent_sandbox_version: v1.0.15
+  sandbox_controller_machine_type: n4-standard-16
+  sandbox_controller_disk_type: hyperdisk-balanced
+  sandbox_controller_disk_size_gb: 100
+  sandbox_worker_machine_type: n4-standard-32
+  sandbox_worker_disk_type: hyperdisk-balanced
+  sandbox_worker_disk_size_gb: 200
+  sandbox_worker_min_nodes: 0
+  sandbox_worker_max_nodes: 20
+  sandbox_worker_max_pods_per_node: 110
+
 deployment_groups:
 - group: primary
   modules:
@@ -203,6 +217,68 @@ deployment_groups:
       - version
     outputs: [instructions, node_pool_names]
 
+  - id: sandbox-controller-pool
+    source: modules/compute/gke-node-pool
+    use: [gke-rl-cluster, node_pool_service_account]
+    settings:
+      name: sandbox-controller
+      num_node_pools: "$(vars.enable_agent_sandbox ? 1 : 0)"
+      num_slices: 0
+      machine_type: $(vars.sandbox_controller_machine_type)
+      disk_type: $(vars.sandbox_controller_disk_type)
+      disk_size_gb: $(vars.sandbox_controller_disk_size_gb)
+      threads_per_core: 2
+      enable_gcfs: true
+      auto_upgrade: true
+      static_node_count: 1
+      zones: [$(vars.zone)]
+      service_account_scopes:
+      - https://www.googleapis.com/auth/devstorage.read_only
+      - https://www.googleapis.com/auth/logging.write
+      - https://www.googleapis.com/auth/monitoring
+      - https://www.googleapis.com/auth/service.management.readonly
+      - https://www.googleapis.com/auth/servicecontrol
+      - https://www.googleapis.com/auth/trace.append
+      kubernetes_labels:
+        workload: sandbox-controller
+      taints:
+      - key: workload
+        value: sandbox-controller
+        effect: NO_SCHEDULE
+    outputs: [node_pool_names]
+
+  - id: sandbox-worker-pool
+    source: modules/compute/gke-node-pool
+    use: [gke-rl-cluster, node_pool_service_account]
+    settings:
+      name: sandbox-np
+      num_node_pools: "$(vars.enable_agent_sandbox ? 1 : 0)"
+      num_slices: 0
+      machine_type: $(vars.sandbox_worker_machine_type)
+      disk_type: $(vars.sandbox_worker_disk_type)
+      disk_size_gb: $(vars.sandbox_worker_disk_size_gb)
+      threads_per_core: 2
+      enable_gcfs: true
+      auto_upgrade: true
+      zones: [$(vars.zone)]
+      max_pods_per_node: $(vars.sandbox_worker_max_pods_per_node)
+      autoscaling_total_min_nodes: $(vars.sandbox_worker_min_nodes)
+      autoscaling_total_max_nodes: $(vars.sandbox_worker_max_nodes)
+      service_account_scopes:
+      - https://www.googleapis.com/auth/devstorage.read_only
+      - https://www.googleapis.com/auth/logging.write
+      - https://www.googleapis.com/auth/monitoring
+      - https://www.googleapis.com/auth/service.management.readonly
+      - https://www.googleapis.com/auth/servicecontrol
+      - https://www.googleapis.com/auth/trace.append
+      kubernetes_labels:
+        workload: sandbox
+      taints:
+      - key: workload
+        value: sandbox
+        effect: NO_SCHEDULE
+    outputs: [node_pool_names]
+
   - id: workload-manager-install
     source: modules/management/kubectl-apply
     use: [gke-rl-cluster]
@@ -224,3 +300,26 @@ deployment_groups:
         install: true
       cert_manager:
         install: true
+      agent_sandbox:
+        install: $(vars.enable_agent_sandbox)
+        version: $(vars.agent_sandbox_version)
+        extensions: true
+        replicas: 2
+        controller_cpu: "2"
+        controller_memory: 4Gi
+        node_selector:
+          workload: sandbox-controller
+        tolerations:
+        - key: workload
+          operator: Equal
+          value: sandbox-controller
+          effect: NoSchedule
+        dependencies: $(sandbox-controller-pool.node_pool_names)
+      apply_manifests:
+      - name: sandbox-rbac
+        enable: $(vars.enable_agent_sandbox)
+        source: $(ghpc_stage("sandbox-rbac.yaml.tftpl"))
+        namespace: $(vars.user_namespace)
+        template_vars:
+          namespace: $(vars.user_namespace)
+          workload_identity_sa: $(gke-rl-cluster.k8s_service_account_name)

@@ -59,3 +59,15 @@ vars:
   # pathways_cpu_quota: "256"
   # pathways_memory_quota: "1Ti"
   # system_node_pool_machine_type: n2d-standard-8
+  # Agent Sandbox (off by default; match disk type to machine type: hyperdisk-balanced for N4/C4, pd-balanced/pd-ssd for N2/N2D/E2)
+  # enable_agent_sandbox: false
+  # agent_sandbox_version: v1.0.15
+  # sandbox_controller_machine_type: n4-standard-16
+  # sandbox_controller_disk_type: hyperdisk-balanced
+  # sandbox_controller_disk_size_gb: 100
+  # sandbox_worker_machine_type: n4-standard-32
+  # sandbox_worker_disk_type: hyperdisk-balanced
+  # sandbox_worker_disk_size_gb: 200
+  # sandbox_worker_min_nodes: 0
+  # sandbox_worker_max_nodes: 20
+  # sandbox_worker_max_pods_per_node: 110

@@ -1,0 +1,49 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+{{- $normalized := replace "\r\n" "\n" .Values.upstreamManifest -}}
+{{- range $doc := regexSplit "(?m)^---[ \t]*$" $normalized -1 }}
+{{- $trimmed := trim $doc }}
+{{- if regexMatch "(?m)^apiVersion:" $trimmed }}
+{{- if not (regexMatch "(?m)^kind:[ \t]*Namespace[ \t]*$" $trimmed) }}
+{{- if regexMatch "(?m)^kind:[ \t]*Deployment[ \t]*$" $trimmed }}
+{{- $dep := fromYaml $trimmed }}
+{{- if not (kindIs "invalid" $.Values.replicas) }}
+{{- $_ := set $dep.spec "replicas" (int $.Values.replicas) }}
+{{- end }}
+{{- if $.Values.nodeSelector }}
+{{- $_ := set $dep.spec.template.spec "nodeSelector" $.Values.nodeSelector }}
+{{- end }}
+{{- if $.Values.tolerations }}
+{{- $_ := set $dep.spec.template.spec "tolerations" $.Values.tolerations }}
+{{- end }}
+{{- $containers := $dep.spec.template.spec.containers }}
+{{- if gt (len $containers) 0 }}
+{{- $c := index $containers 0 }}
+{{- if $.Values.resources }}
+{{- $_ := set $c "resources" $.Values.resources }}
+{{- end }}
+{{- if $.Values.extraArgs }}
+{{- $_ := set $c "args" (concat (default (list) $c.args) $.Values.extraArgs) }}
+{{- end }}
+{{- end }}
+---
+{{ toYaml $dep }}
+{{- else }}
+---
+{{ $trimmed }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -1655,13 +1655,15 @@ blueprints:
   blueprint_name: gke-rl-tpu
   scheduler: gke
   description: "This blueprint creates a GKE cluster for distributed reinforcement learning (RL) on Cloud TPU, with separate TPU node pools and Kueue quotas for the trainer and rollout workers, and a shared CPU node pool for the orchestrator and..."
-  machine_types: [tpu7x-standard-4t, n4-standard-64]
+  machine_types: [tpu7x-standard-4t, n4-standard-16, n4-standard-32, n4-standard-64]
   accelerators: [tpu-7x]
   workloads: [ml-training, ml-inference]
   required_services: [compute.googleapis.com, container.googleapis.com, iam.googleapis.com]
   vars:
+    agent_sandbox_version: v1.0.15
     authorized_cidr: null
     deployment_name: gke-rl-tpu
+    enable_agent_sandbox: false
     pathways_cpu_node_pool_machine_type: n4-standard-64
     pathways_cpu_quota: "256"
     pathways_memory_quota: 1Ti
@@ -1670,6 +1672,15 @@ blueprints:
     rollout_machine_type: tpu7x-standard-4t
     rollout_num_slices: 2
     rollout_tpu_topology: 2x2x1
+    sandbox_controller_disk_size_gb: 100
+    sandbox_controller_disk_type: hyperdisk-balanced
+    sandbox_controller_machine_type: n4-standard-16
+    sandbox_worker_disk_size_gb: 200
+    sandbox_worker_disk_type: hyperdisk-balanced
+    sandbox_worker_machine_type: n4-standard-32
+    sandbox_worker_max_nodes: 20
+    sandbox_worker_max_pods_per_node: 110
+    sandbox_worker_min_nodes: 0
     system_node_pool_machine_type: n2d-standard-8
     trainer_machine_type: tpu7x-standard-4t
     trainer_num_slices: 1
@@ -1704,10 +1715,18 @@ blueprints:
     source: modules/compute/gke-node-pool
     use: [gke-rl-cluster, node_pool_service_account, rollout_policy]
     settings: [auto_upgrade, disk_type, enable_dranet, kubernetes_labels, machine_type, name, num_slices, placement_policy, zones]
+  - id: sandbox-controller-pool
+    source: modules/compute/gke-node-pool
+    use: [gke-rl-cluster, node_pool_service_account]
+    settings: [auto_upgrade, disk_size_gb, disk_type, enable_gcfs, kubernetes_labels, machine_type, name, num_node_pools, num_slices, service_account_scopes, static_node_count, taints, threads_per_core, zones]
+  - id: sandbox-worker-pool
+    source: modules/compute/gke-node-pool
+    use: [gke-rl-cluster, node_pool_service_account]
+    settings: [auto_upgrade, autoscaling_total_max_nodes, autoscaling_total_min_nodes, disk_size_gb, disk_type, enable_gcfs, kubernetes_labels, machine_type, max_pods_per_node, name, num_node_pools, num_slices, service_account_scopes, taints, threads_per_core, zones]
   - id: workload-manager-install
     source: modules/management/kubectl-apply
     use: [gke-rl-cluster]
-    settings: [cert_manager, jobset, kueue]
+    settings: [agent_sandbox, apply_manifests, cert_manager, jobset, kueue]
 - path: examples/gke-tpu-7x/gke-tpu-7x-advanced.yaml
   deployment_path: examples/gke-tpu-7x/gke-tpu-7x-deployment.yaml
   blueprint_name: gke-tpu-7x

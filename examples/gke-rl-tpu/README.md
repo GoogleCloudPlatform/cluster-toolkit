@@ -9,6 +9,7 @@ This blueprint provisions:
 * A GKE cluster with [Pathways](https://docs.cloud.google.com/cluster-toolkit/docs/deploy/gke/pathways-overview) (Google's multi-host TPU runtime) enabled, a system node pool, and an autoscaled CPU node pool for orchestration and Pathways head pods.
 * Separate TPU node pools for trainer and rollout workers (one node pool per slice) so each role scales independently.
 * [Kueue](https://kueue.sigs.k8s.io/) and [JobSet](https://jobset.sigs.k8s.io/) pre-configured with queues, per-role admission quotas, and priority classes.
+* Optional [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) support for running isolated tool calls or untrusted code during agentic RL rollouts.
 
 ## Distributed RL architecture
 
@@ -157,6 +158,31 @@ Role-to-label mapping:
 With `gcluster job submit --pathways`, `pathways-head` targets `cpu-np` automatically while `--node-constraint` pins TPU workers to either `trainer-pool` or `rollout-pool-*`. When `rollout_tpu_topology` matches `trainer_tpu_topology`, both pools automatically share a placement policy so multi-host `gcluster job submit` works without extra flags.
 
 For all submission flags, Pathways options, and examples, see the [`gcluster job` guide](../../docs/gcluster_job_guide.md).
+
+## Optional: Agent Sandbox
+
+For agentic RL workloads that execute tool calls or untrusted code during rollouts, Agent Sandbox provides isolated execution alongside your rollout workers. It is disabled by default; set `enable_agent_sandbox: true` in `examples/gke-rl-tpu/gke-rl-tpu-deployment.yaml` to enable it:
+
+* **Controller pool (`sandbox-controller`):** runs the Agent Sandbox controller and extensions on a single tainted CPU node (`workload=sandbox-controller:NoSchedule`).
+* **Worker pool (`sandbox-np`):** runs sandbox pods on an autoscaled, tainted CPU node pool (`workload=sandbox:NoSchedule`) outside Kueue, in the same `zone` as your TPU node pools. Both pools use minimal GKE OAuth scopes (read-only storage plus logging, monitoring, and trace).
+* **RBAC and network isolation:** applies [`sandbox-rbac.yaml.tftpl`](sandbox-rbac.yaml.tftpl) in `user_namespace`, binding workload RBAC permissions, creating a zero-privilege `sandbox-runner` service account (token automounting disabled), and restricting pods labeled `app: agent-sandbox-rl` to TCP port `8000` ingress and external/DNS egress (blocking private RFC 1918, metadata, and IPv6 local ranges).
+
+Ensure your regional CPU quota covers the sandbox machine types you select.
+
+Optional overrides (uncomment in `gke-rl-tpu-deployment.yaml` to change):
+
+* `enable_agent_sandbox`: enables the Agent Sandbox node pools, controller, extensions, RBAC, and network policies.
+* `agent_sandbox_version`: the Agent Sandbox release tag to install; must support `v1beta1` CRDs.
+* `sandbox_controller_machine_type`: the machine type for `sandbox-controller`.
+* `sandbox_controller_disk_type`: the boot disk type for `sandbox-controller`.
+* `sandbox_worker_machine_type`: the machine type for the autoscaled `sandbox-np` pool.
+* `sandbox_worker_disk_type`: the boot disk type for `sandbox-np`.
+* `sandbox_worker_disk_size_gb`: the boot disk size in GB for each `sandbox-np` node.
+* `sandbox_worker_min_nodes`: the minimum node count for the `sandbox-np` autoscaler.
+* `sandbox_worker_max_nodes`: the maximum node count for the `sandbox-np` autoscaler.
+* `sandbox_worker_max_pods_per_node`: the maximum pods scheduled on each `sandbox-np` node.
+
+> **Note:** Match disk types to the machine family (`hyperdisk-balanced` for N4 and C4; `pd-balanced` or `pd-ssd` for N2, N2D, and E2).
 
 ## Clean up
 
