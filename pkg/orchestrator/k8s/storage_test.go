@@ -735,6 +735,21 @@ func TestCheckNFSPVCreatePermission(t *testing.T) {
 			t.Fatalf("error CheckNFSPVCreatePermission() err = %v, want wrapped %v", err, boom)
 		}
 	})
+
+	t.Run("fails closed on KubeClient init error and skips when context is unset", func(t *testing.T) {
+		cUnset := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		cUnset.SetKubeClient(nil)
+		if err := cUnset.NewStorageManager(nil).CheckNFSPVCreatePermission("10.0.0.1:/export", false); err != nil {
+			t.Fatalf("unconfigured CheckNFSPVCreatePermission() err = %v, want nil", err)
+		}
+
+		cBroken := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		cBroken.SetKubeClient(nil)
+		cBroken.KubeContext = "missing-ctx"
+		if err := cBroken.NewStorageManager(nil).CheckNFSPVCreatePermission("10.0.0.1:/export", false); err == nil || !strings.Contains(err.Error(), "failed to verify cluster-scoped PersistentVolume create permission") {
+			t.Fatalf("broken-context CheckNFSPVCreatePermission() err = %v, want fail-closed init error", err)
+		}
+	})
 }
 
 func TestStaleGatewayPVCleanup_ErrorsAndEdgeCases(t *testing.T) {
@@ -774,6 +789,13 @@ func TestStaleGatewayPVCleanup_ErrorsAndEdgeCases(t *testing.T) {
 		sm.Now = func() time.Time { return now }
 		if _, err := sm.recreateStaleGatewayPV(pvName, managed, ""); err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("recreateStaleGatewayPV(timeout) = %v, want timeout error", err)
+		}
+
+		pollForbidden := apierrors.NewForbidden(PVGVR.GroupResource(), pvName, errors.New("get forbidden"))
+		c3 := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		c3.SetKubeClient(&k8stest.MockKubeClient{GetErr: pollForbidden})
+		if _, err := c3.NewStorageManager(nil).recreateStaleGatewayPV(pvName, managed, ""); !errors.Is(err, pollForbidden) || !strings.Contains(err.Error(), "failed to verify deletion of stale gateway PV") {
+			t.Fatalf("recreateStaleGatewayPV(poll err) = %v, want wrapped %v", err, pollForbidden)
 		}
 	})
 
@@ -851,6 +873,66 @@ func TestWaitForGatewayRelease_TransientErrors(t *testing.T) {
 		_, err := sm.waitForGatewayRelease(pvName, "pvc", "ns", "")
 		if !errors.Is(err, transientErr) || strings.Contains(err.Error(), "waiting for PVC") {
 			t.Fatalf("waitForGatewayRelease(persistent 503) = %v, want wrapped ServiceUnavailable without PVC hint", err)
+		}
+	})
+}
+
+func TestWaitForGatewayRelease_AllTransientPredicatesAndRecovery(t *testing.T) {
+	const pvName = "gcluster-gcsfuse-bkt-pv"
+
+	t.Run("retries 429, 504/timeout, and DeadlineExceeded and fails fast on 401", func(t *testing.T) {
+		for _, trErr := range []error{
+			apierrors.NewTooManyRequests("throttled", 1),
+			apierrors.NewServerTimeout(PVGVR.GroupResource(), "get", 1),
+			apierrors.NewTimeoutError("gateway timeout", 1),
+			fmt.Errorf("Get PV: %w", context.DeadlineExceeded),
+		} {
+			var calls int
+			now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+			c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+			c.SetKubeClient(&k8stest.MockKubeClient{
+				GetFunc: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
+					calls++
+					if calls == 1 {
+						return nil, trErr
+					}
+					return nil, apierrors.NewNotFound(PVGVR.GroupResource(), pvName)
+				},
+			})
+			c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
+			sm := c.NewStorageManager(nil)
+			sm.Now = func() time.Time { return now }
+			if _, err := sm.waitForGatewayRelease(pvName, "pvc", "ns", ""); err != nil || calls != 2 {
+				t.Fatalf("waitForGatewayRelease(%v) = %v (calls=%d), want nil after 2 polls", trErr, err, calls)
+			}
+		}
+
+		unauthErr := apierrors.NewUnauthorized("expired token")
+		cUnauth := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		cUnauth.SetKubeClient(&k8stest.MockKubeClient{GetErr: unauthErr})
+		if _, err := cUnauth.NewStorageManager(nil).waitForGatewayRelease(pvName, "pvc", "ns", ""); !errors.Is(err, unauthErr) {
+			t.Fatalf("waitForGatewayRelease(401) = %v, want wrapped Unauthorized", err)
+		}
+	})
+
+	t.Run("clears recovered transient error so subsequent timeout still reports PVC hint", func(t *testing.T) {
+		var calls int
+		now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		c.SetKubeClient(&k8stest.MockKubeClient{
+			GetFunc: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
+				calls++
+				if calls == 1 {
+					return nil, apierrors.NewServiceUnavailable("apiserver busy")
+				}
+				return &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": pvName}}}, nil
+			},
+		})
+		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
+		sm := c.NewStorageManager(nil)
+		sm.Now = func() time.Time { return now }
+		if _, err := sm.waitForGatewayRelease(pvName, "pvc", "ns", ""); err == nil || !strings.Contains(err.Error(), "waiting for PVC ns/pvc") {
+			t.Fatalf("waitForGatewayRelease(recovered transient -> timeout) = %v, want PVC remediation hint", err)
 		}
 	})
 }

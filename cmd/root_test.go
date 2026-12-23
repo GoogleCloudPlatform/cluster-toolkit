@@ -744,6 +744,8 @@ func TestExecute_LazyTfVersion(t *testing.T) {
 		userConfigExists = origUserCfg
 		telemetryFlushed.Store(false)
 		_ = rootCmd.Flags().Set("version", "false")
+		_ = rootCmd.Flags().Set("help", "false")
+		_ = job.JobCmd.Flags().Set("help", "false")
 	})
 
 	GitCommitInfo = "v1.111.0-test"

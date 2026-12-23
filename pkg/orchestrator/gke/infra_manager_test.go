@@ -1698,7 +1698,7 @@ func makeAddonMatrixKubeClient(jsState, kueueState testAddonState) *k8stest.Mock
 	}
 }
 
-func makeAddonMatrixResponses(_ bool) map[string][]shell.CommandResult {
+func makeAddonMatrixResponses() map[string][]shell.CommandResult {
 	return map[string][]shell.CommandResult{
 		"kubectl apply":          slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "applied"}}, 8),
 		"kubectl rollout status": slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "rolled out"}}, 4),
@@ -1709,7 +1709,7 @@ func makeAddonMatrixResponses(_ bool) map[string][]shell.CommandResult {
 func makeInstallReadyAddonOrchestrator(t *testing.T, jsState, kueueState testAddonState) (*GKEOrchestrator, *k8stest.MockExecutor) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	mockExec := k8stest.NewMockExecutor(makeAddonMatrixResponses(true))
+	mockExec := k8stest.NewMockExecutor(makeAddonMatrixResponses())
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.KubeContext = "test-ctx"
 	orc.client.KubeClient = makeAddonMatrixKubeClient(jsState, kueueState)
@@ -2039,7 +2039,7 @@ func TestExecuteGKEAddonActions_ResetsGKECachesOnUpgradeFailure(t *testing.T) {
 	shell.PromptYesNo = func(string) bool { return false }
 	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
 
-	mockExec := k8stest.NewMockExecutor(makeAddonMatrixResponses(true))
+	mockExec := k8stest.NewMockExecutor(makeAddonMatrixResponses())
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
 	orc.dynamicSlicingCache["tpu7x:2x2x1"] = true

@@ -321,11 +321,7 @@ func TestRenderClusterQueue_NAP(t *testing.T) {
 }
 
 func TestCheckAndInstallKueue_PermissionDenied(t *testing.T) {
-	mock := &k8stest.FuncExecutor{
-		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
-			return shell.CommandResult{ExitCode: 0}
-		},
-	}
+	mock := k8stest.NewMockExecutor(nil)
 
 	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = mock
@@ -351,6 +347,9 @@ func TestCheckAndInstallKueue_PermissionDenied(t *testing.T) {
 	expectedErr := "unable to re-install Kueue to version"
 	if !strings.Contains(err.Error(), expectedErr) {
 		t.Errorf("expected error containing %q, got: %v", expectedErr, err)
+	}
+	if len(mock.Calls) != 0 {
+		t.Errorf("expected 0 subprocess calls when CheckAccess denies install, got %v", mock.Calls)
 	}
 }
 

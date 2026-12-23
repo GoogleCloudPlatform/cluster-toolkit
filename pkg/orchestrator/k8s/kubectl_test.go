@@ -559,6 +559,12 @@ func TestHasAPIGroupVersion_ErrorsAndBlankInputs(t *testing.T) {
 			t.Errorf("%s: expected 0 kubectl calls, got %v", tc.name, mockExec.Calls)
 		}
 	}
+	orcInitErr := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	orcInitErr.SetKubeClient(nil)
+	orcInitErr.KubeContext = "missing-ctx"
+	if ok, err := orcInitErr.hasAPIGroupVersion(testGroupVersion); err == nil || ok || !strings.Contains(err.Error(), `failed to query Kubernetes API group "kueue.x-k8s.io"`) {
+		t.Errorf("init-error hasAPIGroupVersion = (%v, %v), want wrapped client init error", ok, err)
+	}
 	assertHasAPIGroupVersionBlankGuards(t, testGroupVersion)
 }
 

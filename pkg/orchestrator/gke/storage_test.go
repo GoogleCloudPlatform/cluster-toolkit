@@ -1700,7 +1700,7 @@ func TestBuildVolumeSpec_AttributesOnlyApplyToInlineGCSFuse(t *testing.T) {
 	}
 }
 
-func newExistingGatewayPVTestSM(t *testing.T, pvName, pvJSON string, pvErr, delErr, pollErr error, staysAlive bool) (*k8s.StorageManager, *k8stest.MockExecutor) {
+func newExistingGatewayPVTestSM(t *testing.T, pvName, pvJSON string, pvErr, delErr, pollErr error, staysAlive bool) (*k8s.StorageManager, *k8stest.MockKubeClient, *k8stest.MockExecutor) {
 	t.Helper()
 	exec := k8stest.NewMockExecutor(nil)
 	var pvObj *unstructured.Unstructured
@@ -1743,7 +1743,7 @@ func newExistingGatewayPVTestSM(t *testing.T, pvName, pvJSON string, pvErr, delE
 	g.client.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 	sm := g.newStorageManager()
 	sm.Now = func() time.Time { return now }
-	return sm, exec
+	return sm, kc, exec
 }
 
 func TestGCSFuseProfile_ExistingGatewayPVCheck(t *testing.T) {
@@ -1804,6 +1804,7 @@ func TestGCSFuseProfile_ExistingGatewayPVCheck(t *testing.T) {
 		pollErr    error
 		staysAlive bool
 		dryRun     bool
+		wantDelete bool
 		wantErr    []string // substrings; nil means success
 		forbidSubs []string // substrings that must NOT appear in the error
 	}{
@@ -1815,9 +1816,9 @@ func TestGCSFuseProfile_ExistingGatewayPVCheck(t *testing.T) {
 		{name: "Terminating PV poll forbidden error surfaces error", pvJSON: terminatingPVJSON, pollErr: forbiddenErr, wantErr: []string{"failed to wait for gateway PV", "is forbidden"}, forbidSubs: []string{"waiting for PVC"}},
 		{name: "Terminating PV poll transport error surfaces error", pvJSON: terminatingPVJSON, pollErr: errors.New("x509: certificate signed by unknown authority"), wantErr: []string{"failed to wait for gateway PV", "x509: certificate signed by unknown authority"}, forbidSubs: []string{"waiting for PVC"}},
 		{name: "unmanaged Released PV is left to the user", pvJSON: releasedPVJSON, wantErr: []string{"already exists in Released state", "will not delete it", "kubectl delete pv " + pvName}},
-		{name: "managed Released PV is deleted and recreated", pvJSON: managedReleasedPVJSON},
+		{name: "managed Released PV is deleted and recreated", pvJSON: managedReleasedPVJSON, wantDelete: true},
 		{name: "managed Released PV delete failure", pvJSON: managedReleasedPVJSON, delErr: errors.New("forbidden"), wantErr: []string{"failed to delete stale gateway PV", "forbidden"}},
-		{name: "managed Released PV delete timeout surfaces error", pvJSON: managedReleasedPVJSON, staysAlive: true, wantErr: []string{"timed out", "stale gateway PV"}},
+		{name: "managed Released PV delete timeout surfaces error", pvJSON: managedReleasedPVJSON, staysAlive: true, wantDelete: true, wantErr: []string{"timed out", "stale gateway PV"}},
 		{name: "dry-run skips cluster check", pvJSON: mismatchedPVJSON, dryRun: true},
 		{name: "API failure fails fast", pvErr: forbiddenErr, wantErr: []string{"failed to inspect existing gateway PV", "is forbidden"}},
 		{name: "malformed PV schema fails fast", pvJSON: `{"spec":{"capacity":"not-a-map"}}`, wantErr: []string{"failed to parse existing gateway PV"}},
@@ -1828,10 +1829,17 @@ func TestGCSFuseProfile_ExistingGatewayPVCheck(t *testing.T) {
 			if tc.dryRun {
 				job.DryRunManifest = "out.yaml"
 			}
-			sm, exec := newExistingGatewayPVTestSM(t, pvName, tc.pvJSON, tc.pvErr, tc.delErr, tc.pollErr, tc.staysAlive)
+			sm, kc, exec := newExistingGatewayPVTestSM(t, pvName, tc.pvJSON, tc.pvErr, tc.delErr, tc.pollErr, tc.staysAlive)
 			_, _, err := sm.ProcessMounts([]string{"gs://bkt;/data;profile=training"}, job)
 			if len(exec.Calls) != 0 {
 				t.Errorf("expected 0 kubectl subprocess calls, got %v", exec.Calls)
+			}
+			var wantDeleted []string
+			if tc.wantDelete {
+				wantDeleted = []string{pvName}
+			}
+			if !slices.Equal(kc.Deleted["persistentvolumes"], wantDeleted) {
+				t.Errorf("Deleted[persistentvolumes] = %v, want %v", kc.Deleted["persistentvolumes"], wantDeleted)
 			}
 			if tc.wantErr == nil {
 				if err != nil {
