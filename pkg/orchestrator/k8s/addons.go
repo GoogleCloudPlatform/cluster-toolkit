@@ -827,7 +827,8 @@ func removeDescriptionFields(data map[interface{}]interface{}) {
 	}
 }
 
-func (c *Client) isInteractive() bool {
+// IsInteractive reports whether the current session has an interactive terminal (TTY).
+func (c *Client) IsInteractive() bool {
 	if c.IsInteractiveFunc != nil {
 		return c.IsInteractiveFunc()
 	}
@@ -1391,7 +1392,7 @@ func (c *Client) decideAddonActions(job *orchestrator.JobDefinition, jsProbe job
 }
 
 func (c *Client) decideMissingAddonActions(ctx missingAddonContext, policy AddonPolicy) (addonActions, error) {
-	if !c.isInteractive() && !policy.AutoInstallNonInteractive {
+	if !c.IsInteractive() && !policy.AutoInstallNonInteractive {
 		logging.Info("Non-interactive Kubernetes mode: %s not installed; continuing with installed Kubernetes APIs without mutating cluster add-ons.", formatMissingAddonsList(ctx.missingJobSet, ctx.missingKueue))
 		return addonActions{}, nil
 	}
@@ -1409,7 +1410,7 @@ func (c *Client) decideMissingAddonActions(ctx missingAddonContext, policy Addon
 		return addonActions{}, nil
 	}
 	planned := addonActions{installJobSet: ctx.missingJobSet, installKueue: ctx.missingKueue, upgradeKueue: ctx.outdatedKueue}
-	if !c.isInteractive() {
+	if !c.IsInteractive() {
 		return planned, nil
 	}
 	switch c.promptMissingAddons(ctx) {

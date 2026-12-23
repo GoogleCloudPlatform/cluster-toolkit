@@ -4568,7 +4568,7 @@ func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) 
 	orc503.client.KubeClient = &k8stest.MockKubeClient{
 		GetErrs: map[string]error{"csidrivers": apierrors.NewServiceUnavailable("apiserver busy")},
 	}
-	if err := newTestCloud(orc503).ValidateCloudMounts(orc503.newStorageManager(), "proj", "gs://bkt", ""); !apierrors.IsServiceUnavailable(err) {
+	if err := newTestCloud(orc503).ValidateCloudMounts(orc503.newStorageManager(), "proj", []string{"gs://bkt"}); !apierrors.IsServiceUnavailable(err) {
 		t.Errorf("validateGCSFuseCSIDriverInstalled(503) err = %v, want ServiceUnavailable", err)
 	}
 
@@ -4577,7 +4577,7 @@ func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) 
 		GetErrs: map[string]error{"csidrivers": apierrors.NewForbidden(k8s.CSIDriverGVR.GroupResource(), gcsFuseCSIDriver, errors.New("denied"))},
 	}
 	snap403, restore403 := logging.CaptureForTesting(t)
-	err403 := newTestCloud(orc403).ValidateCloudMounts(orc403.newStorageManager(), "proj", "gs://bkt", "")
+	err403 := newTestCloud(orc403).ValidateCloudMounts(orc403.newStorageManager(), "proj", []string{"gs://bkt"})
 	_, warn403 := snap403()
 	restore403()
 	if err403 != nil || !strings.Contains(warn403, "Could not verify CSI driver") {
@@ -4588,9 +4588,85 @@ func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) 
 	orc404.client.KubeClient = &k8stest.MockKubeClient{
 		GetErrs: map[string]error{"csidrivers": apierrors.NewNotFound(k8s.CSIDriverGVR.GroupResource(), gcsFuseCSIDriver)},
 	}
-	if err := newTestCloud(orc404).ValidateCloudMounts(orc404.newStorageManager(), "proj", "gs://bkt", ""); err == nil || !strings.Contains(err.Error(), "not installed on this cluster") {
+	if err := newTestCloud(orc404).ValidateCloudMounts(orc404.newStorageManager(), "proj", []string{"gs://bkt"}); err == nil || !strings.Contains(err.Error(), "not installed on this cluster") {
 		t.Errorf("validateGCSFuseCSIDriverInstalled(404) err = %v, want not-installed error", err)
 	}
+}
+
+func assertGKEAccessChecks(t *testing.T, label string, kc *k8stest.MockKubeClient, exec *k8stest.MockExecutor, wantAccess int) {
+	t.Helper()
+	if len(kc.AccessChecks) != wantAccess {
+		t.Errorf("%s: CheckAccess calls = %d, want %d", label, len(kc.AccessChecks), wantAccess)
+	}
+	if len(exec.Calls) != 0 {
+		t.Errorf("%s: expected 0 kubectl calls, got %v", label, exec.Calls)
+	}
+}
+
+func TestGKECloudMounts_ValidateCloudMountsEdgeCases(t *testing.T) {
+	// Empty or unrecognized cloud mount list returns nil without touching cluster or project.
+	noopExec := k8stest.NewMockExecutor(nil)
+	orcNoop := newTestGKEOrchestrator(noopExec)
+	for _, cloudMounts := range [][]string{nil, {}, {"s3://other"}} {
+		if err := newTestCloud(orcNoop).ValidateCloudMounts(orcNoop.newStorageManager(), "", cloudMounts); err != nil {
+			t.Fatalf("ValidateCloudMounts(%v) err = %v, want nil", cloudMounts, err)
+		}
+	}
+	if len(noopExec.Calls) != 0 {
+		t.Errorf("ValidateCloudMounts(empty/unrecognized) calls = %v, want 0", noopExec.Calls)
+	}
+
+	// Filestore mounts run PV create RBAC preflight inside gkeCloudMounts.ValidateCloudMounts.
+	fsAllowExec := k8stest.NewMockExecutor(nil)
+	orcFSAllow := newTestGKEOrchestrator(fsAllowExec)
+	fsAllowKC := &k8stest.MockKubeClient{Namespace: "default"}
+	orcFSAllow.client.KubeClient = fsAllowKC
+	if err := newTestCloud(orcFSAllow).ValidateCloudMounts(orcFSAllow.newStorageManager(), "proj", []string{"filestore://myinst/share"}); err != nil {
+		t.Errorf("ValidateCloudMounts(filestore:// allow) err = %v, want nil", err)
+	}
+	assertGKEAccessChecks(t, "ValidateCloudMounts(filestore:// allow)", fsAllowKC, fsAllowExec, 1)
+
+	fsDenyExec := k8stest.NewMockExecutor(nil)
+	orcFSDeny := newTestGKEOrchestrator(fsDenyExec)
+	fsDenyKC := &k8stest.MockKubeClient{
+		Namespace: "default",
+		CheckAccessFunc: func(context.Context, string, string, string, string) (bool, error) {
+			return false, nil
+		},
+	}
+	orcFSDeny.client.KubeClient = fsDenyKC
+	k8stest.AssertErrContains(t, newTestCloud(orcFSDeny).ValidateCloudMounts(orcFSDeny.newStorageManager(), "proj", []string{"filestore://myinst/share"}), "SelfSubjectAccessReview denied create persistentvolumes")
+	assertGKEAccessChecks(t, "ValidateCloudMounts(filestore:// deny)", fsDenyKC, fsDenyExec, 1)
+
+	// Both filestore:// (first) and gs:// with g.projectID fallback run CSI check + Filestore RBAC;
+	// combining with nfs:// in ValidateClusterMounts caches nfsAuthChecked so CheckAccess runs once.
+	bothExec := k8stest.NewMockExecutor(nil)
+	orcBoth := newTestGKEOrchestrator(bothExec)
+	orcBoth.projectID = "cluster-proj"
+	bothKC := &k8stest.MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{
+			"csidrivers": {{Object: map[string]any{"metadata": map[string]any{"name": gcsFuseCSIDriver}}}},
+		},
+	}
+	orcBoth.client.KubeClient = bothKC
+	if err := orcBoth.newStorageManager().ValidateClusterMounts(orchestrator.JobDefinition{
+		RawMounts: []string{"filestore://myinst/share;/fs", "gs://bkt;/gcs", "nfs://10.0.0.1/export;/nfs"},
+	}); err != nil {
+		t.Fatalf("ValidateClusterMounts(filestore+gs+nfs) err = %v, want nil", err)
+	}
+	assertGKEAccessChecks(t, "ValidateClusterMounts(filestore+gs+nfs)", bothKC, bothExec, 1)
+
+	// CSI driver error short-circuits before Filestore PV create RBAC check.
+	csiFailExec := k8stest.NewMockExecutor(nil)
+	orcCSIFail := newTestGKEOrchestrator(csiFailExec)
+	csiFailKC := &k8stest.MockKubeClient{
+		GetErrs: map[string]error{"csidrivers": apierrors.NewNotFound(k8s.CSIDriverGVR.GroupResource(), gcsFuseCSIDriver)},
+	}
+	orcCSIFail.client.KubeClient = csiFailKC
+	if err := newTestCloud(orcCSIFail).ValidateCloudMounts(orcCSIFail.newStorageManager(), "proj", []string{"filestore://myinst/share", "gs://bkt"}); err == nil || !strings.Contains(err.Error(), "not installed on this cluster") {
+		t.Errorf("ValidateCloudMounts(filestore+gs, missing CSI) err = %v, want CSI not-installed error", err)
+	}
+	assertGKEAccessChecks(t, "ValidateCloudMounts(filestore+gs, missing CSI)", csiFailKC, csiFailExec, 0)
 }
 
 func TestValidateStorageClassesExist_DryRun503Warning(t *testing.T) {
@@ -4912,7 +4988,7 @@ func TestFilestoreGateway_ReleasedAndBoundPVLifecycle(t *testing.T) {
 			`(for namespace "default")`,
 			`"1024Gi"`,
 			`"2048Gi"`,
-			"resizing a Filestore share",
+			"resizing the backing share",
 			"`kubectl delete pvc "+pvcName+" -n default` and `kubectl delete pv "+pvName+"`",
 			"this NFS export",
 			"NFS export data",

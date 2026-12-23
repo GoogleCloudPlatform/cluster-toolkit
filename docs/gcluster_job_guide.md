@@ -67,19 +67,24 @@ Before live submission (not bypassed by `--skip-prereqs`), `gcluster` classifies
 
 ### Confirmation Prompts
 
-Some `gcluster job` commands ask for confirmation before cluster changes, for example before creating default Kueue queues, re-installing an outdated Kueue deployment, or choosing how to handle missing JobSet/Kueue add-ons. Each prompt reads one line from standard input:
+Some `gcluster job` commands ask for confirmation before modifying local files or cluster state, for example before creating default GKE Kueue queues, re-installing an outdated Kueue deployment, choosing how to handle missing JobSet/Kueue add-ons, or creating missing local output directories. Each prompt reads one line from standard input:
 
-* **Yes/No prompts (`[Y/n]`):** Enter (an empty line), `y`, or `yes` means yes; `n` or `no` means no (case-insensitive). Any other answer is rejected and re-prompted. If standard input is closed or ends before an answer (for example, `</dev/null`, or `<NUL` on Windows), the answer is `no` and the command stops with an error.
+* **Default-Yes prompts (`[Y/n]`):** Used for non-destructive confirmations (such as creating default GKE Kueue queues or creating missing local directories for `--dry-run-out` and `gke-template-extract`). Enter (an empty line), `y`, or `yes` means yes; `n` or `no` means no (case-insensitive). Any other answer is rejected and re-prompted. If standard input is closed or ends before an answer (for example, `</dev/null`, or `<NUL` on Windows), the answer is `no` and the command stops with an error.
+* **Default-No prompts (`[y/N]`):** Used for destructive Kueue re-installation. Only `y` or `yes` proceeds; Enter (an empty line), `n`, `no`, or EOF declines and causes an immediate exit. Confirming deletes all Kueue CRDs and custom resources across all namespaces (`ClusterQueues`, `LocalQueues`, `ResourceFlavors`, `Topologies`, and all queued or suspended workloads) as well as the `kueue-controller-manager` deployment.
+* **Interactive TTY requirement:** Destructive Kueue re-installation prompts (`[y/N]`) always require an interactive terminal (TTY) on both stdin and stdout and fail fast without reading stdin when piped or redirected. For missing GKE `LocalQueue`s without a TTY:
+  * When `--queue` is omitted and the cluster has **no `ClusterQueue`s yet** (or **only `gcluster`'s own `default` `ClusterQueue`**), `gcluster` automatically creates the `default` `LocalQueue` in the target namespace without prompting—also creating default `ResourceFlavor`s and the `default` `ClusterQueue` only when `default` does not already exist (default `ClusterQueue` creation is blocked on Dynamic-Slicing clusters in both interactive and non-interactive modes)—matching how connected non-interactive GKE runs auto-install missing Kueue/JobSet add-ons.
+  * When **admin-managed (non-`default`) `ClusterQueue`s already exist**, when an explicit `--queue <name>` is missing, when a Dynamic-Slicing cluster has no `ClusterQueue`s, or when `ClusterQueue` listing is restricted (`403 Forbidden`), `gcluster` fails fast without reading stdin and prints remediation guidance (`--gke-namespace <ns>` / `--queue <name>`, manual creation, or `GCLUSTER_DISABLE_KUEUE=1`).
+  * Local directory-creation `[Y/n]` prompts in `--dry-run-out` and `gke-template-extract` still read stdin when piped or redirected.
 * **Missing add-on prompts (`[1/2/3]`):** When JobSet and/or Kueue are missing on a connected (non-air-gapped) cluster and both stdin and stdout are interactive TTYs, `gcluster job submit` shows a numbered menu (`[1]` Install from GitHub, `[2]` Continue with installed APIs, `[3]` Cancel). Empty Enter or unrecognized input re-prompts; EOF cancels submission.
   * When air-gapped or GitHub is unreachable, the menu is skipped and `gcluster` continues with installed APIs.
-  * When running non-interactively (for example, `</dev/null` or piped stdout) on a connected GKE cluster, the menu is skipped and missing add-ons are auto-installed.
-* A heredoc or file can answer several prompts, one line each, but which prompts appear, and in what order, depends on the cluster's state and the `gcluster` version (`--skip-prereqs` skips only local prerequisite checks, not these cluster prompts). For example, when Kueue is outdated, a Kueue re-installation prompt appears before the queue prompt, so an answer meant for the queue prompt can approve the re-installation.
+  * When running non-interactively (for example, `</dev/null` or piped stdout) on a connected GKE cluster, the menu is skipped and missing (not-yet-installed) add-ons are auto-installed. Note that `--skip-prereqs` skips only local prerequisite checks, not these cluster add-on or queue checks.
 
 > [!WARNING]
-> When Kueue is already installed on the cluster and requires an upgrade or re-installation, any `y` or empty line on standard input approves the Kueue re-installation prompt, which deletes all Kueue resources and all queued or suspended workloads in the cluster (when Kueue is not installed, fresh installation does not delete any workloads and does not show this warning). Piping `yes` approves every yes/no prompt (and because stdin is not a TTY, non-interactive connected GKE runs also auto-install missing add-ons). For unattended runs:
+> Do not pipe `yes |`, heredocs, or files into `gcluster`. While destructive Kueue re-installation prompts (and missing GKE `LocalQueue` prompts when admin-managed `ClusterQueue`s exist or an explicit `--queue` is missing) fail fast without reading stdin when not attached to an interactive TTY, local `[Y/n]` directory-creation prompts (`--dry-run-out`, `gke-template-extract`) still accept piped `y` or empty lines, and non-interactive connected GKE runs auto-install missing add-ons and auto-create default queues when no admin-managed `ClusterQueue`s exist. For unattended runs:
 >
-> * Redirect stdin from `/dev/null` so destructive yes/no prompts are declined.
-> * Pass `--queue` with an existing `LocalQueue` so the queue creation prompt does not appear.
+> * Redirect stdin from `/dev/null` (or `<NUL` on Windows) so local `[Y/n]` prompts fail cleanly rather than hanging.
+> * Pass `--queue` with an existing `LocalQueue` on clusters with admin-managed `ClusterQueue`s (or omit `--queue` on fresh blueprints without `ClusterQueue`s to let `gcluster` create the default queues automatically).
+> * Upgrade outdated Kueue deployments manually ahead of time, or set `GCLUSTER_DISABLE_KUEUE=1` to submit unqueued.
 > * Set `GCLUSTER_DISABLE_JOBSET=1` / `GCLUSTER_DISABLE_KUEUE=1` (or `GCLUSTER_AIR_GAPPED=true`) if you do not want non-interactive GKE runs to auto-install missing add-ons.
 
 ### 1.1 Multi-Tier Checkpointing (MTC) Prerequisites
@@ -182,7 +187,7 @@ gcloud container clusters get-credentials YOUR_CLUSTER_NAME \
     ```
 
    * Pass `--queue YOUR_LOCAL_QUEUE` to `gcluster job submit` so it skips interactive queue-creation prompts.
-   * In non-interactive scripts or agent sessions, append `</dev/null` so unexpected `[Y/n]` prompts fail fast instead of hanging (never pipe `yes |`, which auto-approves destructive prompts; see [Confirmation Prompts](#confirmation-prompts)).
+   * In non-interactive scripts or agent sessions, append `</dev/null` so local `[Y/n]` prompts (such as `--dry-run-out`) fail fast instead of hanging; destructive Kueue re-installation prompts (and missing `LocalQueue` prompts when admin-managed `ClusterQueue`s exist or an explicit `--queue` is missing) fail fast automatically without a TTY (never pipe `yes |`; see [Confirmation Prompts](#confirmation-prompts)).
    * If Kueue or JobSet is not installed or you want to submit without auto-installing missing add-ons on non-interactive GKE runs, set `GCLUSTER_DISABLE_KUEUE=1` / `GCLUSTER_DISABLE_JOBSET=1` (or `GCLUSTER_AIR_GAPPED=true`; see [Confirmation Prompts](#confirmation-prompts)).
 
 2. **Cloud Storage FUSE CSI (Container Storage Interface) driver (only if using `--mount "gs://..."`):** Confirm `gcsfuse.csi.storage.gke.io` is installed before mounting Cloud Storage buckets:

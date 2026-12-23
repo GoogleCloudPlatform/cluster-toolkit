@@ -48,6 +48,7 @@ const (
 
 	gcsFuseGatewayPrefix   = "gcluster-gcsfuse"
 	filestoreGatewayPrefix = "gcluster-filestore"
+	filestorePrefix        = "filestore://"
 
 	// gcsFuseCSIDriver is the Cloud Storage FUSE CSI driver name.
 	gcsFuseCSIDriver = "gcsfuse.csi.storage.gke.io"
@@ -249,7 +250,7 @@ func logGCSFuseInspectWarning(resourceKind, name, pvcName string, err error) {
 // CloudMountResources builds the volume and gateway PV/PVC manifest for a filestore:// mount or a gs:// mount
 // with a storage profile.
 func (c *gkeCloudMounts) CloudMountResources(sm *k8s.StorageManager, pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
-	if strings.HasPrefix(pm.Src, "filestore://") {
+	if strings.HasPrefix(pm.Src, filestorePrefix) {
 		return c.generateFilestoreResources(sm, pm, idx, job, state)
 	}
 	return c.generateGCSFuseProfileResources(sm, pm, idx, job, state)
@@ -257,7 +258,7 @@ func (c *gkeCloudMounts) CloudMountResources(sm *k8s.StorageManager, pm k8s.Pars
 
 func (c *gkeCloudMounts) generateFilestoreResources(sm *k8s.StorageManager, pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
 	src := pm.Src
-	trimmed := strings.TrimPrefix(src, "filestore://")
+	trimmed := strings.TrimPrefix(src, filestorePrefix)
 	trimmed = strings.TrimRight(trimmed, "/")
 	instanceOrIP, rawShare, ok := strings.Cut(trimmed, "/")
 
@@ -663,14 +664,32 @@ var multiRegionRegionPrefixes = map[string][]string{
 	"ASIA": {"asia-"},
 }
 
-func (c *gkeCloudMounts) ValidateCloudMounts(sm *k8s.StorageManager, projectID, firstGCSMount, firstFilestoreMount string) error {
+func (c *gkeCloudMounts) CloudMountSchemes() []string {
+	return []string{k8s.GCSPrefix, filestorePrefix}
+}
+
+func (c *gkeCloudMounts) ValidateCloudMounts(sm *k8s.StorageManager, projectID string, cloudMounts []string) error {
+	var firstGCSMount, firstFilestoreMount string
+	for _, src := range cloudMounts {
+		switch {
+		case strings.HasPrefix(src, k8s.GCSPrefix) && firstGCSMount == "":
+			firstGCSMount = src
+		case strings.HasPrefix(src, filestorePrefix) && firstFilestoreMount == "":
+			firstFilestoreMount = src
+		}
+	}
+	if firstGCSMount == "" && firstFilestoreMount == "" {
+		return nil
+	}
 	if c.effectiveProjectID(projectID) == "" {
 		return k8s.CloudMountUnsupportedError(cmp.Or(firstGCSMount, firstFilestoreMount), "requires a GCP project (--project)")
 	}
-	if firstGCSMount == "" {
-		return nil
+	if firstGCSMount != "" {
+		if err := c.validateGCSFuseCSIDriver(sm, firstGCSMount); err != nil {
+			return err
+		}
 	}
-	return c.validateGCSFuseCSIDriver(sm, firstGCSMount)
+	return sm.CheckNFSPVCreatePermission(firstFilestoreMount, false)
 }
 
 func (c *gkeCloudMounts) validateGCSFuseCSIDriver(sm *k8s.StorageManager, mountSrc string) error {

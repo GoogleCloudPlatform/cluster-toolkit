@@ -84,7 +84,7 @@ repos:
     additional_dependencies: [github.com/google/addlicense@v1.2.0]
     entry: addlicense
     args: ['-c', 'Google LLC', '-l', 'apache']
-    exclude: docs/videos/healthcare-and-life-sciences/lysozyme-example/submit.sh
+    exclude: (docs/videos/healthcare-and-life-sciences/lysozyme-example/submit\.sh|(^|/)third_party/)
     pass_filenames: true
   - id: tests-metadata
     name: tests-metadata

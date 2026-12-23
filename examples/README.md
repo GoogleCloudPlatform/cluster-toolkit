@@ -1965,7 +1965,7 @@ NetApp Volume provides:
 * a [rich feature set][service-levels]
 * scalable [performance](https://cloud.google.com/netapp/volumes/docs/performance/performance-benchmarks)
 * FlexCache: Caching of ONTAP-based volumes to provide high-throughput and low latency read access to compute clusters of on-premises data
-* [Auto-tiering](https://cloud.google.com/netapp/volumes/docs/configure-and-use/volumes/manage-auto-tiering) of unused data to optimse cost
+* [Auto-tiering](https://cloud.google.com/netapp/volumes/docs/configure-and-use/volumes/manage-auto-tiering) of unused data to optimize cost
 
 Support for NetApp Volumes is split into two modules.
 
@@ -1976,7 +1976,7 @@ You can provision multiple volumes in a pool. For service levels Standard, Premi
 
 #### Steps to deploy the blueprint
 
-To provision the bluebrint, please run:
+To provision the blueprint, please run:
 
 ```shell
 ./gcluster create examples/netapp-volumes.yaml --vars "project_id=${GOOGLE_CLOUD_PROJECT}" --vars region=us-central1 --vars zone=us-central1-a
@@ -1997,7 +1997,7 @@ df -h -t nfs
 ```
 
 #### Clean Up
-To destroy all resources associated with creating the GKE cluster, run the following command:
+To destroy all resources created by this blueprint, run the following command:
 
 ```sh
 ./gcluster destroy netapp-volumes
@@ -2438,7 +2438,7 @@ The expressions in `settings`-block of Terraform modules can additionally use an
 
 #### `ghpc_stage`
 
-Using local files in the blueprint can be challenging, relative paths may become invalid relatevly to deployment directory, or
+Using local files in the blueprint can be challenging, relative paths may become invalid relative to the deployment directory, or
 deployment directory can get moved to another machine.
 
 To avoid these issues, the `ghpc_stage` function can be used to copy a file (or whole directory) to the deployment directory. The returned value is the path to the staged file relative to the root of deployment group directory.

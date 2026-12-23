@@ -36,7 +36,7 @@ variable "network_name_prefix" {
 }
 
 variable "network_count" {
-  description = "The number of vpc nettworks to create"
+  description = "The number of vpc networks to create"
   type        = number
   default     = 4
 
@@ -273,7 +273,7 @@ variable "network_profile" {
   This field can be set only at resource creation time. For example, the
   following are valid URLs:
   - https://www.googleapis.com/compute/beta/projects/{projectId}/global/networkProfiles/{network_profile_name}
-  - projects/{projectId}/global/networkProfiles/{network_profile_name}}
+  - projects/{projectId}/global/networkProfiles/{network_profile_name}
   When using a Mellanox network profile (contains 'roce'), if firewall_rules is specified or enable_internal_traffic is true, an error will be thrown
   EOT
   default     = null

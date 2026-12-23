@@ -22,11 +22,6 @@
   {% endif %}
 {% endblock %}
 
-{% block extrameta %}
-{% load static %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
-{% endblock %}
-
 {% block content %}
   <h2>Filesystem List</h2>
   {% if filesystem_list %}
@@ -103,8 +98,7 @@
 <script language="javascript">
 function filterTable() {
     var toggle = document.getElementById("id_show_destroyed").checked;
-    console.log(toggle);
-    $.cookie("fs_list_show_destroyed", toggle, {path: "{% url 'filesystems' %};SameSite=Strict", expires: 10});
+    setCookie("fs_list_show_destroyed", toggle, {path: "{% url 'filesystems' %}", sameSite: "Strict", expires: 10});
     var table = document.getElementById("id_fs_table");
     var tr = table.getElementsByTagName("tbody")[0].getElementsByTagName("tr");
 
@@ -121,7 +115,7 @@ function filterTable() {
 function setupFilter() {
     var toggle = document.getElementById("id_show_destroyed");
     if (!toggle) return;
-    toggle_cookie = ($.cookie("fs_list_show_destroyed") != "false");
+    toggle_cookie = (getCookie("fs_list_show_destroyed") != "false");
     if ( toggle_cookie ) {
         toggle.checked = true;
     }

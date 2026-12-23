@@ -16,7 +16,6 @@ package k8s
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,6 +45,10 @@ import (
 )
 
 const (
+	// GCSPrefix is the URI scheme prefix for Google Cloud Storage buckets and objects.
+	GCSPrefix = "gs://"
+	nfsPrefix = "nfs://"
+
 	volumeAttributeKeyCharset = `[A-Za-z0-9][A-Za-z0-9._-]*`
 	// A gateway PV is named <pvc>-<namespace> and must fit the 253 character DNS
 	// subdomain limit, so the PVC budget reserves 63 for the namespace label plus
@@ -79,8 +82,8 @@ const (
 	// AnywhereCacheOffValue disables Rapid Cache.
 	AnywhereCacheOffValue = "none"
 
-	// cloudMountGKEOnlyReason explains why a platform without cloud mounts rejects filestore:// and gs:// mounts.
-	cloudMountGKEOnlyReason = "is only supported on GKE clusters"
+	// cloudMountUnsupportedReason explains why a StorageManager without a cloud backend rejects cloud URI mounts.
+	cloudMountUnsupportedReason = "is not supported by this cluster's orchestrator"
 )
 
 func isPVCMountSource(src string) bool {
@@ -174,13 +177,16 @@ func (sm *StorageManager) ProcessMounts(mounts []string, job orchestrator.JobDef
 
 func (sm *StorageManager) dispatchMount(pm ParsedMount, idx int, job orchestrator.JobDefinition, state *MountBuildState) (MountInfo, string, error) {
 	switch {
-	case strings.HasPrefix(pm.Src, "nfs://"):
+	case strings.HasPrefix(pm.Src, nfsPrefix):
 		return sm.generateNFSResources(pm, idx, job, state)
-	case strings.HasPrefix(pm.Src, "filestore://"), strings.HasPrefix(pm.Src, GCSPrefix) && pm.Profile != "":
+	case sm.isCloudMountSource(pm.Src):
 		if sm.cloud == nil {
-			return MountInfo{}, "", CloudMountUnsupportedError(pm.Src, cloudMountGKEOnlyReason)
+			return MountInfo{}, "", CloudMountUnsupportedError(pm.Src, cloudMountUnsupportedReason)
 		}
-		return sm.cloud.CloudMountResources(sm, pm, idx, job, state)
+		if !strings.HasPrefix(pm.Src, GCSPrefix) || pm.Profile != "" {
+			return sm.cloud.CloudMountResources(sm, pm, idx, job, state)
+		}
+		return buildPodLevelMount(pm, idx, state), "", nil
 	default:
 		info := buildPodLevelMount(pm, idx, state)
 		if info.Type == "pvc" && sm.pvcNeedsGCSFuseSidecar(info.Source, job, state) {
@@ -507,7 +513,7 @@ func validateRenderedNFSGateway(pvName, expectedNS, manifest string) (string, er
 	}
 }
 
-// CheckNFSPVCreatePermission verifies cluster-scoped PersistentVolume create RBAC for static NFS and Filestore gateways.
+// CheckNFSPVCreatePermission verifies cluster-scoped PersistentVolume create RBAC for static NFS-backed gateways.
 func (sm *StorageManager) CheckNFSPVCreatePermission(src string, dryRun bool) error {
 	if src == "" || dryRun || sm.c == nil || sm.c.nfsAuthChecked {
 		return nil
@@ -738,13 +744,13 @@ func gatewayPVSpecMismatchError(kubeCtx, pvName, pvcName, ns string, existing, r
 			renderedExport := formatNFSExport(rendered.Spec.NFS.Server, rendered.Spec.NFS.Path)
 			return fmt.Errorf(
 				"gateway PV %q (for namespace %q) already serves a different NFS export %q (requested %q). "+
-					"If both exports are needed concurrently (for example when Filestore share names collide after PVC sanitization), "+
+					"If both exports are needed concurrently (for example when export names collide after PVC sanitization), "+
 					"pre-provision a distinct PersistentVolumeClaim and mount it with --mount \"<pvc-name>;<dest>\". %s",
 				pvName, ns, existingExport, renderedExport, replaceSuffix)
 		}
 		if !storageQuantitiesEqual(existing.Spec.Capacity.Storage, rendered.Spec.Capacity.Storage) {
 			return fmt.Errorf(
-				"gateway PV %q (for namespace %q) has capacity %q, while %s now requests %q (for example after resizing a Filestore share). %s",
+				"gateway PV %q (for namespace %q) has capacity %q, while %s now requests %q (for example after resizing the backing share). %s",
 				pvName, ns, existing.Spec.Capacity.Storage, targetDesc, rendered.Spec.Capacity.Storage, replaceSuffix)
 		}
 	}
@@ -923,23 +929,23 @@ func SanitizePVCName(name string) string {
 	return name
 }
 
-// ValidateClusterMounts runs pre-submit cluster checks for --mount entries (cloud URI/CSI guards, NFS/Filestore PV RBAC, PVC existence and access modes).
+// ValidateClusterMounts runs pre-submit cluster checks for --mount entries (cloud URI/CSI guards, NFS PV RBAC, PVC existence and access modes).
 func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) error {
 	sm.c.resetStorageCaches()
 	if len(job.RawMounts) == 0 || job.DryRunManifest != "" {
 		return nil
 	}
 
-	pvcReqs, firstGCSMount, firstFilestoreMount, firstNFSMount, err := sm.collectClusterMountTargets(job.RawMounts)
+	pvcReqs, cloudMounts, firstNFSMount, err := sm.collectClusterMountTargets(job.RawMounts)
 	if err != nil {
 		return err
 	}
 
-	if err := sm.validateCloudMountSchemes(job.ProjectID, firstGCSMount, firstFilestoreMount); err != nil {
+	if err := sm.validateCloudMountSchemes(job.ProjectID, cloudMounts); err != nil {
 		return err
 	}
 
-	if err := sm.CheckNFSPVCreatePermission(cmp.Or(firstNFSMount, firstFilestoreMount), false); err != nil {
+	if err := sm.CheckNFSPVCreatePermission(firstNFSMount, false); err != nil {
 		return err
 	}
 
@@ -983,25 +989,25 @@ func effectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, bre
 	return totalNodes, breakdown
 }
 
-func (sm *StorageManager) collectClusterMountTargets(rawMounts []string) (pvcReqs []userPVCRequest, firstGCS, firstFilestore, firstNFS string, err error) {
+func (sm *StorageManager) collectClusterMountTargets(rawMounts []string) (pvcReqs []userPVCRequest, cloudMounts []string, firstNFS string, err error) {
 	idxByClaim := make(map[string]int)
 	for _, raw := range rawMounts {
 		pm, parseErr := sm.ParseSingleVolume(raw)
 		if parseErr != nil {
-			return nil, "", "", "", parseErr
+			return nil, nil, "", parseErr
 		}
 		switch {
-		case strings.HasPrefix(pm.Src, GCSPrefix) && firstGCS == "":
-			firstGCS = pm.Src
-		case strings.HasPrefix(pm.Src, "filestore://") && firstFilestore == "":
-			firstFilestore = pm.Src
-		case strings.HasPrefix(pm.Src, "nfs://") && firstNFS == "":
-			firstNFS = pm.Src
+		case strings.HasPrefix(pm.Src, nfsPrefix):
+			if firstNFS == "" {
+				firstNFS = pm.Src
+			}
+		case sm.isCloudMountSource(pm.Src):
+			cloudMounts = append(cloudMounts, pm.Src)
 		case isPVCMountSource(pm.Src):
 			recordUserPVCRequest(&pvcReqs, idxByClaim, pm)
 		}
 	}
-	return pvcReqs, firstGCS, firstFilestore, firstNFS, nil
+	return pvcReqs, cloudMounts, firstNFS, nil
 }
 
 func recordUserPVCRequest(pvcReqs *[]userPVCRequest, idxByClaim map[string]int, pm ParsedMount) {
@@ -1022,24 +1028,27 @@ func recordUserPVCRequest(pvcReqs *[]userPVCRequest, idxByClaim map[string]int, 
 	}
 }
 
-func (sm *StorageManager) validateCloudMountSchemes(projectID, firstGCSMount, firstFilestoreMount string) error {
-	if firstGCSMount == "" && firstFilestoreMount == "" {
+func (sm *StorageManager) validateCloudMountSchemes(projectID string, cloudMounts []string) error {
+	if len(cloudMounts) == 0 {
 		return nil
 	}
 	if sm.cloud == nil {
-		return CloudMountUnsupportedError(cmp.Or(firstGCSMount, firstFilestoreMount), cloudMountGKEOnlyReason)
+		return CloudMountUnsupportedError(cloudMounts[0], cloudMountUnsupportedReason)
 	}
-	return sm.cloud.ValidateCloudMounts(sm, projectID, firstGCSMount, firstFilestoreMount)
+	return sm.cloud.ValidateCloudMounts(sm, projectID, cloudMounts)
 }
 
-// CloudMountUnsupportedError rejects a filestore:// or gs:// mount the target cluster cannot serve, for the given
-// reason.
+// CloudMountUnsupportedError rejects a cloud URI mount the target cluster cannot serve, for the given reason.
 func CloudMountUnsupportedError(mount, reason string) error {
+	schemeDesc := ""
+	if scheme, _, ok := strings.Cut(mount, "://"); ok && scheme != "" {
+		schemeDesc = fmt.Sprintf(" (%s://)", scheme)
+	}
 	return fmt.Errorf(
-		"mount %q uses a Cloud URI (filestore:// or gs://), which %s. "+
+		"mount %q uses a Cloud URI%s, which %s. "+
 			"On generic Kubernetes or off-cloud clusters, mount an NFS export directly with --mount \"nfs://<server>/<export>;<dest>\", "+
 			"mount an existing PVC with --mount \"<pvc-name>;<dest>\", or use --mount \"/host/path;<dest>\"",
-		mount, reason,
+		mount, schemeDesc, reason,
 	)
 }
 
