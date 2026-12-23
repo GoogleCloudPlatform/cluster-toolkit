@@ -14,6 +14,12 @@
  * limitations under the License.
  */
 
+/**
+ * Reads a cookie value by name from document.cookie.
+ *
+ * @param {string} name Cookie name to look up.
+ * @return {?string} Decoded cookie value, or null if not present.
+ */
 function getCookie(name) {
   if (!document.cookie) {
     return null;
@@ -34,6 +40,18 @@ function getCookie(name) {
   return null;
 }
 
+/**
+ * Writes a cookie to document.cookie.
+ *
+ * @param {string} name Cookie name.
+ * @param {*} value Cookie value (converted with String()).
+ * @param {Object=} options Optional cookie attributes.
+ * @param {number=} options.expires Lifetime in days from now.
+ * @param {string=} options.path Cookie path attribute.
+ * @param {string=} options.sameSite SameSite attribute (defaults to 'Lax').
+ * @param {boolean=} options.secure Secure attribute (defaults to true on HTTPS;
+ *     forced true when sameSite is 'None').
+ */
 function setCookie(name, value, options) {
   const opts = options || {};
   let cookie = encodeURIComponent(name) + '=' + encodeURIComponent(String(value));
@@ -45,8 +63,14 @@ function setCookie(name, value, options) {
   if (opts.path) {
     cookie += '; path=' + opts.path;
   }
-  if (opts.sameSite) {
-    cookie += '; SameSite=' + opts.sameSite;
+  const sameSite = opts.sameSite || 'Lax';
+  cookie += '; SameSite=' + sameSite;
+  const isHttps = typeof window !== 'undefined' &&
+      window.location &&
+      window.location.protocol === 'https:';
+  const secure = opts.secure !== undefined ? opts.secure : isHttps;
+  if (secure || String(sameSite).toLowerCase() === 'none') {
+    cookie += '; Secure';
   }
   document.cookie = cookie;
 }

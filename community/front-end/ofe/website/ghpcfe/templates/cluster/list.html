@@ -22,11 +22,6 @@
   {% endif %}
 {% endblock %}
 
-{% block extrameta %}
-{% load static %}
-<script src="{% static 'js/cookies.js' %}"></script>
-{% endblock %}
-
 {% block content %}
   <h2>Cluster List</h2>
   {% if cluster_list %}

@@ -22,11 +22,6 @@
   {% endif %}
 {% endblock %}
 
-{% block extrameta %}
-{% load static %}
-<script src="{% static 'js/cookies.js' %}"></script>
-{% endblock %}
-
 {% block content %}
   <h2>Workbench List</h2>
   {% if workbench_list %}
@@ -115,7 +110,6 @@
 <script language="javascript">
 function filterTable() {
     var toggle = document.getElementById("id_show_destroyed").checked;
-    console.log(toggle);
     setCookie("workbench_list_show_destroyed", toggle, {path: "{% url 'workbench' %}", sameSite: "Strict", expires: 10});
     var table = document.getElementById("id_workbench_table");
     var tr = table.getElementsByTagName("tbody")[0].getElementsByTagName("tr");
