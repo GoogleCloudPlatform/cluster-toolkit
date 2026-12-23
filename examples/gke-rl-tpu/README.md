@@ -41,30 +41,46 @@ TPU quotas are calculated from the number and topology of the slices. A job that
 
 2. Make sure that you have permission to create networks, GKE clusters, service accounts and IAM bindings. For example: `roles/editor`, `roles/container.clusterAdmin`, `roles/iam.serviceAccountAdmin` and `roles/resourcemanager.projectIamAdmin`.
 3. Check your quota in the target region:
-   * **TPU 7x:** 12 chips for the default configuration, on demand or in a reservation.
+   * **TPU 7x:** 12 chips for the default configuration.
    * **CPU:** two `cpu-np` nodes to run the orchestrator and a Pathways head together. This is 128 N4 vCPUs with the default machine type. See [CPU node pool](#cpu-node-pool) to use a smaller one.
 4. Install the [Cluster Toolkit dependencies](https://docs.cloud.google.com/cluster-toolkit/docs/setup/install-dependencies) and [set up Cluster Toolkit](https://docs.cloud.google.com/cluster-toolkit/docs/setup/configure-environment). Run the commands in this guide from the root of the Cluster Toolkit directory.
 
 ## Create the cluster
 
-1. Update the `vars` section of [`gke-rl-tpu-deployment.yaml`](gke-rl-tpu-deployment.yaml):
+1. Create a Cloud Storage bucket for the Terraform state:
+
+    ```bash
+    gcloud storage buckets create gs://BUCKET_NAME \
+      --project=PROJECT_ID \
+      --location=COMPUTE_REGION \
+      --uniform-bucket-level-access \
+      --public-access-prevention
+    gcloud storage buckets update gs://BUCKET_NAME --versioning
+    ```
+
+2. Fill in [`gke-rl-tpu-deployment.yaml`](gke-rl-tpu-deployment.yaml):
 
     ```yaml
+    terraform_backend_defaults:
+      type: gcs
+      configuration:
+        bucket: BUCKET_NAME
     vars:
       project_id: PROJECT_ID
       deployment_name: DEPLOYMENT_NAME   # also the cluster name
       region: COMPUTE_REGION
       zone: ZONE                         # a zone with TPU 7x capacity
-      authorized_cidr: IP_ADDRESS/32     # must include the machine running gcluster
       trainer_num_slices: 1
-      trainer_tpu_topology: 2x2x1
       rollout_num_slices: 2
+      trainer_machine_type: tpu7x-standard-4t
+      rollout_machine_type: tpu7x-standard-4t
+      trainer_tpu_topology: 2x2x1
       rollout_tpu_topology: 2x2x1
+      authorized_cidr: IP_ADDRESS/32     # must include the machine running gcluster
+      user_namespace: default
     ```
 
-    TPU node pools use on-demand capacity by default. To use a reservation, see [Reservations](#reservations).
-
-2. Generate [Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc#google-idp) and deploy the cluster:
+3. Generate [Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc#google-idp) and deploy the cluster:
 
     ```bash
     gcloud auth application-default login
@@ -153,12 +169,12 @@ Pathways runs a head pod on `cpu-np` and worker pods on `trainer-pool`. It needs
   --node-constraint rl-role=trainer \
   --pathways \
   --pathways-head-np cpu-np \
-  --pathways-gcs-location gs://BUCKET_NAME/pathways \
+  --pathways-gcs-location gs://PATHWAYS_BUCKET/pathways \
   --image TRAINER_IMAGE \
   --command 'TRAINER_COMMAND'
 ```
 
-Before you submit the job, create the bucket and grant `roles/storage.objectAdmin` on it to both service accounts:
+Before you submit the job, create a bucket for these files and grant `roles/storage.objectAdmin` on it to both service accounts:
 
 * `DEPLOYMENT_NAME-gke-wl-sa@PROJECT_ID.iam.gserviceaccount.com`, used by the `cpu-np` nodes
 * `DEPLOYMENT_NAME-gke-np-sa@PROJECT_ID.iam.gserviceaccount.com`, used by the TPU nodes
@@ -181,20 +197,6 @@ Always set `rl-role`. Both TPU flavors use the same hardware, so a job without i
 ### TPU slices
 
 `trainer_num_slices` and `rollout_num_slices` set the number of independent slices for each role, with one node pool per slice. `trainer_tpu_topology` and `rollout_tpu_topology` set the size of each slice. The node count and Kueue quota are calculated from these values. For more information, see [Node Count Calculation](../gke-tpu-7x/README.md#node-count-calculation).
-
-### Reservations
-
-To use a specific reservation, set the affinity for one or both roles in the deployment file:
-
-```yaml
-trainer_reservation_affinity:
-  consume_reservation_type: SPECIFIC_RESERVATION
-  specific_reservations:
-  - name: RESERVATION_NAME
-    project: RESERVATION_PROJECT_ID   # only for a shared reservation
-```
-
-Use `rollout_reservation_affinity` for the rollout pools. For more options, see [Using GCE Reservations](../../modules/compute/gke-node-pool/README.md#using-gce-reservations).
 
 ### CPU node pool
 
@@ -221,7 +223,7 @@ A Pathways head requests 12 vCPUs and 48 GiB of memory by default. Large models 
 ## Known limitations
 
 * All TPU node pools use TPU 7x.
-* Slices are static. The blueprint doesn't configure Spot VMs, DWS Flex Start or dynamic slicing.
+* Slices are static and use on-demand capacity.
 * The blueprint doesn't install a sandbox controller to run code that a model generates.
 
 ## Clean up
@@ -232,4 +234,4 @@ To avoid recurring charges, delete the resources that Cluster Toolkit created:
 ./gcluster destroy DEPLOYMENT_NAME
 ```
 
-Cloud Storage buckets that you created separately aren't deleted.
+This doesn't delete Cloud Storage buckets that you created separately, including the Terraform state bucket.

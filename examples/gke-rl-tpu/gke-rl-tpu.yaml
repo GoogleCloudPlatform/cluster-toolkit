@@ -36,16 +36,10 @@ vars:
   trainer_num_slices: 1
   trainer_tpu_topology: 2x2x1
   trainer_machine_type: tpu7x-standard-4t
-  trainer_reservation_affinity:
-    consume_reservation_type: NO_RESERVATION
-    specific_reservations: []
 
   rollout_num_slices: 2
   rollout_tpu_topology: 2x2x1
   rollout_machine_type: tpu7x-standard-4t
-  rollout_reservation_affinity:
-    consume_reservation_type: NO_RESERVATION
-    specific_reservations: []
 
   # Shared CPU pool for Pathways heads and the RL orchestrator.
   pathways_cpu_node_pool_machine_type: n4-standard-64
@@ -61,7 +55,6 @@ vars:
   # Optional overrides (defaults shown)
   # Machine type for the GKE system node pool.
   system_node_pool_machine_type: n2d-standard-8
-
 
 deployment_groups:
 - group: primary
@@ -159,7 +152,6 @@ deployment_groups:
       name: trainer-pool
       disk_type: hyperdisk-balanced
       machine_type: $(vars.trainer_machine_type)
-      reservation_affinity: $(vars.trainer_reservation_affinity)
       auto_upgrade: true
       enable_dranet: true
       zones: [$(vars.zone)]
@@ -189,7 +181,6 @@ deployment_groups:
       name: rollout-pool
       disk_type: hyperdisk-balanced
       machine_type: $(vars.rollout_machine_type)
-      reservation_affinity: $(vars.rollout_reservation_affinity)
       auto_upgrade: true
       enable_dranet: true
       zones: [$(vars.zone)]

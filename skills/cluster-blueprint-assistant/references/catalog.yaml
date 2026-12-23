@@ -1660,28 +1660,22 @@ blueprints:
   workloads: [ml-training, ml-inference]
   required_services: [compute.googleapis.com, container.googleapis.com, iam.googleapis.com]
   vars:
-    authorized_cidr: 192.0.2.1/32
+    authorized_cidr: null
     deployment_name: gke-rl-tpu
     pathways_cpu_node_pool_machine_type: n4-standard-64
     pathways_cpu_quota: "256"
     pathways_memory_quota: 1Ti
-    project_id: example-project-id
-    region: us-central1
+    project_id: null
+    region: null
     rollout_machine_type: tpu7x-standard-4t
     rollout_num_slices: 2
-    rollout_reservation_affinity:
-      consume_reservation_type: NO_RESERVATION
-      specific_reservations: []
     rollout_tpu_topology: 2x2x1
     system_node_pool_machine_type: n2d-standard-8
     trainer_machine_type: tpu7x-standard-4t
     trainer_num_slices: 1
-    trainer_reservation_affinity:
-      consume_reservation_type: NO_RESERVATION
-      specific_reservations: []
     trainer_tpu_topology: 2x2x1
     user_namespace: default
-    zone: us-central1-c
+    zone: null
   modules:
   - id: gke-tpu-7x-net
     source: modules/network/vpc
@@ -1702,14 +1696,14 @@ blueprints:
   - id: trainer-pool
     source: modules/compute/gke-node-pool
     use: [gke-tpu-7x-cluster, node_pool_service_account, trainer_policy]
-    settings: [auto_upgrade, disk_type, enable_dranet, kubernetes_labels, machine_type, name, num_slices, reservation_affinity, zones]
+    settings: [auto_upgrade, disk_type, enable_dranet, kubernetes_labels, machine_type, name, num_slices, zones]
   - id: rollout_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]
   - id: rollout-pool
     source: modules/compute/gke-node-pool
     use: [gke-tpu-7x-cluster, node_pool_service_account, rollout_policy]
-    settings: [auto_upgrade, disk_type, enable_dranet, kubernetes_labels, machine_type, name, num_slices, reservation_affinity, zones]
+    settings: [auto_upgrade, disk_type, enable_dranet, kubernetes_labels, machine_type, name, num_slices, zones]
   - id: workload-manager-install
     source: modules/management/kubectl-apply
     use: [gke-tpu-7x-cluster]
