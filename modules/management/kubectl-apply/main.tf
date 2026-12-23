@@ -249,10 +249,10 @@ locals {
     "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${local.agent_sandbox_version}/${local.agent_sandbox_extensions ? "sandbox-with-extensions.yaml" : "sandbox.yaml"}"
   )
 
-  agent_sandbox_node_selector = coalesce(try(var.agent_sandbox.node_selector, null), tomap({}))
+  agent_sandbox_node_selector = try(var.agent_sandbox.node_selector, null) != null ? var.agent_sandbox.node_selector : tomap({})
 
   agent_sandbox_user_tolerations = [
-    for t in coalesce(try(var.agent_sandbox.tolerations, null), []) :
+    for t in(try(var.agent_sandbox.tolerations, null) != null ? var.agent_sandbox.tolerations : []) :
     tomap({ for tk, tv in t : tk => tv if tv != null })
   ]
 
@@ -285,7 +285,7 @@ locals {
     nodeSelector = local.agent_sandbox_node_selector
     tolerations  = local.agent_sandbox_tolerations
     resources    = local.agent_sandbox_resources
-    extraArgs    = coalesce(try(var.agent_sandbox.extra_args, null), [])
+    extraArgs    = try(var.agent_sandbox.extra_args, null) != null ? var.agent_sandbox.extra_args : []
   })
 }
 
@@ -319,7 +319,7 @@ module "install_agent_sandbox" {
   ])
   dependencies = concat(
     var.system_node_pool_id != null ? [var.system_node_pool_id] : [],
-    coalesce(try(var.agent_sandbox.dependencies, null), []),
+    try(var.agent_sandbox.dependencies, null) != null ? var.agent_sandbox.dependencies : [],
   )
   depends_on = [var.gke_cluster_exists]
 }
