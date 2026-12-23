@@ -1650,11 +1650,11 @@ blueprints:
     source: modules/compute/gke-node-pool
     use: [gke_cluster, node_pool_service_account]
     settings: [auto_upgrade, machine_type, name, zones]
-- path: examples/gke-tpu-7x/gke-rl-tpu.yaml
-  deployment_path: examples/gke-tpu-7x/gke-rl-tpu-deployment.yaml
+- path: examples/gke-rl-tpu/gke-rl-tpu.yaml
+  deployment_path: examples/gke-rl-tpu/gke-rl-tpu-deployment.yaml
   blueprint_name: gke-rl-tpu
   scheduler: gke
-  description: "Creates a GKE cluster for distributed reinforcement learning, with separate TPU pools and Kueue quotas for the trainer and rollout workers, and a shared CPU pool for the orchestrator and Pathways head. See the RL README."
+  description: "This blueprint creates a GKE cluster for distributed reinforcement learning (RL) on Cloud TPU, with separate TPU node pools and Kueue quotas for the trainer and rollout workers, and a shared CPU node pool for the orchestrator and..."
   machine_types: [tpu7x-standard-4t, n4-standard-64]
   accelerators: [tpu-7x]
   workloads: [ml-training, ml-inference]

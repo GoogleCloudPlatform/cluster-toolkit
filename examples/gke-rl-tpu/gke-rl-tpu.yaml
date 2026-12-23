@@ -207,7 +207,7 @@ deployment_groups:
     settings:
       kueue:
         install: true
-        config_path: $(ghpc_stage("kueue-configuration-rl.yaml.tftpl"))
+        config_path: $(ghpc_stage("kueue-configuration.yaml.tftpl"))
         config_template_vars:
           namespace: $(vars.user_namespace)
           pathways_cpu_quota: $(vars.pathways_cpu_quota)
