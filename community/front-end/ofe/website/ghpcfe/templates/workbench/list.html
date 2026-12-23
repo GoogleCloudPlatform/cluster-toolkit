@@ -22,11 +22,6 @@
   {% endif %}
 {% endblock %}
 
-{% block extrameta %}
-{% load static %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
-{% endblock %}
-
 {% block content %}
   <h2>Workbench List</h2>
   {% if workbench_list %}
@@ -115,8 +110,7 @@
 <script language="javascript">
 function filterTable() {
     var toggle = document.getElementById("id_show_destroyed").checked;
-    console.log(toggle);
-    $.cookie("workbench_list_show_destroyed", toggle, {path: "{% url 'workbench' %};SameSite=Strict", expires: 10});
+    setCookie("workbench_list_show_destroyed", toggle, {path: "{% url 'workbench' %}", sameSite: "Strict", expires: 10});
     var table = document.getElementById("id_workbench_table");
     var tr = table.getElementsByTagName("tbody")[0].getElementsByTagName("tr");
 
@@ -133,7 +127,7 @@ function filterTable() {
 function setupFilter() {
     var toggle = document.getElementById("id_show_destroyed");
     if (!toggle) return;
-    toggle_cookie = ($.cookie("workbench_list_show_destroyed") != "false");
+    toggle_cookie = (getCookie("workbench_list_show_destroyed") != "false");
     if ( toggle_cookie ) {
         toggle.checked = true;
     }

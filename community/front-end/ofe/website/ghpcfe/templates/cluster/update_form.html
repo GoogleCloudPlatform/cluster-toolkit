@@ -15,13 +15,7 @@
 -->
 
 {% extends "base_generic.html" %}
-
-{% block extrameta %}
 {% load static %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
-
-{% load static %}
-{% endblock %}
 
 {% block content %}
 <h2>{{ title }}</h2>
@@ -368,7 +362,7 @@
 {% endblock %}
 
 {% block tailscript %}
-<script src="{% static 'js/jquery.formset.js' %}"></script>
+<script src="{% static 'js/third_party/django-dynamic-formset/jquery.formset.js' %}"></script>
 
 <script>
   document.addEventListener('DOMContentLoaded', function() {
@@ -423,7 +417,7 @@
       url: "{% url 'api-instancetype-list' %}" + "?cluster={{ object.id }}&region=" + region + "&zone=" + zone,
       type: "GET",
       dataType: "json",
-      headers: { 'X-CSRFToken': $.cookie("csrftoken") }
+      headers: { 'X-CSRFToken': getCookie("csrftoken") }
     }).done(function (data) {
       $(".machine_type_select:visible").each(function (pos, selObj) {
         var curVal = selObj.value;
@@ -443,7 +437,7 @@
             url: "{% url 'api-instancetype-list' %}" + newMachType + "/?cluster={{ object.id }}&region=" + region + "&zone=" + zone,
             type: "GET",
             dataType: "json",
-            headers: { 'X-CSRFToken': $.cookie("csrftoken") }
+            headers: { 'X-CSRFToken': getCookie("csrftoken") }
           }).done(function (data) {
             oldGPUType = gpuType.value;
             $(gpuType).empty();
@@ -524,7 +518,7 @@
         url: "{% url 'api-disktype-list' %}" + "?cluster={{ object.id }}&region=" + region + "&zone=" + zone,
         type: "GET",
         dataType: "json",
-        headers: { 'X-CSRFToken': $.cookie("csrftoken") }
+        headers: { 'X-CSRFToken': getCookie("csrftoken") }
     }).done(function (data) {
         $(".part_formset_row, .login_row, .controller_row").each(function () {
             var formRow = $(this);
@@ -539,20 +533,7 @@
                 type: "GET",
                 dataType: "json",
                 async: false, // To ensure we get the data before proceeding
-                headers: { 'X-CSRFToken': $.cookie("csrftoken") }
-            }).done(function(machineData) {
-                invalidDiskTypes = machineData.invalid_disk_types || [];
-            });
-
-            var invalidDiskTypes = [];
-
-            // Fetch the invalid disk types for the selected machine type
-            $.ajax({
-                url: "{% url 'api-instancetype-list' %}" + machineType + "/?cluster={{ object.id }}&region=" + region + "&zone=" + zone,
-                type: "GET",
-                dataType: "json",
-                async: false, // To ensure we get the data before proceeding
-                headers: { 'X-CSRFToken': $.cookie("csrftoken") }
+                headers: { 'X-CSRFToken': getCookie("csrftoken") }
             }).done(function(machineData) {
                 invalidDiskTypes = machineData.invalid_disk_types || [];
             });
