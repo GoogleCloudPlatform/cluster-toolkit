@@ -46,7 +46,8 @@ function getCookie(name) {
  * @param {string} name Cookie name.
  * @param {*} value Cookie value (converted with String()).
  * @param {Object=} options Optional cookie attributes.
- * @param {number=} options.expires Lifetime in days from now.
+ * @param {(number|Date)=} options.expires Lifetime in days from now, or an
+ *     expiration Date.
  * @param {string=} options.path Cookie path attribute.
  * @param {string=} options.sameSite SameSite attribute (defaults to 'Lax').
  * @param {boolean=} options.secure Secure attribute (defaults to true on HTTPS;
@@ -55,7 +56,9 @@ function getCookie(name) {
 function setCookie(name, value, options) {
   const opts = options || {};
   let cookie = encodeURIComponent(name) + '=' + encodeURIComponent(String(value));
-  if (typeof opts.expires === 'number') {
+  if (opts.expires instanceof Date) {
+    cookie += '; expires=' + opts.expires.toUTCString();
+  } else if (typeof opts.expires === 'number') {
     const date = new Date();
     date.setTime(date.getTime() + opts.expires * 864e5);
     cookie += '; expires=' + date.toUTCString();

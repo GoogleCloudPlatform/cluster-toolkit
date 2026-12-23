@@ -30,7 +30,8 @@ _STATIC_TAG_RE = re.compile(r"\{%\s*static\s+(['\"])([^'\"]+)\1\s*%\}")
 _FORBIDDEN_REF_RE = re.compile(
     r"\$\.cookie\b|jQuery\.cookie\b|jquery\.cookie\.js|"
     r"js/jquery\.formset\.js|"
-    r"bootstrap\.(?:bundle|esm|min)?\.?js|bootstrap[^\s'\"]*\.map"
+    r"['\"]js/bootstrap(?:\.(?:bundle|esm))?(?:\.min)?\.js|"
+    r"bootstrap[^\s'\"]*\.map"
 )
 
 
@@ -58,6 +59,25 @@ class StaticAssetTemplateTests(unittest.TestCase):
             html = path.read_text(encoding="utf-8")
             with self.subTest(template=str(path.relative_to(TEMPLATES_DIR))):
                 self.assertNotRegex(html, _FORBIDDEN_REF_RE)
+
+    def test_forbidden_ref_regex_matches_removed_bootstrap_files(self):
+        removed = (
+            "'js/bootstrap.js'",
+            "'js/bootstrap.min.js'",
+            "'js/bootstrap.bundle.js'",
+            "'js/bootstrap.bundle.min.js'",
+            "'js/bootstrap.esm.js'",
+            "'js/bootstrap.esm.min.js'",
+            "'js/bootstrap.bundle.min.js.map'",
+        )
+        for ref in removed:
+            with self.subTest(ref=ref):
+                self.assertRegex(ref, _FORBIDDEN_REF_RE)
+        cdn = (
+            "https://cdn.jsdelivr.net/npm/bootstrap@4.6.0/dist/js/"
+            "bootstrap.bundle.min.js"
+        )
+        self.assertNotRegex(cdn, _FORBIDDEN_REF_RE)
 
     def test_cookies_js_loaded_only_in_base_generic(self):
         base = (TEMPLATES_DIR / "base_generic.html").read_text(encoding="utf-8")
