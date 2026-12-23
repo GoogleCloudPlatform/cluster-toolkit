@@ -123,7 +123,7 @@ func TestValidateMounts(t *testing.T) {
 }
 
 func TestProcessMounts_Basic(t *testing.T) {
-	sm := newTestClient().NewStorageManager(nil)
+	sm := newTestClient().NewStorageManager(&stubCustomCloudMounts{schemes: defaultCloudMountSchemes})
 	job := orchestrator.JobDefinition{}
 
 	mounts := []string{
@@ -680,7 +680,7 @@ func TestStorageManagerWithoutCloudMountsRejectsThem(t *testing.T) {
 		t.Fatalf("Kubernetes NewStorageManager(nil).cloud = %#v, want nil", sm.cloud)
 	}
 	job := orchestrator.JobDefinition{WorkloadName: "w1", GKENamespace: "default"}
-	for _, mount := range []string{"filestore://inst/share;/data", "gs://bkt;/data;profile=training"} {
+	for _, mount := range []string{"filestore://inst/share;/data", "gs://bkt;/data", "gs://bkt;/data;profile=training"} {
 		if _, _, err := sm.ProcessMounts([]string{mount}, job); err == nil || !strings.Contains(err.Error(), "is not supported by this cluster's orchestrator") {
 			t.Errorf("ProcessMounts(%q) err = %v, want unsupported cloud mount error", mount, err)
 		}

@@ -43,6 +43,10 @@ import (
 )
 
 const (
+	// GCSPrefix is the URI scheme prefix for Google Cloud Storage buckets and objects.
+	GCSPrefix = "gs://"
+	nfsPrefix = "nfs://"
+
 	volumeAttributeKeyCharset = `[A-Za-z0-9][A-Za-z0-9._-]*`
 	// A gateway PV is named <pvc>-<namespace> and must fit the 253 character DNS
 	// subdomain limit, so the PVC budget reserves 63 for the namespace label plus
@@ -168,13 +172,16 @@ func (sm *StorageManager) ProcessMounts(mounts []string, job orchestrator.JobDef
 
 func (sm *StorageManager) dispatchMount(pm ParsedMount, idx int, job orchestrator.JobDefinition, state *MountBuildState) (MountInfo, string, error) {
 	switch {
-	case strings.HasPrefix(pm.Src, "nfs://"):
+	case strings.HasPrefix(pm.Src, nfsPrefix):
 		return sm.generateNFSResources(pm, idx, job, state)
-	case sm.isCloudMountSource(pm.Src) && (!strings.HasPrefix(pm.Src, GCSPrefix) || pm.Profile != ""):
+	case sm.isCloudMountSource(pm.Src):
 		if sm.cloud == nil {
 			return MountInfo{}, "", CloudMountUnsupportedError(pm.Src, cloudMountUnsupportedReason)
 		}
-		return sm.cloud.CloudMountResources(sm, pm, idx, job, state)
+		if !strings.HasPrefix(pm.Src, GCSPrefix) || pm.Profile != "" {
+			return sm.cloud.CloudMountResources(sm, pm, idx, job, state)
+		}
+		return buildPodLevelMount(pm, idx, state), "", nil
 	default:
 		info := buildPodLevelMount(pm, idx, state)
 		if info.Type == "pvc" && sm.pvcNeedsGCSFuseSidecar(info.Source, job, state) {
@@ -927,7 +934,7 @@ func (sm *StorageManager) collectClusterMountTargets(rawMounts []string) (pvcReq
 			return nil, nil, "", parseErr
 		}
 		switch {
-		case strings.HasPrefix(pm.Src, "nfs://"):
+		case strings.HasPrefix(pm.Src, nfsPrefix):
 			if firstNFS == "" {
 				firstNFS = pm.Src
 			}

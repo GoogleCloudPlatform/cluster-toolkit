@@ -689,12 +689,7 @@ func (c *gkeCloudMounts) ValidateCloudMounts(sm *k8s.StorageManager, projectID s
 			return err
 		}
 	}
-	if firstFilestoreMount != "" {
-		if err := sm.CheckNFSPVCreatePermission(firstFilestoreMount, false); err != nil {
-			return err
-		}
-	}
-	return nil
+	return sm.CheckNFSPVCreatePermission(firstFilestoreMount, false)
 }
 
 func (c *gkeCloudMounts) validateGCSFuseCSIDriver(sm *k8s.StorageManager, mountSrc string) error {

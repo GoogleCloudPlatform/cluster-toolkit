@@ -901,7 +901,7 @@ func TestInlineAttributes_AcceptedWithoutProfile(t *testing.T) {
 }
 
 func TestInlineAttributes_ProfileOnlyKeyIsWarnedNotRejected(t *testing.T) {
-	sm := &StorageManager{}
+	sm := &StorageManager{cloud: &stubCustomCloudMounts{schemes: defaultCloudMountSchemes}}
 
 	infos, manifests, err := sm.ProcessMounts(
 		[]string{"gs://my-bucket;/data;attributes=anywhereCacheZones=us-central1-a,us-central1-b"},
@@ -1171,6 +1171,8 @@ func TestStorageManager_CustomCloudMountsSchemeParsing(t *testing.T) {
 		wantSub string
 	}{
 		{"nil cloud backend advertises nfs:// only", nil, "pvc://claim;/data", "Only nfs:// scheme is supported."},
+		{"nil cloud backend does not hint gs:// is supported", nil, "gs://my-bucket", "Expected format: <src>;<dest>"},
+		{"nil cloud backend missing nfs:// destination", nil, "nfs://10.0.0.1/export", "Missing destination."},
 		{"missing destination for custom scheme", &stubCustomCloudMounts{schemes: []string{"s3://"}}, "s3://my-bucket", "Missing destination."},
 		{"deduplicated 2-scheme list", &stubCustomCloudMounts{schemes: []string{" s3:// ", "s3://", "", "nfs://"}}, "pvc://claim;/data", "Only s3:// and nfs:// schemes are supported."},
 		{"0-scheme backend uses singular grammar", &stubCustomCloudMounts{schemes: []string{}}, "pvc://claim;/data", "Only nfs:// scheme is supported."},

@@ -50,8 +50,6 @@ const (
 	ResourceGoogleTPU = "google.com/tpu"
 	// KueueAPIGroup is the Kubernetes API group for Kueue resources.
 	KueueAPIGroup = "kueue.x-k8s.io"
-	// GCSPrefix is the URI scheme prefix for Google Cloud Storage buckets and objects.
-	GCSPrefix = "gs://"
 	// JobSetNameLabel is the pod/job label identifying the owning JobSet name.
 	JobSetNameLabel = "jobset.sigs.k8s.io/jobset-name"
 	// JobSetReplicatedJobLabel is the pod/job label identifying the owning JobSet ReplicatedJob name.

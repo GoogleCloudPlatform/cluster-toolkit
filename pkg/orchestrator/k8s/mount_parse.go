@@ -48,7 +48,7 @@ func (sm *StorageManager) cloudMountSchemes() []string {
 	schemes := make([]string, 0, len(raw))
 	for _, entry := range raw {
 		s := strings.TrimSpace(entry)
-		if s == "" || s == "nfs://" || slices.Contains(schemes, s) {
+		if s == "" || s == nfsPrefix || slices.Contains(schemes, s) {
 			continue
 		}
 		schemes = append(schemes, s)
@@ -64,28 +64,15 @@ func (sm *StorageManager) isCloudMountSource(src string) bool {
 
 func (sm *StorageManager) supportedMountSchemes() []string {
 	if sm == nil || sm.cloud == nil {
-		return []string{"nfs://"}
+		return []string{nfsPrefix}
 	}
-	return append(sm.cloudMountSchemes(), "nfs://")
-}
-
-func formatSchemeList(schemes []string) string {
-	switch len(schemes) {
-	case 1:
-		return schemes[0]
-	case 2:
-		return schemes[0] + " and " + schemes[1]
-	default:
-		return strings.Join(schemes[:len(schemes)-1], ", ") + ", and " + schemes[len(schemes)-1]
-	}
-}
-
-func (sm *StorageManager) hasSupportedMountScheme(src string) bool {
-	return strings.HasPrefix(src, "nfs://") || sm.isCloudMountSource(src)
+	return append(sm.cloudMountSchemes(), nfsPrefix)
 }
 
 func (sm *StorageManager) missingDestOrFormatErr(vStr string) error {
-	if sm.hasSupportedMountScheme(vStr) {
+	if slices.ContainsFunc(sm.supportedMountSchemes(), func(scheme string) bool {
+		return strings.HasPrefix(vStr, scheme)
+	}) {
 		return fmt.Errorf("invalid volume format: %s. Missing destination.", vStr) //nolint:staticcheck // user-facing text kept unchanged
 	}
 	return fmt.Errorf("invalid volume format: %s. Expected format: <src>;<dest>[;<mode>][;profile=<profile>][;options=<options>][;attributes=<k=v,...>]", vStr)
@@ -504,7 +491,7 @@ func (sm *StorageManager) ParseSingleVolume(vStr string) (ParsedMount, error) {
 		return ParsedMount{}, err
 	}
 
-	if strings.HasPrefix(pm.Src, "nfs://") {
+	if strings.HasPrefix(pm.Src, nfsPrefix) {
 		canonicalSrc, err := canonicalizeNFSMountSrc(pm.Src)
 		if err != nil {
 			return ParsedMount{}, err
@@ -596,7 +583,7 @@ func splitPVCSource(src string) (claim string, subPath string, err error) {
 }
 
 func parseNFSSource(src string) (server string, share string, err error) {
-	trimmed := strings.TrimPrefix(src, "nfs://")
+	trimmed := strings.TrimPrefix(src, nfsPrefix)
 	rawServer, rawPath, hasSlash := strings.Cut(trimmed, "/")
 	if rawServer == "" {
 		return "", "", fmt.Errorf(
@@ -714,7 +701,7 @@ func (sm *StorageManager) validateSrcScheme(src string, vStr string) error {
 	if !strings.Contains(first, ":") {
 		return nil
 	}
-	if strings.HasPrefix(src, "nfs://") {
+	if strings.HasPrefix(src, nfsPrefix) {
 		return nil
 	}
 	if sm.isCloudMountSource(src) {
@@ -734,9 +721,14 @@ func (sm *StorageManager) validateSrcScheme(src string, vStr string) error {
 	}
 	scheme, _, _ := strings.Cut(src, ":")
 	supported := sm.supportedMountSchemes()
-	noun := "schemes are"
-	if len(supported) == 1 {
-		noun = "scheme is"
+	var supportedDesc string
+	switch len(supported) {
+	case 1:
+		supportedDesc = supported[0] + " scheme is"
+	case 2:
+		supportedDesc = supported[0] + " and " + supported[1] + " schemes are"
+	default:
+		supportedDesc = strings.Join(supported[:len(supported)-1], ", ") + ", and " + supported[len(supported)-1] + " schemes are"
 	}
-	return fmt.Errorf("invalid volume format: %s. unsupported scheme: %s. Only %s %s supported. To mount an existing PVC (including for other storage types), specify the volume claim name directly without a URI scheme prefix (e.g. '<pvc-name>;<destination>')", vStr, scheme, formatSchemeList(supported), noun)
+	return fmt.Errorf("invalid volume format: %s. unsupported scheme: %s. Only %s supported. To mount an existing PVC (including for other storage types), specify the volume claim name directly without a URI scheme prefix (e.g. '<pvc-name>;<destination>')", vStr, scheme, supportedDesc)
 }

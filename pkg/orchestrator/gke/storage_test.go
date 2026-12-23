@@ -4573,6 +4573,20 @@ func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) 
 	if err := newTestCloud(orc404).ValidateCloudMounts(orc404.newStorageManager(), "proj", []string{"gs://bkt"}); err == nil || !strings.Contains(err.Error(), "not installed on this cluster") {
 		t.Errorf("validateGCSFuseCSIDriverInstalled(404) err = %v, want not-installed error", err)
 	}
+}
+
+func TestGKECloudMounts_ValidateCloudMountsEdgeCases(t *testing.T) {
+	// Empty or unrecognized cloud mount list returns nil without touching cluster or project.
+	noopExec := k8stest.NewMockExecutor(nil)
+	orcNoop := newTestGKEOrchestrator(noopExec)
+	for _, cloudMounts := range [][]string{nil, {}, {"s3://other"}} {
+		if err := newTestCloud(orcNoop).ValidateCloudMounts(orcNoop.newStorageManager(), "", cloudMounts); err != nil {
+			t.Fatalf("ValidateCloudMounts(%v) err = %v, want nil", cloudMounts, err)
+		}
+	}
+	if len(noopExec.Calls) != 0 {
+		t.Errorf("ValidateCloudMounts(empty/unrecognized) calls = %v, want 0", noopExec.Calls)
+	}
 
 	// Filestore mounts run PV create RBAC preflight inside gkeCloudMounts.ValidateCloudMounts.
 	fsAllowExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
@@ -4592,20 +4606,6 @@ func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) 
 	k8stest.AssertErrContains(t, newTestCloud(orcFSDeny).ValidateCloudMounts(orcFSDeny.newStorageManager(), "proj", []string{"filestore://myinst/share"}), "returned no")
 	if wantCalls := []string{k8stest.NFSCanICmd}; !slices.Equal(fsDenyExec.Calls, wantCalls) {
 		t.Errorf("ValidateCloudMounts(filestore:// deny) calls = %v, want %v", fsDenyExec.Calls, wantCalls)
-	}
-}
-
-func TestGKECloudMounts_ValidateCloudMountsEdgeCases(t *testing.T) {
-	// Empty or unrecognized cloud mount list returns nil without touching cluster or project.
-	noopExec := k8stest.NewMockExecutor(nil)
-	orcNoop := newTestGKEOrchestrator(noopExec)
-	for _, cloudMounts := range [][]string{nil, {}, {"s3://other"}} {
-		if err := newTestCloud(orcNoop).ValidateCloudMounts(orcNoop.newStorageManager(), "", cloudMounts); err != nil {
-			t.Fatalf("ValidateCloudMounts(%v) err = %v, want nil", cloudMounts, err)
-		}
-	}
-	if len(noopExec.Calls) != 0 {
-		t.Errorf("ValidateCloudMounts(empty/unrecognized) calls = %v, want 0", noopExec.Calls)
 	}
 
 	// Both filestore:// (first) and gs:// with g.projectID fallback run CSI check + Filestore RBAC;
