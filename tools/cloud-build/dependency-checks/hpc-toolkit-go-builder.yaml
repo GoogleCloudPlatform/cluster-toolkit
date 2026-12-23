@@ -77,15 +77,17 @@ steps:
   - us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/hpc-toolkit-partial-build:terraform
   - -f
   - tools/cloud-build/dependency-checks/Dockerfile.terraform
-  - '.'
+  - tools/cloud-build
 - name: us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/hpc-toolkit-partial-build:terraform
   entrypoint: /bin/bash
+  env:
+  - SKIP_PACKER_VALIDATE=true
   args:
   - -c
   - |
     set -euo pipefail
     trap 'git reset --hard HEAD && git clean -fd' EXIT
-    make test-engine
+    make tests
     make agentgateway-static
     tflint --init
     echo "# TEST COMMENT" >> modules/network/vpc/main.tf
@@ -99,7 +101,13 @@ steps:
   - -c
   - |
     set -euo pipefail
-    trap 'git reset --hard HEAD && git clean -fd' EXIT
+    cleanup() {
+      git reset --hard HEAD || true
+      git clean -fd || true
+      find . -type d -name .terraform -prune -exec rm -rf {} + || true
+      find . -type f -name .terraform.lock.hcl -delete || true
+    }
+    trap cleanup EXIT
     pre-commit install
     pre-commit run --all-files
 

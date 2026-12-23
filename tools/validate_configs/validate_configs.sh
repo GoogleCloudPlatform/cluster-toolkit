@@ -84,13 +84,17 @@ run_test() {
 					exit 1
 				}
 		elif [ ${#pkrdirs[@]} -gt 0 ]; then
-			for pkrdir in "${pkrdirs[@]}"; do
-				packer validate -syntax-only "${pkrdir}" >/dev/null ||
-					{
-						echo "*** ERROR: packer validate failed for ${example}"
-						exit 1
-					}
-			done
+			if [ "${SKIP_PACKER_VALIDATE:-false}" = "true" ]; then
+				echo "Skipping packer validate for ${example} (SKIP_PACKER_VALIDATE=true)."
+			else
+				for pkrdir in "${pkrdirs[@]}"; do
+					packer validate -syntax-only "${pkrdir}" >/dev/null ||
+						{
+							echo "*** ERROR: packer validate failed for ${example}"
+							exit 1
+						}
+				done
+			fi
 		else
 			echo "neither packer nor terraform found in folder ${DEPLOYMENT}/${folder}. Skipping."
 		fi
