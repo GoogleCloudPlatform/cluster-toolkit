@@ -56,7 +56,7 @@ function getCookie(name) {
 function setCookie(name, value, options) {
   const opts = options || {};
   let cookie = encodeURIComponent(name) + '=' + encodeURIComponent(String(value));
-  if (opts.expires instanceof Date) {
+  if (opts.expires instanceof Date && !Number.isNaN(opts.expires.getTime())) {
     cookie += '; expires=' + opts.expires.toUTCString();
   } else if (Number.isFinite(opts.expires)) {
     const date = new Date();
