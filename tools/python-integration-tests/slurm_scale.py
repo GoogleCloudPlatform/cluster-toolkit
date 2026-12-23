@@ -18,7 +18,7 @@ Most nodes stay powered down. The test checks the scale settings of the
 blueprint on the running cluster, then starts a few hundred nodes with one
 array job. Deploy the blueprint written by gen_scale_blueprint.py:
 
-    python3 gen_scale_blueprint.py --nodesets 1000 --output /tmp/slurm-scale.yaml
+    python3 gen_scale_blueprint.py --nodesets 900 --output /tmp/slurm-scale.yaml
     python3 slurm_scale.py --blueprint=/tmp/slurm-scale.yaml
 """
 

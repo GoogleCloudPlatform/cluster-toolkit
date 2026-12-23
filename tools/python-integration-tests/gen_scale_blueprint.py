@@ -17,7 +17,7 @@
 A blueprint cannot loop over modules, so the scale test keeps one nodeset in
 blueprints/slurm-scale.yaml and this script writes the blueprint to deploy:
 
-    python3 gen_scale_blueprint.py --nodesets 1000 --output /tmp/slurm-scale.yaml
+    python3 gen_scale_blueprint.py --nodesets 900 --output /tmp/slurm-scale.yaml
 """
 
 import argparse

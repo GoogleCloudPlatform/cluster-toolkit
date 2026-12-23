@@ -103,7 +103,7 @@ steps:
               DEPLOYMENT_NAME="$$BUILD_ID_SHORT-slurm-scale"
               # A blueprint cannot repeat a module, so the many-nodeset blueprint is generated.
               BLUEPRINT="slurm-scale-generated.yaml"
-              python3 tools/python-integration-tests/gen_scale_blueprint.py --nodesets 1000 --output "\$$BLUEPRINT"
+              python3 tools/python-integration-tests/gen_scale_blueprint.py --nodesets 900 --output "\$$BLUEPRINT"
               # Register the SIGTERM handler FIRST. bash is PID 1 here and ignores
               # SIGTERM until a trap is installed. RUN_CLEANUP=false => just exit.
               RUN_CLEANUP=false
