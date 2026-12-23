@@ -174,7 +174,7 @@ Pathways runs a head pod on `cpu-np` and worker pods on `trainer-pool`. It needs
   --command 'TRAINER_COMMAND'
 ```
 
-Before you submit the job, create a bucket for these files and grant `roles/storage.objectAdmin` on it to both service accounts:
+`gcluster` runs Pathways pods on the host network, so they use the service account of their node. Before you submit the job, create a bucket for these files and grant `roles/storage.objectAdmin` on it to both service accounts:
 
 * `DEPLOYMENT_NAME-gke-wl-sa@PROJECT_ID.iam.gserviceaccount.com`, used by the `cpu-np` nodes
 * `DEPLOYMENT_NAME-gke-np-sa@PROJECT_ID.iam.gserviceaccount.com`, used by the TPU nodes
