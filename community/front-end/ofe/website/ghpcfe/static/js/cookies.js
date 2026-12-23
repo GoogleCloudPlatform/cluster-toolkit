@@ -58,7 +58,7 @@ function setCookie(name, value, options) {
   let cookie = encodeURIComponent(name) + '=' + encodeURIComponent(String(value));
   if (opts.expires instanceof Date) {
     cookie += '; expires=' + opts.expires.toUTCString();
-  } else if (typeof opts.expires === 'number') {
+  } else if (Number.isFinite(opts.expires)) {
     const date = new Date();
     date.setTime(date.getTime() + opts.expires * 864e5);
     cookie += '; expires=' + date.toUTCString();
