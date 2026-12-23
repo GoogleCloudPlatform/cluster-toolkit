@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -534,7 +535,11 @@ func TestExpandOrDie_AgentEnvDoesNotChangeLabels(t *testing.T) {
 }
 
 func TestExpandOrDie_AuthorizedCIDRListAndCSV(t *testing.T) {
-	t.Chdir("..")
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("failed to determine path to cmd/root_test.go")
+	}
+	t.Chdir(filepath.Join(filepath.Dir(thisFile), ".."))
 	t.Setenv("GHPC_MOCK_MACHINE_CONFIG", `{"gpus": {}, "tpus": {}, "cpus": {}}`)
 	t.Setenv("GHPC_SKIP_BUCKET_CREATION", "true")
 	t.Setenv("GHPC_AI_ASSISTED", "false")
