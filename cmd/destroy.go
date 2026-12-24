@@ -25,7 +25,6 @@ import (
 	"hpc-toolkit/pkg/modulewriter"
 	"hpc-toolkit/pkg/shell"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -219,31 +218,49 @@ func cleanupGroupFirewallsIfNeeded(runCtx context.Context, group config.Group, v
 	return false, nil
 }
 
+func packerManifestPath(groupDir string, mod config.Module) (string, error) {
+	if err := mod.ID.Validate(); err != nil {
+		return "", err
+	}
+	return modulewriter.ConfinedPath(groupDir, string(mod.ID), "packer-manifest.json")
+}
+
+func executeDestroyGroup(runCtx context.Context, group config.Group, groupDir string) ([]string, error) {
+	switch group.Kind() {
+	case config.PackerKind:
+		// Packer groups are enforced to have length 1
+		// TODO: destroyPackerGroup(moduleDir)
+		manifestPath, err := packerManifestPath(groupDir, group.Modules[0])
+		if err != nil {
+			return nil, err
+		}
+		return []string{manifestPath}, nil
+	case config.TerraformKind:
+		return nil, destroyTerraformGroupFunc(runCtx, groupDir)
+	default:
+		return nil, fmt.Errorf("group %q is an unsupported kind %q", groupDir, group.Kind().String())
+	}
+}
+
 func destroyGroup(runCtx context.Context, group config.Group, deplRoot string, artifactsDir string, bp config.Blueprint, ctx *config.YamlCtx, i int) (destroyGroupResult, error) {
 	var res destroyGroupResult
-	if failed, err := cleanupGroupFirewallsIfNeeded(runCtx, group, bp.Vars); failed {
+	groupDir, err := modulewriter.GroupDir(deplRoot, group.Name)
+	if err != nil {
+		logging.Error("failed to destroy group %q:\n%s", group.Name, renderError(err, *ctx))
 		return destroyGroupResult{failed: true, shouldBreak: true}, err
 	}
 
-	groupDir := filepath.Join(deplRoot, string(group.Name))
+	if failed, err := cleanupGroupFirewallsIfNeeded(runCtx, group, bp.Vars); failed {
+		return destroyGroupResult{failed: true, shouldBreak: true}, err
+	}
 
 	if err := shell.ImportInputs(groupDir, artifactsDir, bp); err != nil {
 		logging.Error("failed to import inputs for group %q: %v", group.Name, err)
 		// still proceed with destroying the group
 	}
 
-	var err error
-	switch group.Kind() {
-	case config.PackerKind:
-		// Packer groups are enforced to have length 1
-		// TODO: destroyPackerGroup(moduleDir)
-		moduleDir := filepath.Join(groupDir, string(group.Modules[0].ID))
-		res.manifests = append(res.manifests, filepath.Join(moduleDir, "packer-manifest.json"))
-	case config.TerraformKind:
-		err = destroyTerraformGroupFunc(runCtx, groupDir)
-	default:
-		err = fmt.Errorf("group %q is an unsupported kind %q", groupDir, group.Kind().String())
-	}
+	manifests, err := executeDestroyGroup(runCtx, group, groupDir)
+	res.manifests = append(res.manifests, manifests...)
 
 	if err != nil {
 		if errors.Is(err, shell.ErrDestroySkipped) {

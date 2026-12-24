@@ -22,11 +22,6 @@
   {% endif %}
 {% endblock %}
 
-{% block extrameta %}
-{% load static %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
-{% endblock %}
-
 {% block content %}
   <h2>Cluster List</h2>
   {% if cluster_list %}
@@ -103,14 +98,20 @@
               <div class="dropdown-divider"></div>
               {% endif %}
               {% if cluster.status == "n" %}
-              <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'backend-start-cluster' cluster.id %}">Create</a>
+              <form method="post" action="{% url 'backend-start-cluster' cluster.id %}">
+                {% csrf_token %}
+                <button type="submit" class="dropdown-item btn btn-sm btn-secondary">Create</button>
+              </form>
               {% endif %}
               {% if cluster.status == "r" or cluster.status == "i" or cluster.status == "s" or cluster.status == "e" %}
               <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'cluster-destroy' cluster.id %}">Destroy</a>
               {% endif %}
               {% if cluster.status == "r" %}
               <div class="dropdown-divider"></div>
-              <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'backend-sync-cluster' cluster.id %}">Sync Cluster</a>
+              <form method="post" action="{% url 'backend-sync-cluster' cluster.id %}">
+                {% csrf_token %}
+                <button type="submit" class="dropdown-item btn btn-sm btn-secondary">Sync Cluster</button>
+              </form>
               <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'application-create-spack-cluster' cluster.id %}">Install Spack Application</a>
               <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'application-create-install' cluster.id %}">Install Custom Application</a>
               <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'application-create' cluster.id %}">Add Manually-configured Application</a>
@@ -137,7 +138,10 @@
   {% endif %}
 
   <br/>
-  <a href="{% url 'cluster-create' %}" class="btn btn-primary">Add cluster</a>
+  <form method="post" action="{% url 'cluster-create' %}" class="d-inline">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-primary">Add cluster</button>
+  </form>
   <hr>
 {% endblock %}
 
@@ -145,7 +149,7 @@
 <script language="javascript">
 function filterTable() {
     var toggle = document.getElementById("id_show_destroyed").checked;
-    $.cookie("cluster_list_show_destroyed", toggle, {path: "{% url 'clusters' %};SameSite=Strict", expires: 10});
+    setCookie("cluster_list_show_destroyed", toggle, {path: "{% url 'clusters' %}", sameSite: "Strict", expires: 10});
     var table = document.getElementById("id_cluster_table");
     var tr = table.getElementsByTagName("tbody")[0].getElementsByTagName("tr");
 
@@ -162,7 +166,7 @@ function filterTable() {
 function setupFilter() {
     var toggle = document.getElementById("id_show_destroyed");
     if (!toggle) return;
-    toggle_cookie = ($.cookie("cluster_list_show_destroyed") != "false");
+    toggle_cookie = (getCookie("cluster_list_show_destroyed") != "false");
     if ( toggle_cookie ) {
         toggle.checked = true;
     }

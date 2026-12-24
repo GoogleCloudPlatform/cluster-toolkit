@@ -126,26 +126,10 @@ resource "google_storage_bucket_object" "config_file" {
 
 
 
-module "pubsub" {
-  source  = "terraform-google-modules/pubsub/google"
-  version = "~> 5.0"
-
-  # Dedicated response topic for cluster -> frontend C2 replies. Per-cluster
-  # frontend -> cluster command topics are managed separately by the frontend
-  # so cluster service accounts never have publish rights on command topics.
-  topic               = "${var.deployment_name}-c2resp"
-  project_id          = var.project_id
-  grant_token_creator = false
-  topic_labels        = local.labels
-  subscription_labels = local.labels
-
-  pull_subscriptions = [
-    {
-      name   = "${var.deployment_name}-c2resp"
-      filter = "NOT attributes:target"
-    }
-  ]
-}
+# Per-cluster C2 command topics (<deployment>-cmd-cluster_<id>), response
+# topics (<deployment>-resp-cluster_<id>), and their subscriptions are created
+# and deleted dynamically by the Frontend per cluster so no shared C2 topic
+# exists across clusters.
 
 
 module "network" {
@@ -158,8 +142,6 @@ module "network" {
 
 
 resource "google_compute_instance" "server_vm" {
-  depends_on = [module.pubsub]
-
   name         = "${var.deployment_name}-server"
   machine_type = var.server_instance_type
   zone         = var.zone

@@ -793,26 +793,45 @@ Deployments created before per-cluster C2 command topics and IAM-conditioned
 control-bucket access remain on the legacy shared `<deployment>` Pub/Sub topic
 and broad service-account bindings until migrated. Because TKFE has no in-place
 upgrade command, copying only the web application code and bucket files leaves
-existing clusters on the legacy topic and root C2 daemon. To complete the
+existing clusters on the legacy topic, broad service-account roles, and
+root-owned application installs. To complete the
 security upgrade on an existing deployment:
 
 1. Apply the updated FrontEnd Terraform (`community/front-end/ofe/tf`)
-   **before** restarting the updated web application so Terraform owns
-   `<deployment>-c2resp` cleanly.
-2. Delete the legacy shared `<deployment>` Pub/Sub topic (along with its
-   publisher bindings) once clusters are ready to migrate; TKFE logs a
-   `CRITICAL` warning on startup while that topic still exists.
+   **before** restarting the updated web application. Note that because
+   `tf/main.tf` removes `module "pubsub"`, this destroys any Terraform-managed
+   legacy `<deployment>` or `<deployment>-c2resp` topic immediately
+   (disconnecting unmigrated clusters until Step 4).
+2. If upgrading without running Terraform or if an out-of-band legacy
+   `<deployment>` or `<deployment>-c2resp` topic still exists, delete it along
+   with its publisher bindings; TKFE logs a `CRITICAL` warning on startup while
+   either legacy topic still exists.
 3. Revoke any legacy unconditional `roles/storage.objectAdmin` /
    `roles/storage.objectViewer` bindings on the control bucket for pre-existing
-   cluster service accounts and remove project-level `storage.objectAdmin`,
-   `pubsub.admin`, `iam.serviceAccountAdmin`, and
-   `resourcemanager.projectIamAdmin` grants from old cluster controller service
-   accounts.
-4. Recreate existing clusters (recommended) or reconfigure and reboot each
-   cluster so the updated `hpc_login_service_account`, conditioned control-bucket
-   bindings, `ghpcfe-install` user, and per-cluster command topic/subscription
-   take effect. See [ClusterCommandControl.md](ClusterCommandControl.md) for
-   details.
+   cluster service accounts and remove legacy project-level
+   `storage.objectAdmin`, `iam.serviceAccountUser`, `compute.securityAdmin`,
+   `compute.networkAdmin`, `artifactregistry.admin`,
+   `secretmanager.secretAccessor`, `pubsub.admin`, `iam.serviceAccountAdmin`,
+   and `resourcemanager.projectIamAdmin` grants from old cluster controller
+   service accounts.
+4. Recreate existing clusters (recommended), or reconfigure each cluster, then
+   refresh the controller and any existing login VMs in place (rebooting alone
+   skips custom startup scripts once `/slurm/slurm_configured_do_not_remove`
+   exists, and in-place updates can preserve existing boot disks):
+   - On the controller VM (refreshes `/usr/local/etc/ghpcfe_c2.yaml` and reloads
+     `ghpcfe_c2.service`):
+     `sudo bash -c 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && gcloud storage cp gs://<control-bucket>/clusters/<cluster_id>/bootstrap_controller.sh "$d/" && bash "$d/bootstrap_controller.sh"'`
+   - On any existing login VMs:
+     `sudo bash -c 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && gcloud storage cp gs://<control-bucket>/clusters/<cluster_id>/bootstrap_login.sh "$d/" && bash "$d/bootstrap_login.sh"'`
+   - On the controller VM, power down any existing static or running compute
+     nodes (`sudo scontrol update nodename=<compute-nodes> state=power_down_force`)
+     so `slurm-gcp` recreates them from the updated instance template. That way
+   the updated `hpc_login_service_account` (`devstorage.read_only` on login and
+   compute nodes), SA-scoped `iam.serviceAccountUser`, conditioned
+   control-bucket bindings, compute-node Enroot credentials, unprivileged
+   `ghpcfe-install` application/Spack installs, and per-cluster
+   command/response topics all take effect. See
+   [ClusterCommandControl.md](ClusterCommandControl.md) for details.
 
 ### Reverting to an older TKFE release
 

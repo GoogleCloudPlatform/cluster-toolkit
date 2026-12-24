@@ -39,10 +39,28 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-// DefaultKueueVersion is the fallback version of Kueue to install.
-// ATTENTION: For cluster creation the corresponding default version
-// is in modules/management/kubectl-apply/variables.tf.
-const DefaultKueueVersion = "v0.15.2"
+// DefaultKueueVersion is the fallback version of Kueue to install and the minimum
+// version checked by needsKueueUpgrade in GKE mode.
+//
+// ATTENTION: Cluster creation defaults to a newer Kueue version in
+// modules/management/kubectl-apply/variables.tf (via Helm). This constant is
+// intentionally pinned at v0.15.2 (the existing v1beta2-compatible floor prior
+// to Kueue's v0.18.0 DRA defaults) for two reasons:
+//  1. prepareKueueManifest applies raw upstream manifests.yaml without the Helm
+//     DRA configuration in modules/management/kubectl-apply/kueue.tf. Kueue >=
+//     v0.18.0 enables DRA integration by default, which rejects DRANET and
+//     NVIDIA ComputeDomain workloads unless DRA gates are disabled (v0.18–v0.20)
+//     or KueueDRAExcludeDeviceClasses + resources.excludeDeviceClassNames are
+//     configured (v0.21+, see PR #6889 / kubernetes-sigs/kueue#18632).
+//  2. Raising DefaultKueueVersion raises the needsKueueUpgrade floor, forcing
+//     destructive deleteAllKueueResources() reinstalls (or non-interactive
+//     failures) on existing clusters running v0.15.2+.
+//
+// Update defaultKueueManifestSHA256 whenever bumping DefaultKueueVersion (unit tests override ManifestSHA256).
+const (
+	DefaultKueueVersion        = "v0.15.2"
+	defaultKueueManifestSHA256 = "156cc9aabcf7e2805c1158b39291f44ca4a32f90ec27451870d618fed0df0120"
+)
 
 const (
 	DefaultLocalQueue    = "default"
@@ -456,6 +474,26 @@ func (c *Client) ListLocalQueues(ns string) ([]string, error) {
 	return c.collectAndCacheLocalQueues(ns, items), nil
 }
 
+// ListClusterQueues returns sorted names of existing ClusterQueues in the cluster.
+func (c *Client) ListClusterQueues() ([]string, error) {
+	kc, err := c.RequireKubeClient()
+	if err != nil {
+		return nil, err
+	}
+	items, err := c.ListKueueResource(kc, "clusterqueues", "", "")
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(items))
+	for i := range items {
+		if name := strings.TrimSpace(items[i].GetName()); name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
 // CheckLocalQueueExists checks if a LocalQueue with the given name exists in the namespace.
 // 403 Forbidden propagates as an error (callers rely on it to surface RBAC restrictions).
 func (c *Client) CheckLocalQueueExists(name, ns string) (bool, error) {
@@ -677,22 +715,19 @@ func (c *Client) applyAndWaitKueueManifest(manifestPath, targetVersion, verb str
 	return c.waitForKueueWebhook()
 }
 
-func formatKueueReinstallPrompt(targetVersion, reason string, kueueInstalled bool) string {
-	if kueueInstalled {
-		return fmt.Sprintf("%s\nKueue requires re-installation using %s.\nWARNING: This deletes all queued and suspended workloads in this cluster before proceeding.\nReplying 'no' will cause an immediate exit and you will have to do the re-installation manually. Proceed?", reason, targetVersion)
+// reinstallKueue prompts for confirmation, downloads targetVersion, removes existing Kueue resources,
+// and applies/waits for the Kueue controller webhook.
+func (c *Client) reinstallKueue(targetVersion, reason string) error {
+	if !c.IsInteractive() {
+		return fmt.Errorf("%s Re-installing Kueue to %s deletes all Kueue CRDs and resources cluster-wide, so it requires an interactive terminal (stdin and stdout must both be TTYs). Upgrade Kueue to %s manually first, or set %s=1 to submit without Kueue (the job is then not queued and Kueue quotas are not enforced)", reason, targetVersion, targetVersion, DisableKueueEnvVar)
 	}
-	return fmt.Sprintf("%s\nKueue requires installation using %s.\nReplying 'no' will cause an immediate exit and you will have to do the installation manually. Proceed?", reason, targetVersion)
-}
-
-// reinstallKueue prompts for confirmation, downloads targetVersion, removes existing Kueue resources when
-// kueueInstalled is true, and applies/waits for the Kueue controller webhook.
-func (c *Client) reinstallKueue(targetVersion, reason string, kueueInstalled bool) error {
-	promptMsg := formatKueueReinstallPrompt(targetVersion, reason, kueueInstalled)
-	if !shell.PromptYesNo(promptMsg) {
-		if kueueInstalled {
-			return fmt.Errorf("user declined to re-install Kueue")
-		}
-		return fmt.Errorf("user declined to install Kueue")
+	resources := make([]string, len(kueueCRDs))
+	for i, crd := range kueueCRDs {
+		resources[i] = strings.TrimSuffix(crd, "."+KueueAPIGroup)
+	}
+	promptMsg := fmt.Sprintf("%s\nKueue requires re-installation using %s.\nWARNING: This deletes all Kueue CRDs and custom resources across all namespaces (%s) as well as the kueue-controller-manager deployment before proceeding.\nReplying 'no' (or pressing Enter) will cause an immediate exit and you will have to do the re-installation manually. Proceed?", reason, targetVersion, strings.Join(resources, ", "))
+	if !shell.PromptYesNoDefaultNo(promptMsg) {
+		return fmt.Errorf("user declined to re-install Kueue")
 	}
 
 	manifestPath, err := c.prepareKueueManifest(targetVersion)
@@ -700,22 +735,18 @@ func (c *Client) reinstallKueue(targetVersion, reason string, kueueInstalled boo
 		return err
 	}
 
-	verb := "installing"
-	if kueueInstalled {
-		verb = "reinstalling"
-		logging.Info("Proceeding with clean re-installation of Kueue...")
-		if err := c.deleteAllKueueResources(); err != nil {
-			return fmt.Errorf("failed to delete Kueue resources: %w", err)
-		}
+	logging.Info("Proceeding with clean re-installation of Kueue...")
+	if err := c.deleteAllKueueResources(); err != nil {
+		return fmt.Errorf("failed to delete Kueue resources: %w", err)
 	}
 
-	return c.applyAndWaitKueueManifest(manifestPath, targetVersion, verb)
+	return c.applyAndWaitKueueManifest(manifestPath, targetVersion, "reinstalling")
 }
 
 // UpgradeKueue executes a planned Kueue upgrade from decision.
 func (c *Client) UpgradeKueue(decision AddonDecision) error {
 	reason := fmt.Sprintf("Current Kueue version %s is below target %s.", decision.kueueProbe.currentVersion, DefaultKueueVersion)
-	return c.reinstallKueue(DefaultKueueVersion, reason, decision.kueueProbe.isPresent())
+	return c.reinstallKueue(DefaultKueueVersion, reason)
 }
 
 // InstallKueue downloads, cleans, applies, and waits for Kueue controller manifests on a fresh cluster.
@@ -853,10 +884,6 @@ func (c *Client) buildKueueAddonProbe(crdInstalled, depInstalled, depForbidden b
 			depForbidden: depForbidden,
 		}
 	}
-}
-
-func (p kueueAddonProbe) isPresent() bool {
-	return p.state == addonStateInstalled || p.state == addonStatePartial || p.crdExists || p.dep != nil
 }
 
 func (c *Client) needsKueueUpgrade(probe kueueAddonProbe, policy AddonPolicy) bool {

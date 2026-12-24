@@ -23,6 +23,7 @@ from functools import lru_cache
 import archspec.cpu
 import google.cloud.exceptions
 import googleapiclient.discovery
+from google.api_core.exceptions import Aborted, Conflict, PreconditionFailed
 from google.cloud import storage as gcs
 import google.cloud.secretmanager as secretmanager
 from google.cloud.billing_v1.services import cloud_catalog
@@ -760,6 +761,33 @@ def _same_iam_condition(cond_a, cond_b):
     return _norm(cond_a) == _norm(cond_b)
 
 
+def _member_matches(member, account):
+    return member == account or member.startswith(f"deleted:{account}?")
+
+
+def _update_bucket_iam_policy(bucket, mutator, max_retries=5):
+    """Read-modify-write GCS bucket IAM policy (v3) with ETag conflict retry."""
+    client = gcs.Client()
+    try:
+        gcs_bucket = client.get_bucket(bucket)
+        for attempt in range(max_retries):
+            policy = gcs_bucket.get_iam_policy(requested_policy_version=3)
+            if not mutator(policy):
+                return
+            has_conditions = any(b.get("condition") for b in policy.bindings)
+            if has_conditions or getattr(policy, "version", 0) >= 3:
+                policy.version = 3
+            try:
+                gcs_bucket.set_iam_policy(policy)
+                return
+            except (PreconditionFailed, Conflict, Aborted):
+                if attempt == max_retries - 1:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
+    finally:
+        client.close()
+
+
 def gcs_apply_bucket_acl(
     bucket, account, permission="roles/storage.objectViewer", condition=None
 ):
@@ -770,63 +798,73 @@ def gcs_apply_bucket_acl(
         bucket,
         account,
     )
-    client = gcs.Client()
-    try:
-        gcs_bucket = client.get_bucket(bucket)
-        policy = gcs_bucket.get_iam_policy(requested_policy_version=3)
-        has_conditions = bool(condition) or any(
-            b.get("condition") for b in policy.bindings
-        )
-        if has_conditions:
-            policy.version = 3
+
+    def _mutate(policy):
         for binding in policy.bindings:
             if binding["role"] == permission and _same_iam_condition(
                 binding.get("condition"), condition
             ):
+                if account in binding["members"]:
+                    return False
                 binding["members"].add(account)
-                break
-        else:
-            new_binding = {"role": permission, "members": {account}}
-            if condition:
-                new_binding["condition"] = dict(condition)
-            policy.bindings.append(new_binding)
+                return True
+        new_binding = {"role": permission, "members": {account}}
+        if condition:
+            new_binding["condition"] = dict(condition)
+        policy.bindings.append(new_binding)
+        return True
 
-        gcs_bucket.set_iam_policy(policy)
-
+    try:
+        _update_bucket_iam_policy(bucket, _mutate)
     # Myriad errors could occur, none of them handleable so just log and move on
     except Exception as err:  # pylint: disable=broad-except
         logger.error("Failed to apply GCS Policy", exc_info=err)
 
 
-def gcs_remove_bucket_acl(bucket, account, permission=None):
-    """Remove account from matching (or all) bucket IAM bindings."""
+def gcs_remove_bucket_acl(
+    bucket, account=None, permission=None, condition_title_prefix=None
+):
+    """Remove account (including deleted: SA entries) and/or matching conditional bindings."""
     logger.info(
-        "Attempting to revoke %s on gs://%s/ for user %s",
+        "Attempting to revoke %s on gs://%s/ for user %s (condition prefix=%s)",
         permission or "all roles",
         bucket,
         account,
+        condition_title_prefix,
     )
-    client = gcs.Client()
-    try:
-        gcs_bucket = client.get_bucket(bucket)
-        policy = gcs_bucket.get_iam_policy(requested_policy_version=3)
-        has_conditions = any(b.get("condition") for b in policy.bindings)
-        if has_conditions:
-            policy.version = 3
+
+    def _mutate(policy):
         changed = False
         new_bindings = []
         for binding in policy.bindings:
             if permission is None or binding["role"] == permission:
-                members = binding["members"]
-                if account in members:
-                    members.remove(account)
+                cond = binding.get("condition") or {}
+                if (
+                    condition_title_prefix
+                    and (cond.get("title") or "").startswith(
+                        condition_title_prefix
+                    )
+                ):
                     changed = True
-                if not members:
                     continue
+                if account is not None:
+                    members = binding["members"]
+                    to_remove = [
+                        m for m in members if _member_matches(m, account)
+                    ]
+                    if to_remove:
+                        for m in to_remove:
+                            members.remove(m)
+                        changed = True
+                    if not members:
+                        continue
             new_bindings.append(binding)
         if changed:
             policy.bindings[:] = new_bindings
-            gcs_bucket.set_iam_policy(policy)
+        return changed
+
+    try:
+        _update_bucket_iam_policy(bucket, _mutate)
     except Exception as err:  # pylint: disable=broad-except
         logger.error("Failed to revoke GCS Policy", exc_info=err)
 

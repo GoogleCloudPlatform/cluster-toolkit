@@ -15,10 +15,7 @@
 -->
 
 {% extends "base_generic.html" %}
-
-{% block extrameta %}
 {% load static %}
-{% endblock %}
 
 {% block content %}
   <h2>Workbench Detail</h2>
@@ -122,7 +119,7 @@
 {% endblock %}
 
 {% block tailscript %}
-<script src="{% static 'js/jquery.formset.js' %}"></script>
+<script src="{% static 'js/third_party/django-dynamic-formset/jquery.formset.js' %}"></script>
 <script type="text/javascript">
     $('.mp_formset_row').formset({
         addText: 'add mount point',

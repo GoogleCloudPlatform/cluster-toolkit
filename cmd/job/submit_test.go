@@ -244,7 +244,7 @@ func TestSubmitCmd_LongWorkloadName_Fails(t *testing.T) {
 	}
 }
 
-func TestValidateWorkloadNameLength(t *testing.T) {
+func TestValidateWorkloadName(t *testing.T) {
 	if maxPathwaysWorkloadNameLen != 22 {
 		t.Fatalf("maxPathwaysWorkloadNameLen = %d, want 22", maxPathwaysWorkloadNameLen)
 	}
@@ -252,17 +252,87 @@ func TestValidateWorkloadNameLength(t *testing.T) {
 		name       string
 		isPathways bool
 		wantErr    bool
+		wantSubstr string
 	}{
-		{strings.Repeat("a", 22), true, false},
-		{strings.Repeat("a", 23), true, true},
-		{strings.Repeat("a", 28), false, false},
-		{strings.Repeat("a", 29), false, true},
+		{"", false, true, "--name cannot be empty"},
+		{"", true, true, "--name cannot be empty"},
+		{"valid-job-1", false, false, ""},
+		{strings.Repeat("a", 22), true, false, ""},
+		{strings.Repeat("a", 23), true, true, "cannot exceed 22 characters"},
+		{strings.Repeat("a", 64), true, true, "cannot exceed 22 characters"},
+		{strings.Repeat("a", 28), false, false, ""},
+		{strings.Repeat("a", 29), false, true, "cannot exceed 28 characters"},
+		{strings.Repeat("a", 64), false, true, "cannot exceed 28 characters"},
+		{"123", false, true, "DNS-1035"},
+		{"123", true, true, "DNS-1035"},
+		{"1-leading-digit", false, true, "DNS-1035"},
+		{"UpperCase", false, true, "DNS-1035"},
+		{"bad_underscore", false, true, "DNS-1035"},
+		{"-leading-hyphen", false, true, "DNS-1035"},
+		{"trailing-hyphen-", false, true, "DNS-1035"},
+		{"bad\"quote", false, true, "DNS-1035"},
+		{"bad\nnewline", false, true, "DNS-1035"},
+		{"bad space", false, true, "DNS-1035"},
 	}
 	for _, tc := range tests {
-		err := validateWorkloadNameLength(tc.name, tc.isPathways)
+		err := validateWorkloadName(tc.name, tc.isPathways)
 		if (err != nil) != tc.wantErr {
-			t.Errorf("validateWorkloadNameLength(%d chars, pathways=%v) err = %v, wantErr %v", len(tc.name), tc.isPathways, err, tc.wantErr)
+			t.Errorf("validateWorkloadName(%q, pathways=%v) err = %v, wantErr %v", tc.name, tc.isPathways, err, tc.wantErr)
+			continue
 		}
+		if tc.wantSubstr != "" && !strings.Contains(err.Error(), tc.wantSubstr) {
+			t.Errorf("validateWorkloadName(%q, pathways=%v) err = %v, want substring %q", tc.name, tc.isPathways, err, tc.wantSubstr)
+		}
+	}
+}
+
+func TestSubmitCmd_NameOmittedVsEmpty(t *testing.T) {
+	tests := []struct {
+		desc       string
+		args       []string
+		wantSubstr string
+	}{
+		{
+			desc: "omitted --name reports required flag not set",
+			args: []string{
+				"submit",
+				"--image", "busybox",
+				"--command", "echo hello",
+				"--cluster", "test-cluster",
+				"--location", "us-central1-a",
+				"--project", "test-project",
+				"--compute-type", "n2-standard-4",
+			},
+			wantSubstr: `required flag(s) "name" not set`,
+		},
+		{
+			desc: "explicit empty --name reports cannot be empty",
+			args: []string{
+				"submit",
+				"--name", "",
+				"--image", "busybox",
+				"--command", "echo hello",
+				"--cluster", "test-cluster",
+				"--location", "us-central1-a",
+				"--project", "test-project",
+				"--compute-type", "n2-standard-4",
+			},
+			wantSubstr: "--name cannot be empty",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			setupSubmitTestEnv(t)
+			oldStore := store
+			defer func() { store = oldStore }()
+			store = &mockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
+
+			_, err := executeCommand(JobCmd, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("executeCommand(%v) err = %v, want substring %q", tc.args, err, tc.wantSubstr)
+			}
+		})
 	}
 }
 

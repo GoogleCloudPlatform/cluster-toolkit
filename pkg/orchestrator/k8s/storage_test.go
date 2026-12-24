@@ -123,7 +123,7 @@ func TestValidateMounts(t *testing.T) {
 }
 
 func TestProcessMounts_Basic(t *testing.T) {
-	sm := newTestClient().NewStorageManager(nil)
+	sm := newMockedTestClient(nil).NewStorageManager(&stubCustomCloudMounts{schemes: defaultCloudMountSchemes})
 	job := orchestrator.JobDefinition{}
 
 	mounts := []string{
@@ -680,9 +680,9 @@ func TestStorageManagerWithoutCloudMountsRejectsThem(t *testing.T) {
 		t.Fatalf("Kubernetes NewStorageManager(nil).cloud = %#v, want nil", sm.cloud)
 	}
 	job := orchestrator.JobDefinition{WorkloadName: "w1", GKENamespace: "default"}
-	for _, mount := range []string{"filestore://inst/share;/data", "gs://bkt;/data;profile=training"} {
-		if _, _, err := sm.ProcessMounts([]string{mount}, job); err == nil || !strings.Contains(err.Error(), "is only supported on GKE clusters") {
-			t.Errorf("ProcessMounts(%q) err = %v, want the GKE-only cloud mount error", mount, err)
+	for _, mount := range []string{"filestore://inst/share;/data", "gs://bkt;/data", "gs://bkt;/data;profile=training"} {
+		if _, _, err := sm.ProcessMounts([]string{mount}, job); err == nil || !strings.Contains(err.Error(), "is not supported by this cluster's orchestrator") {
+			t.Errorf("ProcessMounts(%q) err = %v, want unsupported cloud mount error", mount, err)
 		}
 	}
 	if err := sm.RunStorageProfilePreflight([]string{"gs://bkt;/data;profile=training"}, "proj", "us-central1", false); err != nil {
@@ -718,24 +718,174 @@ func TestResetStorageCaches_PreservesClusterAPICaches(t *testing.T) {
 	}
 }
 
+func TestCheckExistingGatewayPV_ClaimRef(t *testing.T) {
+	const pvName = "gcluster-nfs-10-0-0-1-export-abc123-default"
+	const pvcName = "gcluster-nfs-10-0-0-1-export-abc123"
+	delPVCmd := "kubectl delete pv " + pvName + " --ignore-not-found --wait=true --timeout=60s"
+
+	renderedYAML := `apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: ` + pvName + `
+spec:
+  storageClassName: ""
+  capacity:
+    storage: 1Ti
+  nfs:
+    path: /export
+    server: 10.0.0.1
+`
+
+	t.Run("matching claimRef succeeds", func(t *testing.T) {
+		pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"namespace":"default","name":"`+pvcName+`"},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
+		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		c.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+		}
+		sm := c.NewStorageManager(nil)
+		if err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false); err != nil {
+			t.Fatalf("expected matching claimRef to pass, got: %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		claimRef string
+		want     []string
+		forbid   []string
+	}{
+		{
+			name:     "different PVC same namespace",
+			claimRef: `"namespace":"default","name":"other-pvc"`,
+			want: []string{
+				"default/other-pvc",
+				"kubectl --context ctx-prod delete pvc other-pvc -n default",
+			},
+		},
+		{
+			name:     "same PVC different namespace",
+			claimRef: `"namespace":"other-ns","name":"` + pvcName + `"`,
+			want: []string{
+				"other-ns/" + pvcName,
+				"kubectl --context ctx-prod delete pvc " + pvcName + " -n other-ns",
+			},
+		},
+		{
+			name:     "claimRef with namespace only",
+			claimRef: `"namespace":"other-ns"`,
+			want: []string{
+				`namespace "other-ns" (empty claimRef.name)`,
+			},
+			forbid: []string{"delete pvc", "other-ns/"},
+		},
+		{
+			name:     "claimRef with name only",
+			claimRef: `"name":"other-pvc"`,
+			want: []string{
+				`PersistentVolumeClaim "other-pvc" (missing claimRef.namespace)`,
+			},
+			forbid: []string{"delete pvc"},
+		},
+		{
+			name:     "claimRef with flag-like name omits delete pvc hint",
+			claimRef: `"namespace":"default","name":"--all"`,
+			want: []string{
+				`invalid spec.claimRef target "default"/"--all"`,
+			},
+			forbid: []string{"delete pvc"},
+		},
+		{
+			name:     "claimRef with shell metacharacters in namespace omits delete pvc hint",
+			claimRef: `"namespace":"bad;ns","name":"other-pvc"`,
+			want: []string{
+				`invalid spec.claimRef target "bad;ns"/"other-pvc"`,
+			},
+			forbid: []string{"delete pvc"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{`+tc.claimRef+`},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
+			c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+			c.KubeClient = &k8stest.MockKubeClient{
+				Namespace: "default",
+				Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+			}
+			c.KubeContext = "ctx-prod"
+			sm := c.NewStorageManager(nil)
+			err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
+			k8stest.AssertErrContains(t, err, append(tc.want,
+				"kubectl --context ctx-prod delete pv "+pvName,
+				`--mount "<pvc-name>;<dest>"`,
+			)...)
+			for _, f := range tc.forbid {
+				if strings.Contains(err.Error(), f) {
+					t.Fatalf("error %q must not contain %q", err.Error(), f)
+				}
+			}
+			if strings.Count(err.Error(), "default/"+pvcName) != 1 {
+				t.Fatalf("expected target claim default/%s to appear once, got: %v", pvcName, err)
+			}
+		})
+	}
+
+	t.Run("malformed non-string spec.claimRef fails closed", func(t *testing.T) {
+		pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"name":123,"namespace":"default"},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
+		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		c.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+		}
+		sm := c.NewStorageManager(nil)
+		err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
+		k8stest.AssertErrContains(t, err, "failed to parse existing gateway PV", "claimRef.name")
+	})
+
+	t.Run("Released PV with stale claimRef is still deleted and recreated", func(t *testing.T) {
+		pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`","labels":{"gcluster.google.com/managed-by":"cluster-toolkit"}},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"namespace":"other-ns","name":"old-pvc"},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Released"}}`)
+		exec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			delPVCmd: {{ExitCode: 0}},
+		})
+		c := newMockedTestClient(exec)
+		c.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+		}
+		sm := c.NewStorageManager(nil)
+		if err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false); err != nil {
+			t.Fatalf("expected Released PV to be recreated, got: %v", err)
+		}
+		if wantCalls := []string{delPVCmd}; !slices.Equal(exec.Calls, wantCalls) {
+			t.Fatalf("exec.Calls = %v, want %v", exec.Calls, wantCalls)
+		}
+	})
+}
+
 func TestValidateClusterMounts_TypeK8sRejectsCloudURIsWithProjectID(t *testing.T) {
 	for _, proj := range []string{"ar-build-proj", ""} {
 		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestK8sOrchestrator(mockExec)
 		sm := orc.client.NewStorageManager(nil)
-		for _, m := range []string{"gs://my-bkt;/data", "gs://my-bkt;/data;profile=training", "filestore://my-inst/share;/data"} {
+		for _, tc := range []struct {
+			mount      string
+			wantScheme string
+		}{
+			{"gs://my-bkt;/data", "(gs://)"},
+			{"gs://my-bkt;/data;profile=training", "(gs://)"},
+			{"filestore://my-inst/share;/data", "(filestore://)"},
+		} {
 			err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
 				ProjectID: proj,
-				RawMounts: []string{m},
+				RawMounts: []string{tc.mount},
 			})
-			if err == nil || !strings.Contains(err.Error(), "uses a Cloud URI") || !strings.Contains(err.Error(), "is only supported on GKE clusters") || !strings.Contains(err.Error(), `"nfs://<server>/<export>;<dest>"`) {
-				t.Fatalf("ValidateClusterMounts(%q, proj=%q) on TypeK8s = %v, want Cloud URI GKE-only error naming nfs://", m, proj, err)
+			if err == nil || !strings.Contains(err.Error(), "uses a Cloud URI "+tc.wantScheme) || !strings.Contains(err.Error(), "is not supported by this cluster's orchestrator") || !strings.Contains(err.Error(), `"nfs://<server>/<export>;<dest>"`) {
+				t.Fatalf("ValidateClusterMounts(%q, proj=%q) on TypeK8s = %v, want Cloud URI %s unsupported error naming nfs://", tc.mount, proj, err, tc.wantScheme)
 			}
 			if strings.Contains(err.Error(), "requires a GCP project") {
-				t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s emitted --project error: %v", m, proj, err)
+				t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s emitted --project error: %v", tc.mount, proj, err)
 			}
 			if len(mockExec.Calls) != 0 {
-				t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s spawned subprocesses %v, want 0", m, proj, mockExec.Calls)
+				t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s spawned subprocesses %v, want 0", tc.mount, proj, mockExec.Calls)
 			}
 		}
 	}
@@ -754,6 +904,79 @@ func TestValidateClusterMounts_TypeK8sRejectsCloudURIsWithProjectID(t *testing.T
 	}
 	if len(nfsExec.Calls) != 1 {
 		t.Errorf("ValidateClusterMounts(nfs://) on TypeK8s calls = %v, want 1 auth can-i check", nfsExec.Calls)
+	}
+}
+
+type stubCustomCloudMounts struct {
+	schemes     []string
+	projectID   string
+	validated   []string
+	dispatched  []string
+	validateErr error
+}
+
+func (s *stubCustomCloudMounts) CloudMountSchemes() []string { return s.schemes }
+
+func (s *stubCustomCloudMounts) CloudMountResources(_ *StorageManager, pm ParsedMount, idx int, _ orchestrator.JobDefinition, _ *MountBuildState) (MountInfo, string, error) {
+	s.dispatched = append(s.dispatched, pm.Src)
+	return MountInfo{Name: fmt.Sprintf("vol-%d", idx), Source: pm.Src, MountPath: pm.Dest, Type: "s3"}, "", nil
+}
+
+func (s *stubCustomCloudMounts) PVCNeedsGCSFuseSidecar(_ *StorageManager, _, _ string) bool {
+	return false
+}
+
+func (s *stubCustomCloudMounts) ValidateCloudMounts(_ *StorageManager, projectID string, cloudMounts []string) error {
+	s.projectID = projectID
+	s.validated = append(s.validated, cloudMounts...)
+	return s.validateErr
+}
+
+func (s *stubCustomCloudMounts) StorageProfilePreflight(_ *StorageManager, _ []string, _, _ string, _ bool) error {
+	return nil
+}
+
+func TestStorageManager_CustomCloudMountsValidateAndDispatch(t *testing.T) {
+	mockExec := k8stest.NewMockExecutor(nil)
+	cloud := &stubCustomCloudMounts{schemes: []string{"s3://"}}
+	sm := newMockedTestClient(mockExec).NewStorageManager(cloud)
+
+	if err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
+		ProjectID: "proj",
+		RawMounts: []string{"s3://my-bucket;/data", "s3://other-bucket;/data2"},
+	}); err != nil {
+		t.Fatalf("ValidateClusterMounts(s3://) err = %v", err)
+	}
+	wantValidated := []string{"s3://my-bucket", "s3://other-bucket"}
+	if cloud.projectID != "proj" || !slices.Equal(cloud.validated, wantValidated) || len(mockExec.Calls) != 0 {
+		t.Errorf("ValidateClusterMounts(s3://) projectID=%q validated=%v calls=%v, want proj, %v, and 0 calls", cloud.projectID, cloud.validated, mockExec.Calls, wantValidated)
+	}
+
+	wantErr := errors.New("s3 validation failed")
+	cloud.validateErr = wantErr
+	if err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
+		ProjectID: "proj",
+		RawMounts: []string{"s3://my-bucket;/data"},
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("ValidateClusterMounts(s3:// err) = %v, want %v", err, wantErr)
+	}
+	cloud.validateErr = nil
+
+	infos, _, err := sm.ProcessMounts([]string{"s3://my-bucket;/data"}, orchestrator.JobDefinition{})
+	if err != nil || len(infos) != 1 || infos[0].Type != "s3" {
+		t.Fatalf("ProcessMounts(s3://) = (%+v, %v), want single s3 mount", infos, err)
+	}
+	if !slices.Equal(cloud.dispatched, []string{"s3://my-bucket"}) {
+		t.Errorf("CloudMountResources received %v, want [s3://my-bucket]", cloud.dispatched)
+	}
+}
+
+func TestCloudMountUnsupportedError_NoScheme(t *testing.T) {
+	for _, raw := range []string{"plain-mount", "://empty-scheme"} {
+		err := CloudMountUnsupportedError(raw, "is unsupported")
+		if strings.Contains(err.Error(), "()") || !strings.Contains(err.Error(), "uses a Cloud URI, which is unsupported") {
+			t.Errorf("CloudMountUnsupportedError(%q) = %v, want clean message without empty scheme parens", raw, err)
+		}
 	}
 }
 

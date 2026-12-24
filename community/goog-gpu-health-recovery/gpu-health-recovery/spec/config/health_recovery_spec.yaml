@@ -20,19 +20,21 @@
 # translate as: reset_gpu and restart_os -> reboot-os (in-place GPU reset
 # is not supported, so it escalates to an OS reboot); service_required ->
 # report-faulty-host; hold -> hold-node. Non-actionable or excluded catalog checks
-# (such as gpu_xid_warning, gpu_xid_154, and gpu_xid_159) are omitted from
+# (such as the warning and informational gpu_xid_* checks) are omitted from
 # testRegistry, attributionRules, and verdictMappings so Detection ignores them
 # and keeps them in RawOutput only; collection failures (upstream
-# check_collection) become NO_RESULT.
+# check_collection) become NO_RESULT. A fatal Xid 149 fails gpu_xid_149 and,
+# when the subtype has a check of its own, gpu_xid_149_<hex> as well.
 
 apiVersion: healthrecovery.cloud.google.com/v1alpha1
 kind: HealthRecoverySpec
 metadata:
   name: gpu-health-recovery-spec
-  specVersion: 1
+  specVersion: 2
   targetPlatform:
   - gb200
   - gb300
+  - vr
 
 # 1. Test Registry (testRegistry):
 # Register health check tests, plugins, intrusiveness, and plugin parameters
@@ -76,7 +78,11 @@ testRegistry:
     - id: crit-numa-node-count
       signal: numa_node_count
       operator: EQUAL
-      value: 34  # threshold expected_numa_node_count
+      # threshold expected_numa_node_count (per-architecture)
+      valueByPlatform:
+      - {platform: gb200, value: 34}
+      - {platform: gb300, value: 34}
+      - {platform: vr, value: 36}
   - id: gpu_average_power_draw
     emittedValues:
     - {name: average_power_draw_w, type: float, unit: "watts"}
@@ -88,7 +94,11 @@ testRegistry:
     - id: crit-gpu-average-power-draw-above-max
       signal: average_power_draw_w
       operator: LESS_THAN_OR_EQUAL
-      value: 1500  # threshold max_power_w
+      # threshold max_power_w (per-architecture)
+      valueByPlatform:
+      - {platform: gb200, value: 1500}
+      - {platform: gb300, value: 1500}
+      - {platform: vr, value: 2300}
   - id: gpu_power_limit
     emittedValues:
     - {name: power_limit_w, type: float, unit: "watts"}
@@ -101,6 +111,7 @@ testRegistry:
       valueByPlatform:
       - {platform: gb200, value: 1200}
       - {platform: gb300, value: 1400}
+      - {platform: vr, value: 2300}
     - id: crit-gpu-power-limit-enforced-power-limit-w
       signal: enforced_power_limit_w
       operator: EQUAL
@@ -108,14 +119,23 @@ testRegistry:
       valueByPlatform:
       - {platform: gb200, value: 1200}
       - {platform: gb300, value: 1400}
-  - id: gpu_power_state
+      - {platform: vr, value: 2300}
+  - id: gpu_performance_state
     emittedValues:
     - {name: gpu_pstate, type: integer, unit: "pstate"}
     criteria:
-    - id: crit-gpu-power-state
+    - id: crit-gpu-performance-state-min
       signal: gpu_pstate
-      operator: EQUAL
-      value: 0  # threshold expected_gpu_pstate
+      operator: GREATER_THAN_OR_EQUAL
+      value: 0  # threshold max_performance_pstate (P0)
+    - id: crit-gpu-performance-state-max
+      signal: gpu_pstate
+      operator: LESS_THAN_OR_EQUAL
+      # threshold min_performance_pstate (per-architecture)
+      valueByPlatform:
+      - {platform: gb200, value: 0}
+      - {platform: gb300, value: 0}
+      - {platform: vr, value: 5}
   - id: gpu_sensor_throttle
     emittedValues:
     - {name: hw_slowdown, type: boolean}
@@ -171,11 +191,19 @@ testRegistry:
     - id: crit-nvlink-bandwidth-count-speed-link-count
       signal: link_count
       operator: EQUAL
-      value: 18  # threshold expected_link_count
+      # threshold expected_link_count (per-architecture)
+      valueByPlatform:
+      - {platform: gb200, value: 18}
+      - {platform: gb300, value: 18}
+      - {platform: vr, value: 36}
     - id: crit-nvlink-bandwidth-count-speed-speed-mbytes-per-sec
       signal: speed_mbytes_per_sec
-      operator: EQUAL
-      value: 53125  # threshold expected_speed_mbytes_per_sec
+      operator: GREATER_THAN_OR_EQUAL
+      # threshold expected_speed_mbytes_per_sec, a minimum (per-architecture)
+      valueByPlatform:
+      - {platform: gb200, value: 53125}
+      - {platform: gb300, value: 53125}
+      - {platform: vr, value: 41000}
   - id: nvlink_capabilities
     emittedValues:
     - {name: all_links_support_p2p, type: boolean}
@@ -426,6 +454,168 @@ testRegistry:
       key: "149"
       operator: EQUAL
       value: 0
+  - id: gpu_xid_149_1
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-1
+      signal: sub_xid_code_counts
+      key: "149.1"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_2
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-2
+      signal: sub_xid_code_counts
+      key: "149.2"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_4
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-4
+      signal: sub_xid_code_counts
+      key: "149.4"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_a
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-a
+      signal: sub_xid_code_counts
+      key: "149.A"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_f
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-f
+      signal: sub_xid_code_counts
+      key: "149.F"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_10
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-10
+      signal: sub_xid_code_counts
+      key: "149.10"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_11
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-11
+      signal: sub_xid_code_counts
+      key: "149.11"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_12
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-12
+      signal: sub_xid_code_counts
+      key: "149.12"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_15
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-15
+      signal: sub_xid_code_counts
+      key: "149.15"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_16
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-16
+      signal: sub_xid_code_counts
+      key: "149.16"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_20
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-20
+      signal: sub_xid_code_counts
+      key: "149.20"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_21
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-21
+      signal: sub_xid_code_counts
+      key: "149.21"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_22
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-22
+      signal: sub_xid_code_counts
+      key: "149.22"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_23
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-23
+      signal: sub_xid_code_counts
+      key: "149.23"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_24
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-24
+      signal: sub_xid_code_counts
+      key: "149.24"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_25
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-25
+      signal: sub_xid_code_counts
+      key: "149.25"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_2a
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-2a
+      signal: sub_xid_code_counts
+      key: "149.2A"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149_2b
+    emittedValues:
+    - {name: sub_xid_code_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-2b
+      signal: sub_xid_code_counts
+      key: "149.2B"
+      operator: EQUAL
+      value: 0
   - id: gpu_xid_150
     emittedValues:
     - {name: fatal_xid_counts, type: "map<string,integer>", unit: "count"}
@@ -433,6 +623,51 @@ testRegistry:
     - id: crit-gpu-xid-150-fatal
       signal: fatal_xid_counts
       key: "150"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_151
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-151
+      signal: xid_counts
+      key: "151"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_154
+    emittedValues:
+    # Xid 154 reports per recovery action the driver requested, keyed by the
+    # action code. Only the disruptive actions are evaluated.
+    - {name: recovery_action_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-154-gpu-reset
+      signal: recovery_action_counts
+      key: "0x1"  # GPU Reset
+      operator: EQUAL
+      value: 0
+    - id: crit-gpu-xid-154-os-reboot
+      signal: recovery_action_counts
+      key: "0x2"  # OS Reboot
+      operator: EQUAL
+      value: 0
+    - id: crit-gpu-xid-154-drain-p2p
+      signal: recovery_action_counts
+      key: "0x3"  # Drain P2P
+      operator: EQUAL
+      value: 0
+    - id: crit-gpu-xid-154-drain-and-reset
+      signal: recovery_action_counts
+      key: "0x4"  # Drain and Reset
+      operator: EQUAL
+      value: 0
+    - id: crit-gpu-xid-154-bus-reset
+      signal: recovery_action_counts
+      key: "0x6"  # Bus Reset
+      operator: EQUAL
+      value: 0
+    - id: crit-gpu-xid-154-system-reboot
+      signal: recovery_action_counts
+      key: "0x7"  # System Reboot
       operator: EQUAL
       value: 0
   - id: gpu_xid_155
@@ -462,6 +697,15 @@ testRegistry:
       key: "158"
       operator: EQUAL
       value: 0
+  - id: gpu_xid_159
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-159
+      signal: xid_counts
+      key: "159"
+      operator: EQUAL
+      value: 0
 
 # 2. Test Suites (testSuites):
 # Map named suite IDs (e.g., passive-suite) to lists of test IDs for
@@ -478,7 +722,7 @@ attributionRules:
 - {checkId: numa_node_count, verdict: numa_node_count}
 - {checkId: gpu_average_power_draw, verdict: gpu_average_power_draw}
 - {checkId: gpu_power_limit, verdict: gpu_power_limit}
-- {checkId: gpu_power_state, verdict: gpu_power_state}
+- {checkId: gpu_performance_state, verdict: gpu_performance_state}
 - {checkId: gpu_sensor_throttle, verdict: gpu_sensor_throttle}
 - {checkId: rdma_linkflap_fatal, verdict: rdma_linkflap_fatal}
 - {checkId: gpu_count, verdict: gpu_count}
@@ -508,10 +752,31 @@ attributionRules:
 - {checkId: gpu_xid_147, verdict: gpu_xid_147}
 - {checkId: gpu_xid_148, verdict: gpu_xid_148}
 - {checkId: gpu_xid_149, verdict: gpu_xid_149}
+- {checkId: gpu_xid_149_1, verdict: gpu_xid_149_1}
+- {checkId: gpu_xid_149_2, verdict: gpu_xid_149_2}
+- {checkId: gpu_xid_149_4, verdict: gpu_xid_149_4}
+- {checkId: gpu_xid_149_a, verdict: gpu_xid_149_a}
+- {checkId: gpu_xid_149_f, verdict: gpu_xid_149_f}
+- {checkId: gpu_xid_149_10, verdict: gpu_xid_149_10}
+- {checkId: gpu_xid_149_11, verdict: gpu_xid_149_11}
+- {checkId: gpu_xid_149_12, verdict: gpu_xid_149_12}
+- {checkId: gpu_xid_149_15, verdict: gpu_xid_149_15}
+- {checkId: gpu_xid_149_16, verdict: gpu_xid_149_16}
+- {checkId: gpu_xid_149_20, verdict: gpu_xid_149_20}
+- {checkId: gpu_xid_149_21, verdict: gpu_xid_149_21}
+- {checkId: gpu_xid_149_22, verdict: gpu_xid_149_22}
+- {checkId: gpu_xid_149_23, verdict: gpu_xid_149_23}
+- {checkId: gpu_xid_149_24, verdict: gpu_xid_149_24}
+- {checkId: gpu_xid_149_25, verdict: gpu_xid_149_25}
+- {checkId: gpu_xid_149_2a, verdict: gpu_xid_149_2a}
+- {checkId: gpu_xid_149_2b, verdict: gpu_xid_149_2b}
 - {checkId: gpu_xid_150, verdict: gpu_xid_150}
+- {checkId: gpu_xid_151, verdict: gpu_xid_151}
+- {checkId: gpu_xid_154, verdict: gpu_xid_154}
 - {checkId: gpu_xid_155, verdict: gpu_xid_155}
 - {checkId: gpu_xid_156, verdict: gpu_xid_156}
 - {checkId: gpu_xid_158, verdict: gpu_xid_158}
+- {checkId: gpu_xid_159, verdict: gpu_xid_159}
 
 # 4. Recovery Action Registry (recoveryActionRegistry):
 # Register remediation actions, priority (lower integer = stricter/higher
@@ -672,10 +937,131 @@ verdictMappings:
   # NV-HV: [reset_gpu, service_required]
   recoveryActions: [reboot-os, report-faulty-host]
   validationSuite: passive-suite
+- verdict: gpu_xid_149_1
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_2
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_4
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_a
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_f
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_10
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_11
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_12
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_15
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_16
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_20
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_21
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_22
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_23
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_24
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_25
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_2a
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149_2b
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
 - verdict: gpu_xid_150
   # HV category: xid
   category: UNRECOVERABLE_GPU_ERROR
   # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_151
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_154
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [restart_os, service_required], [reset_gpu, service_required] or
+  # [stop_p2p_traffic, reset_gpu, service_required], by the requested action
   recoveryActions: [reboot-os, report-faulty-host]
   validationSuite: passive-suite
 - verdict: gpu_xid_155
@@ -691,6 +1077,12 @@ verdictMappings:
   recoveryActions: [reboot-os, report-faulty-host]
   validationSuite: passive-suite
 - verdict: gpu_xid_158
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_159
   # HV category: xid
   category: UNRECOVERABLE_GPU_ERROR
   # NV-HV: [reset_gpu, service_required]
@@ -748,7 +1140,7 @@ verdictMappings:
   # NV-HV: [reset_gpu, restart_os, service_required]
   recoveryActions: [reboot-os, report-faulty-host]
   validationSuite: passive-suite
-- verdict: gpu_power_state
+- verdict: gpu_performance_state
   # HV category: gpu
   category: PERFORMANCE
   # NV-HV: [reset_gpu, restart_os, service_required]

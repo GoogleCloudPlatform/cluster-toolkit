@@ -73,11 +73,7 @@ metadata:
   author: GoogleCloudPlatform
   status: experimental
   domain: gke
-allowed-tools: Bash(kubectl:*)
-allowed_read_only_commands:
-  - "kubectl get"
-  - "kubectl describe"
-  - "kubectl logs"
+allowed-tools: Bash(kubectl get:*) Bash(kubectl describe:*) Bash(kubectl logs:*)
 ---
 ```
 
@@ -93,7 +89,7 @@ allowed_read_only_commands:
   > This skill is experimental. Read-only inspection and validation commands may run directly; always halt with a `[PROPOSED REMEDIATION PLAN]` and wait for explicit user confirmation before deploying, destroying, or deleting files or cloud resources.
   ```
 
-- **`allowed-tools` and `allowed_read_only_commands` (Optional)**: Pre-approved read-only tool signatures and command prefixes. CI rejects mutating patterns (such as `rm`, `kubectl delete|apply|patch`, `terraform apply|destroy`, `scancel`, `sbatch`, `helm uninstall`, and `gcloud delete`).
+- **`allowed-tools` (Optional)**: Flat declarative `Bash(<command-prefix>[:*])` read-only allowlist validated by `tools/skills_eval/command_safety.py` (for example, `Bash(gcluster explain:*)`, `Bash(kubectl get:*)`, `Bash(gcloud container clusters list:*)`, exact `Bash(make)` / `Bash(make gcluster)`, or path-scoped `Bash(python3 skills/<skill-name>/scripts/<file>.py:*)`). Legacy `allowed_read_only_commands` is rejected; CI rejects mutating patterns, secret/credential reads, shell metacharacters, and broad 1-token wildcards (such as `Bash(kubectl:*)`).
 - **`license` (Optional)**: Inherited from root [`LICENSE`](../LICENSE) (Apache-2.0).
 
 ### 3.2 Writing Clear Instructions

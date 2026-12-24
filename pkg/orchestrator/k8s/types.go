@@ -50,8 +50,6 @@ const (
 	ResourceGoogleTPU = "google.com/tpu"
 	// KueueAPIGroup is the Kubernetes API group for Kueue resources.
 	KueueAPIGroup = "kueue.x-k8s.io"
-	// GCSPrefix is the URI scheme prefix for Google Cloud Storage buckets and objects.
-	GCSPrefix = "gs://"
 	// JobSetNameLabel is the pod/job label identifying the owning JobSet name.
 	JobSetNameLabel = "jobset.sigs.k8s.io/jobset-name"
 	// JobSetReplicatedJobLabel is the pod/job label identifying the owning JobSet ReplicatedJob name.
@@ -617,7 +615,9 @@ type Client struct {
 	Connectivity *ConnectivityChecker
 	// HTTPClient fetches remote add-on release manifests; initialized lazily to a 30s http.Client when nil.
 	HTTPClient HTTPClient
-	httpOnce   sync.Once
+	// ManifestSHA256 optionally overrides the pinned SHA-256 digest table for add-on manifest downloads in tests.
+	ManifestSHA256 map[string]string
+	httpOnce       sync.Once
 	// IsInteractiveFunc and PromptLineFunc allow race-free test injection of TTY detection and 3-way prompt reads.
 	IsInteractiveFunc func() bool
 	PromptLineFunc    func(string) (string, bool)
@@ -906,16 +906,17 @@ type StorageManager struct {
 	Now func() time.Time
 }
 
-// CloudMounts serves the cloud storage mounts (filestore:// and gs:// with a storage profile) of one
-// StorageManager.
+// CloudMounts serves the cloud storage mounts of one StorageManager.
 type CloudMounts interface {
+	// CloudMountSchemes returns the URI scheme prefixes served by this cloud backend (for example, "gs://", "filestore://").
+	CloudMountSchemes() []string
 	// CloudMountResources builds the volume and gateway PV/PVC manifest for a cloud mount.
 	CloudMountResources(sm *StorageManager, pm ParsedMount, idx int, job orchestrator.JobDefinition, state *MountBuildState) (MountInfo, string, error)
 	// PVCNeedsGCSFuseSidecar reports whether an existing PVC is backed by the Cloud Storage FUSE CSI driver, so the
 	// pod needs the sidecar.
 	PVCNeedsGCSFuseSidecar(sm *StorageManager, pvcName, ns string) bool
-	// ValidateCloudMounts checks that the cluster and project can serve gs:// or filestore:// mounts.
-	ValidateCloudMounts(sm *StorageManager, projectID, firstGCSMount, firstFilestoreMount string) error
+	// ValidateCloudMounts checks that the cluster and project can serve the matched cloud mount sources.
+	ValidateCloudMounts(sm *StorageManager, projectID string, cloudMounts []string) error
 	// StorageProfilePreflight checks that profile= mounts can be satisfied by the cluster and bucket.
 	StorageProfilePreflight(sm *StorageManager, rawMounts []string, projectID, clusterLocation string, dryRun bool) error
 	// EffectiveWorkloadNodes optionally overrides the number of nodes attaching user --mount volumes for
@@ -955,9 +956,12 @@ type mountSegments struct {
 	ProfileSet bool
 }
 
-// MountBuildState maps generated PV/PVC keys -> Pod volume name to de-duplicate volumes within a job.
+// MountBuildState maps generated PV/PVC keys -> Pod volume name to de-duplicate volumes within a job,
+// tracks gatewayTargets (pvName -> export target) for same-job collision detection, and caches GCSFuse
+// sidecar inspection results per PVC.
 type MountBuildState struct {
 	gatewayVolumeNames map[string]string
+	gatewayTargets     map[string]string
 	pvcNeedsSidecar    map[string]bool
 }
 

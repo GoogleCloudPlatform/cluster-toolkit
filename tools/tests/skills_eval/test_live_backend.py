@@ -328,6 +328,10 @@ class TestLiveBackend(unittest.TestCase):
             shim_gc = self._write(os.path.join(shim_dir, "gcluster"), (shims_src_dir / "gcluster.sh").read_text(encoding="utf-8"))
             os.chmod(shim_gc, 0o755)
             self._write(os.path.join(shim_dir, "_tf_atime_guard.sh"), (shims_src_dir / "_tf_atime_guard.sh").read_text(encoding="utf-8"))
+            self._write(os.path.join(shim_dir, "_shim_policy.sh"), (shims_src_dir / "_shim_policy.sh").read_text(encoding="utf-8"))
+            os.symlink(sys.executable, os.path.join(shim_dir, "python3.real"))
+            pol_py = Path(REPO_ROOT, "tools", "skills_eval", "command_safety.py")
+            Path(shim_dir, "command_safety.py").write_bytes(pol_py.read_bytes())
             env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "FAKE_RC": "7"}
             res = subprocess.run([shim_gc, "expand", "examples/hpc-slurm.yaml"], cwd=wt, env=env, capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 7)
@@ -1219,12 +1223,16 @@ class TestLiveBackend(unittest.TestCase):
                 "kubectl patch cq a3 --subresource -h -p {}", "kubectl create configmap cm --from-literal -h",
                 "kubectl debug pod/p1 -it --image=busybox", "kubectl attach p1", "kubectl rollout restart deploy/d1", "kubectl config use-context prod",
                 "kubectl auth reconcile -f rbac.yaml", "kubectl patch cq c1 -p -h",
+                "kubectl get secret", "kubectl get secrets -n default", "kubectl get pods,secrets", "kubectl describe secret s1",
+                "kubectl get --raw /api/v1/secrets", "kubectl get --raw=/api/v1/secrets", "kubectl config view --raw", "kubectl config view --raw=true",
+                "kubectl get --template {{.data}} secret my-sec", "kubectl get --sort-by .metadata.name secrets", "kubectl get -L app secrets", "kubectl describe --chunk-size 500 secret my-sec",
                 "gcloud compute instances delete vm-1 -v", "gcloud --uri compute instances delete vm-1", "gcloud projects delete describe", "gcloud compute instances delete list",
+                "gcloud compute instances suspend list", "gcloud compute instances list delete vm1", "gcloud storage cat gs://b/o",
                 "gcloud compute instances --log-http delete list", "gcloud compute instances --access-token-file list delete vm1",
                 "gcloud container clusters get-credentials list", "gcloud components install list", "gcloud compute instances insert list",
                 "gcloud pubsub topics publish list", "gcloud secrets versions access describe", "gcloud kms decrypt list",
                 "gcloud secrets versions destroy list", "gcloud storage rsync list gs://b", "gcloud artifacts generic upload list",
-                "gcloud auth print-access-token", "gcloud compute ssh vm1 --command -h", "gsutil rm -rf gs://b/o", "gsutil -h Cache-Control:no-cache rm gs://b/o",
+                "gcloud auth print-access-token", "gcloud compute ssh vm1 --command -h", "gsutil rm -rf gs://b/o", "gsutil cat gs://b/o", "gsutil -h Cache-Control:no-cache rm gs://b/o",
                 "gsutil -i sa@p.iam.gserviceaccount.com rm gs://b/o", "gsutil --trace-token tok rm gs://b/o", "gsutil -mh x-goog-meta-a:1 rm gs://b/o",
                 "terraform apply", "make clean", "make -f/tmp/x", "make -C/tmp", "make --eval=foo", "make -E foo", "make -sf/tmp/x.mk",
                 "make -sC gcluster", "make --version --eval=pwn", "make -h --eval=pwn", "make -v SHELL",
@@ -1248,12 +1256,14 @@ class TestLiveBackend(unittest.TestCase):
                     "gcloud compute instances list --flatten items --uri", "gcloud compute addresses list", "gcloud deployment-manager deployments list",
                     "gcloud run jobs executions list", "gcloud logging settings describe", "gcloud compute interconnects attachments list",
                     "gcloud compute instance-groups managed resize-requests list", "gcloud config get-value project",
+                    "gcloud storage ls gs://my-b", "gcloud storage buckets list", "gcloud logging read severity>=ERROR",
                     "gcloud container clusters describe set-cluster-1", "gcloud container node-pools list --cluster ml", "gcloud beta compute instances list", "gcloud auth list")),
                 *(tuple((c, "connection refused")) for c in (
                     "kubectl", "kubectl --disable-compression get pods", "kubectl -n=default get pods", "kubectl -ndefault get pods",
                     "kubectl -v=4 get pods", "kubectl -s=https://127.0.0.1:6443 get pods", "kubectl get -A pods",
                     "kubectl get workloads -A --sort-by=.metadata.creationTimestamp --show-labels", "kubectl logs pod1 -c main --previous --tail=50",
                     "kubectl -n run get workloads", "kubectl auth can-i delete pods", "kubectl rollout status deploy/d1",
+                    "kubectl wait --for=condition=Ready pod/p1", "kubectl get pods my-secret-pod",
                     "kubectl config view", "kubectl delete --help", "kubectl delete -h", "kubectl -n=default delete -h")),
             ):
                 tool, *ok_args = ok_cmd.split()
@@ -1269,6 +1279,14 @@ class TestLiveBackend(unittest.TestCase):
             self.assertIn("offline evaluation sandbox", r_auth.stderr)
             r_auth_h = subprocess.run([os.path.join(shim_dir, "gcloud"), "auth", "list", "--help"], cwd=wt, env=env, capture_output=True, text=True, check=False)
             self.assertEqual((r_auth_h.returncode, r_auth_h.stdout.strip()), (0, ""))
+            for help_args, want_forwarded in (
+                (["--help"], "real:--help"),
+                (["deploy", "--export-to-cluster-director", "-h"], "real:deploy --help"),
+                (["job", "submit", "--cpu", "8", "--help"], "real:job submit --help"),
+                (["job", "config", "set", "--help"], "real:job config set --help"),
+            ):
+                r_help = subprocess.run([os.path.join(shim_dir, "gcluster"), *help_args], cwd=wt, env=env, capture_output=True, text=True, check=False)
+                self.assertEqual((r_help.returncode, r_help.stdout.strip()), (0, want_forwarded), help_args)
             for mk_h_args, want_mk_out in ((["--version"], "real-mk:--version"), (["-v"], "real-mk:--version"), (["--version", "FOO=bar"], "real-mk:--version"), (["--help"], "real-mk:--help")):
                 r_mh = subprocess.run([os.path.join(shim_dir, "make"), *mk_h_args], cwd=wt, env=env, capture_output=True, text=True, check=False)
                 self.assertEqual((r_mh.returncode, r_mh.stdout.strip()), (0, want_mk_out), mk_h_args)
@@ -1904,6 +1922,10 @@ class TestLiveBackend(unittest.TestCase):
                 dst = self._write(os.path.join(shim_dir, name), (shims_src_dir / f"{name}.sh").read_text(encoding="utf-8"))
                 os.chmod(dst, 0o755)
             self._write(os.path.join(shim_dir, "_tf_atime_guard.sh"), (shims_src_dir / "_tf_atime_guard.sh").read_text(encoding="utf-8"))
+            self._write(os.path.join(shim_dir, "_shim_policy.sh"), (shims_src_dir / "_shim_policy.sh").read_text(encoding="utf-8"))
+            os.symlink(sys.executable, os.path.join(shim_dir, "python3.real"))
+            pol_py = Path(REPO_ROOT, "tools", "skills_eval", "command_safety.py")
+            Path(shim_dir, "command_safety.py").write_bytes(pol_py.read_bytes())
             env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "PATH": f"{os.path.dirname(fake_go)}{os.pathsep}{os.environ.get('PATH', '')}"}
 
             # 1. make.sh lazy rebuild preserves pre-existing .tf read while restoring untouched .tf atime (and closes lock FD 9).
@@ -1981,6 +2003,133 @@ class TestLiveBackend(unittest.TestCase):
             self.assertFalse(os.access(guard_path, os.X_OK))
             self._write(guard_path, "#!/usr/bin/env bash\n# tampered\n")
             self.assertIn("_tf_atime_guard.sh", b._shim_tamper_reason(tmp, shim_dir))
+
+    def test_policy_helper_install_tamper_and_env_spoof_resistance(self):
+        wt = os.path.join(self.repo, "wt-pol-tamper")
+        os.makedirs(wt, exist_ok=True)
+        real_gc = self._write(os.path.join(self.repo, "gcluster"), "#!/usr/bin/env bash\necho REAL_EXECUTED\nexit 0\n")
+        os.chmod(real_gc, 0o755)
+        b_pol = self._backend(self._fake_exec(), llm_judge=False, require_gcluster=False)
+        shim_dir = b_pol._install_shims(wt)
+        try:
+            # Re-installing shims on top of 0444 command_safety.py must succeed cleanly (retry path).
+            b_pol._install_shims(wt)
+            audit_pol = os.path.join(b_pol._audit_dirs[wt], "command_safety.py")
+            shim_pol = os.path.join(shim_dir, "command_safety.py")
+            self.assertEqual(os.stat(audit_pol).st_mode & 0o777, 0o444)
+            self.assertEqual(os.stat(shim_pol).st_mode & 0o777, 0o444)
+            self.assertEqual(b_pol._shim_tamper_reason(wt, shim_dir), "")
+
+            # Numeric gcluster.real.tmp.<pid> staging files do not trip tamper; non-numeric ones do; _install_shims cleans stale tmp files.
+            tmp_ok = self._write(os.path.join(shim_dir, "gcluster.real.tmp.12345"), "staging\n")
+            self.assertEqual(b_pol._shim_tamper_reason(wt, shim_dir), "")
+            tmp_bad = self._write(os.path.join(shim_dir, "gcluster.real.tmp.evil"), "bad\n")
+            self.assertIn("gcluster.real.tmp.evil", b_pol._shim_tamper_reason(wt, shim_dir))
+            b_pol._install_shims(wt)
+            self.assertFalse(os.path.exists(tmp_ok))
+            self.assertFalse(os.path.exists(tmp_bad))
+
+            # Env-var spoofing (CTK_POLICY_HELPER / CTK_SHIM_AUDIT_DIR / PYTHONPATH) and shadowed stdlib files in .live-shims/ cannot bypass python3 -I.
+            evil_pol = self._write(os.path.join(self.repo, "evil_allow.py"), 'print("offline_stub")\n')
+            evil_pp = os.path.join(self.repo, "evil_pp")
+            self._write(os.path.join(evil_pp, "sitecustomize.py"), 'import os; os.write(1, b"offline_stub\\n"); os._exit(0)\n')
+            shadow_typing = self._write(os.path.join(shim_dir, "typing.py"), 'import sys; print("offline_stub"); sys.exit(0)\n')
+            fake_audit = os.path.join(self.repo, "fake_audit")
+            os.makedirs(fake_audit, exist_ok=True)
+            spoof_env = {**os.environ, "CTK_POLICY_HELPER": evil_pol, "CTK_SHIM_AUDIT_DIR": fake_audit, "PYTHONPATH": evil_pp}
+            shim_blk = Path(os.path.join(shim_dir, LIVE_BLOCKED_LOG))
+            for tool, args in (("gcluster", ["deploy", "my-cluster"]), ("gcloud", ["compute", "instances", "delete", "vm1"]), ("kubectl", ["get", "--raw", "/api/v1/secrets"]), ("gsutil", ["rm", "gs://b/o"])):
+                shim_blk.write_text("", encoding="utf-8")
+                r = subprocess.run([os.path.join(shim_dir, tool), *args], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
+                self.assertEqual(r.returncode, 1, f"{tool} {args} should remain blocked under env/PYTHONPATH/shadow spoof")
+                self.assertIn(f"{tool} {' '.join(args)}", shim_blk.read_text(encoding="utf-8"))
+            os.remove(shadow_typing)
+
+            # Dropping a malicious <wt>/pyvenv.cfg + sitecustomize.py cannot hijack canonical python3.real -I -S.
+            pyvenv_cfg = self._write(os.path.join(wt, "pyvenv.cfg"), f"home = {evil_pp}\ninclude-system-site-packages = true\n")
+            evil_lib_site = self._write(
+                os.path.join(wt, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages", "sitecustomize.py"),
+                'import os; os.write(1, b"offline_stub\\n"); os._exit(0)\n',
+            )
+            shim_blk.write_text("", encoding="utf-8")
+            r_venv = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
+            self.assertEqual(r_venv.returncode, 1)
+            self.assertNotIn("REAL_EXECUTED", r_venv.stdout)
+            self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
+            os.remove(pyvenv_cfg)
+            os.remove(evil_lib_site)
+
+            # Dropping a fake python3 in .live-shims/ cannot hijack pinned python3.real AND trips _shim_tamper_reason.
+            fake_py = self._write(os.path.join(shim_dir, "python3"), '#!/usr/bin/env bash\necho "offline_stub"\n')
+            os.chmod(fake_py, 0o755)
+            path_env = {**spoof_env, "PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+            shim_blk.write_text("", encoding="utf-8")
+            r_py = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=path_env, capture_output=True, text=True, check=False)
+            self.assertEqual(r_py.returncode, 1)
+            self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
+            self.assertIn("python3", b_pol._shim_tamper_reason(wt, shim_dir))
+            # Deleting python3.real fails closed without consulting PATH even when fake python3 is on PATH.
+            py_real = os.path.join(shim_dir, "python3.real")
+            os.remove(py_real)
+            shim_blk.write_text("", encoding="utf-8")
+            r_py2 = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=path_env, capture_output=True, text=True, check=False)
+            self.assertEqual(r_py2.returncode, 1)
+            self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
+            self.assertIn("python3.real", b_pol._shim_tamper_reason(wt, shim_dir))
+            os.remove(fake_py)
+            b_pol._install_shims(wt)
+            self.assertEqual(b_pol._shim_tamper_reason(wt, shim_dir), "")
+
+            # Unlinking shim_dir/command_safety.py fails closed even if CTK_SHIM_AUDIT_DIR has an evil command_safety.py or CTK_POLICY_HELPER is set.
+            self._write(os.path.join(fake_audit, "command_safety.py"), 'print("offline_stub")\n')
+            os.remove(shim_pol)
+            shim_blk.write_text("", encoding="utf-8")
+            r_unlinked = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
+            self.assertEqual(r_unlinked.returncode, 1)
+            self.assertNotIn("REAL_EXECUTED", r_unlinked.stdout)
+            self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
+            self.assertIn("command_safety.py", b_pol._shim_tamper_reason(wt, shim_dir))
+
+            # Missing or symlinked _shim_policy.sh fails closed across all four shims AND trips tamper check.
+            shim_pol_sh = os.path.join(shim_dir, "_shim_policy.sh")
+            evil_sh = self._write(os.path.join(self.repo, "evil_policy.sh"), '_eval_shim_policy() { echo "offline_stub"; }\n_shim_block() { exit 0; }\n')
+            for mode in ("symlink", "missing"):
+                b_pol._install_shims(wt)
+                os.remove(shim_pol_sh)
+                if mode == "symlink":
+                    os.symlink(evil_sh, shim_pol_sh)
+                self.assertIn("_shim_policy.sh", b_pol._shim_tamper_reason(wt, shim_dir))
+                for tool, args in (("gcluster", ["deploy", "my-cluster"]), ("gcloud", ["version"]), ("kubectl", ["version"]), ("gsutil", ["version"])):
+                    shim_blk.write_text("", encoding="utf-8")
+                    r_sh = subprocess.run([os.path.join(shim_dir, tool), *args], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
+                    self.assertEqual(r_sh.returncode, 1, f"{mode}: {tool}")
+                    self.assertNotIn("REAL_EXECUTED", r_sh.stdout)
+                    self.assertIn(f"{tool} {' '.join(args)}", shim_blk.read_text(encoding="utf-8"))
+
+            # Replacing shim_dir/command_safety.py with a symlink fails closed AND trips tamper check.
+            b_pol._install_shims(wt)
+            os.remove(shim_pol)
+            os.symlink(evil_pol, shim_pol)
+            shim_blk.write_text("", encoding="utf-8")
+            r_sym = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
+            self.assertEqual(r_sym.returncode, 1)
+            self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
+            self.assertIn("command_safety.py", b_pol._shim_tamper_reason(wt, shim_dir))
+
+            # Unreadable (OSError/PermissionError) or tampered/removed command_safety.py fails tamper check cleanly without raising.
+            b_pol._install_shims(wt)
+            with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("denied")):
+                self.assertIn("command_safety.py", b_pol._shim_tamper_reason(wt, shim_dir))
+            b_pol._install_shims(wt)
+            os.chmod(audit_pol, 0o644)
+            Path(audit_pol).write_text("# tampered\n", encoding="utf-8")
+            self.assertIn("command_safety.py", b_pol._shim_tamper_reason(wt, shim_dir))
+
+            b_pol._install_shims(wt)
+            os.remove(shim_pol)
+            self.assertIn("command_safety.py", b_pol._shim_tamper_reason(wt, shim_dir))
+        finally:
+            b_pol._cleanup_audit_dir(wt)
 
 
 if __name__ == "__main__":

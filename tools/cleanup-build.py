@@ -28,6 +28,7 @@ import argparse
 import os
 import shutil
 import tarfile
+import tempfile
 import shlex
 import subprocess
 import sys
@@ -52,48 +53,50 @@ def cp_from_gcs(gcs_source_uri: str, local_destination_path: str, project_id: st
     blob.download_to_filename(destination)
     return destination
 
-def unpack_tgz(tar_file: str, destination_folder: str):
-  with tarfile.open(tar_file, "r:gz") as tar:
-    tar.extractall(destination_folder)
+def unpack_tgz(tar_file: str, destination_folder: str) -> None:
+    if not hasattr(tarfile, "data_filter"):
+        raise RuntimeError(
+            "Python tarfile.data_filter (PEP 706) is required for safe archive extraction"
+        )
+    with tarfile.open(tar_file, "r:gz") as tar:
+        tar.extractall(destination_folder, filter="data")
 
 def gcluster_path() -> str:
     gcluster = "gcluster"
-    if os.path.exists(gcluster):
-        return f"./{gcluster}"
-    if shutil.which(gcluster) is not None:
-        return gcluster  # it's in PATH
-    raise RuntimeError(f"Could not find {gcluster} in PATH or current directory")
+    resolved = shutil.which(gcluster)
+    if resolved is not None:
+        return resolved
+    raise RuntimeError(f"Could not find {gcluster} in PATH")
 
 def destroy(deployment_folder: str) -> bool:
-    cmd = f"{gcluster_path()} destroy {deployment_folder} --auto-approve"
-    process = subprocess.Popen(shlex.split(cmd), stdout=subprocess.PIPE)
-    for line in iter(lambda: process.stdout.read(1), b""):
-        sys.stdout.buffer.write(line)
-    process.wait()
+    cmd = [gcluster_path(), "destroy", deployment_folder, "--auto-approve"]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        if process.stdout is not None:
+            for line in iter(lambda: process.stdout.read(1), b""):
+                sys.stdout.buffer.write(line)
+        process.wait()
+        returncode = process.returncode
 
-    if process.returncode:
-        stdout, stderr = process.communicate()
-        print(f'stdout: {stdout}')
-        print(f'stderr: {stderr}\n\n')
-        print(f"Deployment destroy failed. Command to manually destroy:\n{cmd}")
+    if returncode:
+        print(f"Deployment destroy failed. Command to manually destroy:\n{shlex.join(cmd)}")
         return False
 
     print("Deployment destroyed")
     return True
 
 def main(args: argparse.Namespace) -> None:
+    work_dir = tempfile.mkdtemp(prefix="cleanup-build-")
     print('Downloading tgz file')
-    tgz_file = cp_from_gcs(args.gcs_tar_path, ".", args.project_id)
+    tgz_file = cp_from_gcs(args.gcs_tar_path, work_dir, args.project_id)
 
     print('Extracting tgz file')
     deployment_folder, _ = os.path.splitext(tgz_file)
-    unpack_tgz(tgz_file, os.path.dirname(tgz_file))
+    unpack_tgz(tgz_file, work_dir)
 
     print('Destroying deployment')
     if destroy(deployment_folder):
         print('Cleaning up')
-        os.remove(tgz_file)
-        shutil.rmtree(deployment_folder)
+        shutil.rmtree(work_dir)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

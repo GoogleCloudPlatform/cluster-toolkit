@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -48,6 +48,7 @@ const (
 
 	gcsFuseGatewayPrefix   = "gcluster-gcsfuse"
 	filestoreGatewayPrefix = "gcluster-filestore"
+	filestorePrefix        = "filestore://"
 
 	// gcsFuseCSIDriver is the Cloud Storage FUSE CSI driver name.
 	gcsFuseCSIDriver = "gcsfuse.csi.storage.gke.io"
@@ -249,7 +250,7 @@ func logGCSFuseInspectWarning(resourceKind, name, pvcName string, err error) {
 // CloudMountResources builds the volume and gateway PV/PVC manifest for a filestore:// mount or a gs:// mount
 // with a storage profile.
 func (c *gkeCloudMounts) CloudMountResources(sm *k8s.StorageManager, pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
-	if strings.HasPrefix(pm.Src, "filestore://") {
+	if strings.HasPrefix(pm.Src, filestorePrefix) {
 		return c.generateFilestoreResources(sm, pm, idx, job, state)
 	}
 	return c.generateGCSFuseProfileResources(sm, pm, idx, job, state)
@@ -257,7 +258,7 @@ func (c *gkeCloudMounts) CloudMountResources(sm *k8s.StorageManager, pm k8s.Pars
 
 func (c *gkeCloudMounts) generateFilestoreResources(sm *k8s.StorageManager, pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
 	src := pm.Src
-	trimmed := strings.TrimPrefix(src, "filestore://")
+	trimmed := strings.TrimPrefix(src, filestorePrefix)
 	trimmed = strings.TrimRight(trimmed, "/")
 	instanceOrIP, rawShare, ok := strings.Cut(trimmed, "/")
 
@@ -266,8 +267,9 @@ func (c *gkeCloudMounts) generateFilestoreResources(sm *k8s.StorageManager, pm k
 	}
 
 	share := strings.TrimLeft(rawShare, "/")
-	if share == "" {
-		return k8s.MountInfo{}, "", fmt.Errorf("invalid filestore mount %q: share name is missing. Expected format: filestore://<instance_or_ip>/<share_name>", src)
+
+	if err := sm.CheckNFSPVCreatePermission(pm.Src, job.DryRunManifest != ""); err != nil {
+		return k8s.MountInfo{}, "", err
 	}
 
 	cleanHost := strings.TrimPrefix(strings.TrimRight(instanceOrIP, "]"), "[")
@@ -279,8 +281,7 @@ func (c *gkeCloudMounts) generateFilestoreResources(sm *k8s.StorageManager, pm k
 	}
 	capacityStr := fmt.Sprintf("%dGi", capacityGb)
 
-	pvcName := fmt.Sprintf("%s-%s-%s", filestoreGatewayPrefix, resolvedName, share)
-	pvcName = k8s.TruncatePVCName(k8s.SanitizePVCName(pvcName), k8s.MaxGeneratedPVCNameLength)
+	pvcName := filestoreGatewayPVCName(resolvedName, share)
 
 	params := k8s.NFSGatewayTemplateParams{
 		PVCName:               pvcName,
@@ -297,6 +298,18 @@ func (c *gkeCloudMounts) generateFilestoreResources(sm *k8s.StorageManager, pm k
 		return k8s.MountInfo{}, "", err
 	}
 	return info, pvYAML, nil
+}
+
+// filestoreGatewayPVCName preserves legacy gcluster-filestore-<instance>-<share> names when within
+// the DNS budget so existing bound gateways stay compatible, and falls back to ShortenWithDigest on truncation.
+func filestoreGatewayPVCName(resolvedName, share string) string {
+	prefix := filestoreGatewayPrefix + "-"
+	budget := k8s.MaxGeneratedPVCNameLength - len(prefix)
+	name := k8s.SanitizePVCName(resolvedName + "-" + share)
+	if len(name) > budget {
+		name = k8s.ShortenWithDigest(name, resolvedName+"/"+share, budget)
+	}
+	return k8s.SanitizePVCName(prefix + name)
 }
 
 // gcsFuseGatewayPVCName builds the deterministic PVC name for a (bucket, profile, spec) gateway.
@@ -651,14 +664,32 @@ var multiRegionRegionPrefixes = map[string][]string{
 	"ASIA": {"asia-"},
 }
 
-func (c *gkeCloudMounts) ValidateCloudMounts(sm *k8s.StorageManager, projectID, firstGCSMount, firstFilestoreMount string) error {
+func (c *gkeCloudMounts) CloudMountSchemes() []string {
+	return []string{k8s.GCSPrefix, filestorePrefix}
+}
+
+func (c *gkeCloudMounts) ValidateCloudMounts(sm *k8s.StorageManager, projectID string, cloudMounts []string) error {
+	var firstGCSMount, firstFilestoreMount string
+	for _, src := range cloudMounts {
+		switch {
+		case strings.HasPrefix(src, k8s.GCSPrefix) && firstGCSMount == "":
+			firstGCSMount = src
+		case strings.HasPrefix(src, filestorePrefix) && firstFilestoreMount == "":
+			firstFilestoreMount = src
+		}
+	}
+	if firstGCSMount == "" && firstFilestoreMount == "" {
+		return nil
+	}
 	if c.effectiveProjectID(projectID) == "" {
 		return k8s.CloudMountUnsupportedError(cmp.Or(firstGCSMount, firstFilestoreMount), "requires a GCP project (--project)")
 	}
-	if firstGCSMount == "" {
-		return nil
+	if firstGCSMount != "" {
+		if err := c.validateGCSFuseCSIDriver(sm, firstGCSMount); err != nil {
+			return err
+		}
 	}
-	return c.validateGCSFuseCSIDriver(sm, firstGCSMount)
+	return sm.CheckNFSPVCreatePermission(firstFilestoreMount, false)
 }
 
 func (g *GKEOrchestrator) customTemplatesPath(job orchestrator.JobDefinition) string {

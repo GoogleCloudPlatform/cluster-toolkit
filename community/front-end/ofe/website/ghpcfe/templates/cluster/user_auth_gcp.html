@@ -16,8 +16,6 @@
 
 {% extends "base_generic.html" %}
 {% block extrameta %}
-{% load static %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
 <script>
 
 function startAuth() {
@@ -80,7 +78,7 @@ function startAuth() {
                 url: "{% url 'backend-user-gcp-auth' cluster.id %}",
                 data: newData,
                 dataType: "json",
-                headers: {'X-CSRFToken': $.cookie("csrftoken")},
+                headers: {'X-CSRFToken': getCookie("csrftoken")},
                 success: function(data, status, xhr) {
                     status_text.innerText = "Sent Verification Code";
                     pollForComplete();

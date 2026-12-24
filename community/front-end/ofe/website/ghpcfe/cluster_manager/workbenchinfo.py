@@ -313,7 +313,6 @@ EOF
                 encoding="utf-8",
             ) as infile:
                 for line in infile:
-                    print(line)
                     f.write(line)
 
                 f.write("\n")
@@ -378,9 +377,9 @@ wb_startup_script_bucket = "{self.config["server"]["gcs_bucket"]}"
             )
         except subprocess.CalledProcessError as cpe:
             if cpe.stdout:
-                print(cpe.stdout.decode("utf-8"))
+                logger.info("TF stdout:\n%s\n", cpe.stdout.decode("utf-8"))
             if cpe.stderr:
-                print(cpe.stderr.decode("utf-8"))
+                logger.info("TF stderr:\n%s\n", cpe.stderr.decode("utf-8"))
             self.workbench.status = "e"
             self.workbench.save()
             raise

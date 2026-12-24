@@ -15,11 +15,8 @@
 -->
 
 {% extends "base_generic.html" %}
-{% load static %}
 
 {% block extrameta %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
-
 <script>
 function setLimits() {
     var limits = {
@@ -74,7 +71,7 @@ function updatePricing() {
             url: "{% url 'api-pricing-list' %}" + partition_id,
             type: "GET",
             dataType: "json",
-            headers: {'X-CSRFToken': $.cookie("csrftoken")}
+            headers: {'X-CSRFToken': getCookie("csrftoken")}
         });
     }
 
