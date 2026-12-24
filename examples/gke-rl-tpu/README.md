@@ -12,7 +12,15 @@ The blueprint configures:
 
 ## Node pools
 
-The capacities below reflect the starting values in [`gke-rl-tpu.yaml`](gke-rl-tpu.yaml) and [`gke-rl-tpu-deployment.yaml`](gke-rl-tpu-deployment.yaml). Update them in the deployment file to match your workload and quota.
+Distributed RL separates the loop into three roles so training, inference rollouts, and coordination run concurrently on isolated node pools:
+
+* **Trainer (`trainer-pool`):** updates model weights from completed rollouts and stays dedicated to training steps.
+* **Rollout workers (`rollout-pool-0`, `rollout-pool-1`):** generate trajectories via inference in parallel. Each slice is its own node pool so rollout capacity scales independently of the trainer.
+* **Orchestrator and Pathways head (`cpu-np`):** coordinates the RL loop and hosts the Pathways head pod when using Pathways, autoscaled from 0 when idle.
+
+The blueprint is framework-agnostic; for example, it can back JAX-native RL post-training libraries such as [Tunix](https://github.com/google/tunix) ([docs](https://tunix.readthedocs.io/)), which uses separate trainer and rollout engines for algorithms like PPO, GRPO, and async or multi-turn agentic RL.
+
+The table below shows the starting values in [`gke-rl-tpu.yaml`](gke-rl-tpu.yaml) and [`gke-rl-tpu-deployment.yaml`](gke-rl-tpu-deployment.yaml). Update them in the deployment file to match your workload and quota.
 
 | Role | Node pool | Node label | Kueue flavor | Starting configuration |
 | --- | --- | --- | --- | --- |
