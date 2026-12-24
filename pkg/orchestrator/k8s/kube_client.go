@@ -17,6 +17,7 @@ package k8s
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/logging"
@@ -25,6 +26,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -684,6 +686,34 @@ func (d *DefaultKubeClient) ResolveGVR(gvk schema.GroupVersionKind) (schema.Grou
 		GroupKind:        gvk.GroupKind(),
 		SearchedVersions: []string{gvk.Version},
 	}
+}
+
+func trimAPIGroupVersion(groupVersion string) string {
+	return strings.TrimFunc(groupVersion, func(r rune) bool {
+		return r == '/' || unicode.IsSpace(r)
+	})
+}
+
+func isJSONObject(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed))
+}
+
+// hasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
+// via the non-privileged API discovery endpoint (implements k8s.apiGroupChecker).
+func (c *Client) hasAPIGroupVersion(groupVersion string) (bool, error) {
+	gv := trimAPIGroupVersion(groupVersion)
+	if gv == "" {
+		return false, nil
+	}
+	kc, err := c.RequireKubeClient()
+	if err != nil {
+		if errors.Is(err, errKubeClientUninitialized) {
+			return false, fmt.Errorf("internal error: refusing to query Kubernetes API group %q without an explicit --context", gv)
+		}
+		return false, fmt.Errorf("failed to query Kubernetes API group %q: %w", gv, err)
+	}
+	return kc.HasAPIGroupVersion(context.Background(), gv)
 }
 
 // HasAPIGroupVersion probes /apis/<groupVersion> using discClient's shared *rest.RESTClient.

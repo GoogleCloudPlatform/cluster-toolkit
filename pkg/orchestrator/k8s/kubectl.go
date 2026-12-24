@@ -15,8 +15,6 @@
 package k8s
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/orchestrator"
@@ -25,7 +23,6 @@ import (
 	"os/exec"
 	"strings"
 	"time"
-	"unicode"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -117,34 +114,6 @@ func (c *Client) KubectlWithTimeout(timeout time.Duration, args ...string) shell
 // kubectlStream streams kubectl output against the context set via SetContext or configureK8sContext.
 func (c *Client) kubectlStream(args ...string) error {
 	return c.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(c.KubeContext, args)...)
-}
-
-func trimAPIGroupVersion(groupVersion string) string {
-	return strings.TrimFunc(groupVersion, func(r rune) bool {
-		return r == '/' || unicode.IsSpace(r)
-	})
-}
-
-// hasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
-// via the non-privileged API discovery endpoint (implements k8s.apiGroupChecker).
-func (c *Client) hasAPIGroupVersion(groupVersion string) (bool, error) {
-	gv := trimAPIGroupVersion(groupVersion)
-	if gv == "" {
-		return false, nil
-	}
-	if c.needsDynamicClientInit() && strings.TrimSpace(c.KubeContext) == "" {
-		return false, fmt.Errorf("internal error: refusing to query Kubernetes API group %q without an explicit --context", gv)
-	}
-	kc, err := c.RequireKubeClient()
-	if err != nil {
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: %w", gv, err)
-	}
-	return kc.HasAPIGroupVersion(context.Background(), gv)
-}
-
-func isJSONObject(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed))
 }
 
 func (d *defaultExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {

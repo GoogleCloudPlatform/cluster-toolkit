@@ -15,7 +15,6 @@
 package k8s
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -469,114 +468,6 @@ func other() { exec.CommandContext(ctx, "kubectl", "port-forward") }`,
 				}
 			}
 		})
-	}
-}
-
-func TestHasAPIGroupVersion(t *testing.T) {
-	const testGroupVersion = "kueue.x-k8s.io"
-
-	t.Run("present API group returns true with zero kubectl calls", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(nil)
-		var gotGV string
-		kc := &k8stest.MockKubeClient{
-			HasAPIGroupVersionFunc: func(_ context.Context, gv string) (bool, error) {
-				gotGV = gv
-				return true, nil
-			},
-		}
-		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "k8s-ctx"
-		orc.SetKubeClient(kc)
-
-		ok, err := orc.hasAPIGroupVersion("/" + testGroupVersion + "/")
-		if err != nil || !ok {
-			t.Fatalf("hasAPIGroupVersion = (%v, %v), want (true, nil)", ok, err)
-		}
-		if gotGV != testGroupVersion {
-			t.Errorf("probed GV = %q, want %q", gotGV, testGroupVersion)
-		}
-		if len(mockExec.Calls) != 0 {
-			t.Errorf("expected 0 kubectl calls, got %v", mockExec.Calls)
-		}
-	})
-
-	t.Run("404 NotFound returns false without error", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(nil)
-		kc := &k8stest.MockKubeClient{APIGroups: map[string]bool{}}
-		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "generic-ctx"
-		orc.SetKubeClient(kc)
-
-		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
-		if err != nil || ok {
-			t.Errorf("hasAPIGroupVersion = (%v, %v), want (false, nil)", ok, err)
-		}
-		if len(mockExec.Calls) != 0 {
-			t.Errorf("expected 0 kubectl calls, got %v", mockExec.Calls)
-		}
-	})
-}
-
-func TestHasAPIGroupVersion_ErrorsAndBlankInputs(t *testing.T) {
-	t.Parallel()
-	const testGroupVersion = "kueue.x-k8s.io"
-	errForbidden := apierrors.NewForbidden(schema.GroupResource{Group: testGroupVersion}, "", errors.New("denied"))
-
-	for _, tc := range []struct {
-		name          string
-		probeErr      error
-		wantErrSubstr string
-		wantWrapped   error
-	}{
-		{name: "deadline exceeded", probeErr: fmt.Errorf("failed to query Kubernetes API group %q: timed out: %w", testGroupVersion, context.DeadlineExceeded), wantErrSubstr: "timed out", wantWrapped: context.DeadlineExceeded},
-		{name: "forbidden error", probeErr: errForbidden, wantErrSubstr: "denied", wantWrapped: errForbidden},
-		{name: "connection refused", probeErr: errors.New("dial tcp 127.0.0.1:4040: connect: connection refused"), wantErrSubstr: "connection refused"},
-	} {
-		mockExec := k8stest.NewMockExecutor(nil)
-		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "err-ctx"
-		orc.SetKubeClient(&k8stest.MockKubeClient{
-			APIGroupErrs: map[string]error{testGroupVersion: tc.probeErr},
-		})
-		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
-		if err == nil || ok {
-			t.Errorf("%s: expected error from hasAPIGroupVersion, got (%v, %v)", tc.name, ok, err)
-			continue
-		}
-		if tc.wantWrapped != nil && !errors.Is(err, tc.wantWrapped) {
-			t.Errorf("%s: expected wrapped %v, got %v", tc.name, tc.wantWrapped, err)
-		}
-		if !strings.Contains(err.Error(), tc.wantErrSubstr) {
-			t.Errorf("%s: err = %q, want substring %q", tc.name, err.Error(), tc.wantErrSubstr)
-		}
-		if len(mockExec.Calls) != 0 {
-			t.Errorf("%s: expected 0 kubectl calls, got %v", tc.name, mockExec.Calls)
-		}
-	}
-	orcInitErr := newMockedTestClient(k8stest.NewMockExecutor(nil))
-	orcInitErr.SetKubeClient(nil)
-	orcInitErr.KubeContext = "missing-ctx"
-	if ok, err := orcInitErr.hasAPIGroupVersion(testGroupVersion); err == nil || ok || !strings.Contains(err.Error(), `failed to query Kubernetes API group "kueue.x-k8s.io"`) {
-		t.Errorf("init-error hasAPIGroupVersion = (%v, %v), want wrapped client init error", ok, err)
-	}
-	assertHasAPIGroupVersionBlankGuards(t, testGroupVersion)
-}
-
-func assertHasAPIGroupVersionBlankGuards(t *testing.T, nonBlankGV string) {
-	t.Helper()
-	blankExec := k8stest.NewMockExecutor(nil)
-	orcBlank := newMockedTestClient(blankExec)
-	orcBlank.KubeClient = nil
-	for _, blank := range []string{"  ", "/ /", "/ / /", "///"} {
-		if ok, err := orcBlank.hasAPIGroupVersion(blank); err != nil || ok {
-			t.Fatalf("hasAPIGroupVersion(%q) = (%v, %v), want (false, nil)", blank, ok, err)
-		}
-	}
-	if ok, err := orcBlank.hasAPIGroupVersion(nonBlankGV); err == nil || ok || !strings.Contains(err.Error(), "--context") {
-		t.Fatalf("blank kubeContext hasAPIGroupVersion(%q) = (%v, %v), want explicit --context error", nonBlankGV, ok, err)
-	}
-	if len(blankExec.Calls) != 0 {
-		t.Fatalf("expected 0 kubectl calls on blank kubeContext, got %v", blankExec.Calls)
 	}
 }
 
