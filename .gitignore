@@ -3,6 +3,8 @@
 # Built Binary
 ghpc
 gcluster
+# Written by tools/third_party_notices.py for release bundles and wheels.
+/THIRD_PARTY_NOTICES.txt
 # Expand artifact
 expanded.yaml
 # macOS Desktop Services Store
