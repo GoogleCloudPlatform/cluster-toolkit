@@ -1703,7 +1703,7 @@ blueprints:
   - id: rollout-pool
     source: modules/compute/gke-node-pool
     use: [gke-tpu-7x-cluster, node_pool_service_account, rollout_policy]
-    settings: [auto_upgrade, disk_type, enable_dranet, kubernetes_labels, machine_type, name, num_slices, zones]
+    settings: [auto_upgrade, disk_type, enable_dranet, kubernetes_labels, machine_type, name, num_slices, placement_policy, zones]
   - id: workload-manager-install
     source: modules/management/kubectl-apply
     use: [gke-tpu-7x-cluster]

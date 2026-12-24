@@ -101,6 +101,7 @@ deployment_groups:
     source: modules/project/service-account
     settings:
       name: gke-wl-sa
+      # Grant roles/storage.objectUser per workload bucket (not project-wide storage.admin).
       project_roles:
       - logging.logWriter
       - monitoring.metricWriter
@@ -161,6 +162,8 @@ deployment_groups:
       google_container_node_pool:
       # GKE sets this on TPU nodes. Removing it on a redeploy would recreate them.
       - node_config[0].kubelet_config[0].topology_manager
+      # Don't upgrade TPU nodes on redeploy after a GKE control-plane patch auto-upgrade.
+      - version
     outputs: [instructions, node_pool_names]
 
   - id: rollout_policy
@@ -177,6 +180,12 @@ deployment_groups:
     source: modules/compute/gke-node-pool
     use: [gke-tpu-7x-cluster, node_pool_service_account, rollout_policy]
     settings:
+      # Share trainer_policy when topologies match so gcluster job submit doesn't pick
+      # the wrong policy label on multi-host slices.
+      placement_policy:
+        type: COMPACT
+        name: "$(vars.rollout_tpu_topology == vars.trainer_tpu_topology ? trainer_policy.placement_policy.name : rollout_policy.placement_policy.name)"
+        tpu_topology: $(vars.rollout_tpu_topology)
       num_slices: $(vars.rollout_num_slices)
       name: rollout-pool
       disk_type: hyperdisk-balanced
@@ -190,6 +199,8 @@ deployment_groups:
       google_container_node_pool:
       # GKE sets this on TPU nodes. Removing it on a redeploy would recreate them.
       - node_config[0].kubelet_config[0].topology_manager
+      # Don't upgrade TPU nodes on redeploy after a GKE control-plane patch auto-upgrade.
+      - version
     outputs: [instructions, node_pool_names]
 
   - id: workload-manager-install

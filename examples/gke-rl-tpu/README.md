@@ -68,7 +68,27 @@ The blueprint creates:
 
 ## Run workloads
 
-Submit jobs to the `user-queue` queue, and use the node label of each role to select its node pool. For more information, see the [`gcluster job` guide](../../docs/gcluster_job_guide.md).
+Before running Pathways or checkpointing jobs, grant `roles/storage.objectUser` on your workload bucket (not the Terraform state bucket):
+
+```bash
+gcloud storage buckets add-iam-policy-binding gs://WORKLOAD_BUCKET \
+  --member="serviceAccount:DEPLOYMENT_NAME-gke-wl-sa@PROJECT_ID.iam.gserviceaccount.com" \
+  --role="roles/storage.objectUser" \
+  --condition=None
+# Also required when running TPU or Pathways jobs without --service-account (hostNetwork: true):
+gcloud storage buckets add-iam-policy-binding gs://WORKLOAD_BUCKET \
+  --member="serviceAccount:DEPLOYMENT_NAME-gke-np-sa@PROJECT_ID.iam.gserviceaccount.com" \
+  --role="roles/storage.objectUser" \
+  --condition=None
+```
+
+Pass `--queue user-queue` and `--node-constraint KEY=VALUE` on every job so Kueue admits it to the intended role's flavor (unconstrained TPU jobs match `trainer-flavor` first):
+
+* **Trainer (single-slice or Pathways):** `--queue user-queue --node-constraint rl-role=trainer` (with `--pathways`, `pathways-head` targets `cpu-np` automatically while `--node-constraint` places TPU workers on `trainer-pool`).
+* **Rollout workers:** `--queue user-queue --node-constraint rl-role=rollout`
+* **CPU orchestrator:** `--queue user-queue --compute-type n4-standard-64 --node-constraint cloud.google.com/gke-nodepool=cpu-np`
+
+For full `gcluster job submit` options, see the [`gcluster job` guide](../../docs/gcluster_job_guide.md).
 
 ## Clean up
 
