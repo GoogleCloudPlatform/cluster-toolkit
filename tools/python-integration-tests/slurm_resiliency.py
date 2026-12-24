@@ -35,8 +35,8 @@ class SlurmResiliencyTest(test.SlurmTest):
         controller = open_ssh(f"{cluster_name(self.deployment.deployment_name)}-controller", self.deployment)
         self.addCleanup(controller.close)
 
-        self.vm_deleted_under_running_job()
-        self.daemons_restart_after_kill(controller.ssh_client)
+        survivor = self.vm_deleted_under_running_job()
+        self.daemons_restart_after_kill(controller.ssh_client, survivor)
         self.jobs_cancelled_during_resume()
 
     def exec(self, cmd: str) -> str:
@@ -57,9 +57,9 @@ class SlurmResiliencyTest(test.SlurmTest):
         self.exec("scancel --user=$(whoami)")
         wait_until(lambda: not self.exec("squeue -h").strip(), timeout=300, what="an empty queue")
 
-    def vm_deleted_under_running_job(self):
-        """A VM deleted under a running job is marked down by slurmsync; other jobs keep running."""
-        lost, kept = self.submit("-N 1 --wrap 'sleep 900'"), self.submit("-N 1 --wrap 'sleep 900'")
+    def vm_deleted_under_running_job(self) -> str:
+        """A VM deleted under a running job is marked down by slurmsync. Returns the job on the other node."""
+        lost, kept = self.submit("-N 1 --wrap 'sleep 1800'"), self.submit("-N 1 --wrap 'sleep 1800'")
         self.wait_running(lost, kept)
         node = self.exec(f"squeue -h -j {lost} -o %N").strip()
 
@@ -73,26 +73,41 @@ class SlurmResiliencyTest(test.SlurmTest):
             lambda: "Unbacked instance" in self.exec(f"sinfo -h -N -n {node} -o %E"),
             timeout=UNBACKED_NODE_TIMEOUT, what=f"{node} to be marked down as an unbacked instance", interval=5)
         self.assertEqual(self.job_state(kept), "RUNNING", "the job on the other node did not keep running")
-        self.cancel_all()
+        try_exec(self.ssh_client, f"scancel {lost}")
+        return kept
 
-    def daemons_restart_after_kill(self, controller):
-        """slurmctld and slurmdbd come back after SIGKILL, and a running job survives."""
-        job = self.submit("-N 1 --wrap 'sleep 900'")
-        self.wait_running(job)
+    def daemons_restart_after_kill(self, controller, job: str):
+        """slurmctld and slurmdbd come back after SIGKILL, a running job survives and a new job runs.
+
+        slurmctld recovers jobs from its last saved state. A job that started on a booting node is
+        saved as still configuring until the next save (when a job is scheduled or cancelled, or
+        every 5 minutes), and a kill before that makes slurmctld launch the job a second time.
+        So the kill waits for a save that is newer than the start of the job.
+        """
+        state_dir = ssh.exec_and_check(
+            controller, "scontrol show config | awk '/^StateSaveLocation/ {print $3}'").strip()
+        started = int(self.exec(f"date -d $(squeue -h -j {job} -o %S) +%s"))
+
+        def saved() -> int:
+            times = ssh.exec_and_check(controller, f"sudo stat -c %Y {state_dir}/job_state {state_dir}/node_state")
+            return min(int(t) for t in times.split())
+
+        wait_until(lambda: saved() > started, timeout=360, what="slurmctld to save the state of the running job")
+
+        def restarts(unit: str) -> int:
+            return int(ssh.exec_and_check(controller, f"systemctl show {unit} -p NRestarts --value"))
 
         for unit in ("slurmctld", "slurmdbd"):
+            before = restarts(unit)
             log.info(f"Killing {unit}")
             ssh.exec_and_check(controller, f"sudo systemctl kill -s KILL {unit}")
-
-            def restarted() -> bool:
-                restarts = try_exec(controller, f"systemctl show {unit} -p NRestarts --value").strip()
-                active = try_exec(controller, f"systemctl is-active {unit}").strip()
-                return restarts.isdigit() and int(restarts) >= 1 and active == "active"
-
-            wait_until(restarted, timeout=120, what=f"{unit} to restart", interval=5)
+            wait_until(
+                lambda: restarts(unit) > before and try_exec(controller, f"systemctl is-active {unit}").strip() == "active",
+                timeout=120, what=f"{unit} to restart", interval=5)
 
         wait_until(lambda: "UP" in try_exec(self.ssh_client, "scontrol ping"), timeout=120, what="slurmctld to answer")
         self.exec("sacctmgr -n show cluster")
+        self.wait_running(self.submit("-N 1 --wrap 'sleep 60'"))
         self.assertEqual(self.job_state(job), "RUNNING", "the running job did not survive the restarts")
         self.cancel_all()
 
