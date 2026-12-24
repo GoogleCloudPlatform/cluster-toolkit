@@ -13,11 +13,13 @@
 # limitations under the License.
 
 {{- $normalized := replace "\r\n" "\n" .Values.upstreamManifest -}}
+{{- $hasDeployment := false -}}
 {{- range $doc := regexSplit "(?m)^---[ \t]*$" $normalized -1 }}
 {{- $trimmed := trim $doc }}
 {{- if regexMatch "(?m)^apiVersion:" $trimmed }}
 {{- if not (regexMatch "(?m)^kind:[ \t]*Namespace[ \t]*$" $trimmed) }}
 {{- if regexMatch "(?m)^kind:[ \t]*Deployment[ \t]*$" $trimmed }}
+{{- $hasDeployment = true }}
 {{- $dep := fromYaml $trimmed }}
 {{- if not (kindIs "invalid" $.Values.replicas) }}
 {{- $_ := set $dep.spec "replicas" (int $.Values.replicas) }}
@@ -46,4 +48,7 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- if not $hasDeployment }}
+{{- fail "agent_sandbox manifest contains no Deployment. Check agent_sandbox.manifest_url." }}
 {{- end }}

@@ -44,13 +44,8 @@ roleRef:
   name: sandbox-workload-client
 subjects:
 - kind: ServiceAccount
-  name: default
-  namespace: "${namespace}"
-%{ if workload_identity_sa != "" && workload_identity_sa != "default" ~}
-- kind: ServiceAccount
   name: "${workload_identity_sa}"
   namespace: "${namespace}"
-%{ endif ~}
 ---
 apiVersion: v1
 kind: ServiceAccount
