@@ -526,22 +526,22 @@ func TestCustomTemplateLoading_EmptyFileAndWarningOrder(t *testing.T) {
 }
 
 func TestHasCustomWorkloadTemplateAndQuietLoad(t *testing.T) {
-	if HasCustomWorkloadTemplate("", PathwaysJobSetTemplate) {
-		t.Error("HasCustomWorkloadTemplate(\"\") = true, want false")
+	if got, err := HasCustomWorkloadTemplate("", PathwaysJobSetTemplate); err != nil || got {
+		t.Errorf("HasCustomWorkloadTemplate(\"\") = (%v, %v), want (false, nil)", got, err)
 	}
 
 	baseOnly := t.TempDir()
 	writeCustomBase(t, baseOnly, "{{- define \"workload_labels\" -}}\nteam: platform\n{{- end -}}\n")
-	if HasCustomWorkloadTemplate(baseOnly, PathwaysJobSetTemplate) {
-		t.Error("HasCustomWorkloadTemplate(baseOnly) = true, want false when only base.tmpl exists")
+	if got, err := HasCustomWorkloadTemplate(baseOnly, PathwaysJobSetTemplate); err != nil || got {
+		t.Errorf("HasCustomWorkloadTemplate(baseOnly) = (%v, %v), want (false, nil) when only base.tmpl exists", got, err)
 	}
 
 	legacyDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(legacyDir, PathwaysJobSetTemplate), []byte("kind: JobSet\nname: {{.WorkloadName}}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if !HasCustomWorkloadTemplate(legacyDir, PathwaysJobSetTemplate) {
-		t.Error("HasCustomWorkloadTemplate(legacyDir) = false, want true")
+	if got, err := HasCustomWorkloadTemplate(legacyDir, PathwaysJobSetTemplate); err != nil || !got {
+		t.Errorf("HasCustomWorkloadTemplate(legacyDir) = (%v, %v), want (true, nil)", got, err)
 	}
 
 	snap, restore := logging.CaptureForTesting(t)
@@ -566,17 +566,18 @@ func TestHasCustomWorkloadTemplate_InvalidAndMissingPaths(t *testing.T) {
 	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
 
 	for _, tc := range []struct {
-		name string
-		dir  string
-		want bool
+		name    string
+		dir     string
+		want    bool
+		wantErr bool
 	}{
 		{name: "whitespace only", dir: "   ", want: false},
-		{name: "missing directory", dir: missingDir, want: false},
-		{name: "regular file path defers to validation", dir: regularFile, want: true},
+		{name: "missing directory returns error", dir: missingDir, want: false, wantErr: true},
+		{name: "regular file path returns error", dir: regularFile, want: false, wantErr: true},
 		{name: "padded valid custom directory", dir: " " + customDir + " ", want: true},
 	} {
-		if got := HasCustomWorkloadTemplate(tc.dir, PathwaysJobSetTemplate); got != tc.want {
-			t.Errorf("HasCustomWorkloadTemplate(%s: %q) = %v, want %v", tc.name, tc.dir, got, tc.want)
+		if got, err := HasCustomWorkloadTemplate(tc.dir, PathwaysJobSetTemplate); (err != nil) != tc.wantErr || got != tc.want {
+			t.Errorf("HasCustomWorkloadTemplate(%s: %q) = (%v, %v), want (%v, wantErr=%v)", tc.name, tc.dir, got, err, tc.want, tc.wantErr)
 		}
 	}
 }

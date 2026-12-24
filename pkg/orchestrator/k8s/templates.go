@@ -146,22 +146,29 @@ func parseTextTemplate(customDir, name string, quiet bool) (*template.Template, 
 }
 
 // HasCustomWorkloadTemplate reports whether customDir contains a custom override entry for template name.
-// Non-ENOENT stat errors and non-directory customDir paths return true so callers defer to template
-// validation rather than assuming the embedded default.
-func HasCustomWorkloadTemplate(customDir, name string) bool {
+// It returns (false, nil) when customDir is empty/whitespace or exists as a directory without name,
+// (true, nil) when name exists, and a non-nil error when customDir is missing, is not a directory,
+// or cannot be stat'd (including non-ENOENT stat errors on name).
+func HasCustomWorkloadTemplate(customDir, name string) (bool, error) {
 	dir := strings.TrimSpace(customDir)
 	if dir == "" {
-		return false
+		return false, nil
 	}
 	info, err := os.Stat(dir)
 	if err != nil {
-		return !os.IsNotExist(err)
+		return false, fmt.Errorf("custom template directory %q (--gke-custom-templates-path) could not be accessed: %w", dir, err)
 	}
 	if !info.IsDir() {
-		return true
+		return false, fmt.Errorf("custom template path %q (--gke-custom-templates-path) is not a directory", dir)
 	}
-	_, err = os.Stat(filepath.Join(dir, name))
-	return err == nil || !os.IsNotExist(err)
+	localFile := filepath.Join(dir, name)
+	if _, err := os.Stat(localFile); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("custom template %q could not be accessed: %w", localFile, err)
+	}
+	return true, nil
 }
 
 // LoadWorkloadTemplate parses the workload template name together with the base.tmpl blocks it renders via

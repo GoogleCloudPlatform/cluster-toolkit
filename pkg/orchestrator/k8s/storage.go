@@ -931,7 +931,7 @@ func (sm *StorageManager) collectClusterMountTargets(rawMounts []string) (pvcReq
 			return nil, nil, "", parseErr
 		}
 		switch {
-				case strings.HasPrefix(pm.Src, nfsPrefix):
+		case strings.HasPrefix(pm.Src, nfsPrefix):
 			if firstNFS == "" {
 				firstNFS = pm.Src
 			}

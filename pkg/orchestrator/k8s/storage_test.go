@@ -936,6 +936,10 @@ func (s *stubCustomCloudMounts) StorageProfilePreflight(_ *StorageManager, _ []s
 	return nil
 }
 
+func (s *stubCustomCloudMounts) EffectiveWorkloadNodes(_ orchestrator.JobDefinition) (int, string, string, bool) {
+	return 0, "", "", false
+}
+
 func TestStorageManager_CustomCloudMountsValidateAndDispatch(t *testing.T) {
 	mockExec := k8stest.NewMockExecutor(nil)
 	cloud := &stubCustomCloudMounts{schemes: []string{"s3://"}}

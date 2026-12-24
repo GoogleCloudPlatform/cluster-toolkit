@@ -571,21 +571,10 @@ func validatePathwaysMountTargetFlags() error {
 	if len(volumeStr) == 0 || pathways.RunsWorkloadContainer() || pathways.HasColocatedSidecar() {
 		return nil
 	}
-	if shouldDeferCustomPathwaysTemplateCheck(gkeCustomTemplatesPath) {
+	if has, err := k8s.HasCustomWorkloadTemplate(gkeCustomTemplatesPath, k8s.PathwaysJobSetTemplate); err != nil || has {
 		return nil
 	}
 	return pathways.NoMountTargetError()
-}
-
-func shouldDeferCustomPathwaysTemplateCheck(customDir string) bool {
-	dir := strings.TrimSpace(customDir)
-	if dir == "" {
-		return false
-	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return true
-	}
-	return k8s.HasCustomWorkloadTemplate(dir, k8s.PathwaysJobSetTemplate)
 }
 
 // validateDeploySPSFlags rejects flags that have no effect on an SPS instance, which runs no workload.

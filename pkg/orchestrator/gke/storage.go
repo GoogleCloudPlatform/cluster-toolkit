@@ -719,16 +719,16 @@ func (g *GKEOrchestrator) resolvePathwaysMountTargets(job orchestrator.JobDefini
 	defaultHead := inClusterSPS || job.Pathways.RunsWorkloadContainer()
 	defaultWorker := !inClusterSPS && job.Pathways.HasColocatedSidecar()
 	customDir := g.customTemplatesPath(job)
-	if !k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
+	hasCustom, err := k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate)
+	if err == nil && !hasCustom {
 		return pathwaysMountTargets{head: defaultHead, worker: defaultWorker}
 	}
-	headAttaches, workerAttaches, ok := probeCustomPathwaysMountTargets(customDir, job)
+	var headAttaches, workerAttaches, ok bool
+	if err == nil {
+		headAttaches, workerAttaches, ok = probeCustomPathwaysMountTargets(customDir, job)
+	}
 	if !ok {
-		return pathwaysMountTargets{
-			head:        true,
-			worker:      true,
-			customExtra: !defaultHead || !defaultWorker,
-		}
+		headAttaches, workerAttaches = true, true
 	}
 	return pathwaysMountTargets{
 		head:        headAttaches,
@@ -746,10 +746,8 @@ func (g *GKEOrchestrator) validatePathwaysMountTargets(job orchestrator.JobDefin
 	if targets.head || (!inClusterSPS && targets.worker) {
 		return nil
 	}
-	customDir := g.customTemplatesPath(job)
-	hasDefaultTarget := inClusterSPS || job.Pathways.RunsWorkloadContainer() || job.Pathways.HasColocatedSidecar()
-	if hasDefaultTarget && k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
-		return fmt.Errorf("custom %s in %q attaches --mount volumes to no pod; render .VolumesYAML or re-extract with '%s'", k8s.PathwaysJobSetTemplate, customDir, k8s.TemplateExtractCmd)
+	if inClusterSPS || job.Pathways.RunsWorkloadContainer() || job.Pathways.HasColocatedSidecar() {
+		return fmt.Errorf("custom %s in %q attaches --mount volumes to no pod; render .VolumesYAML or re-extract with '%s'", k8s.PathwaysJobSetTemplate, g.customTemplatesPath(job), k8s.TemplateExtractCmd)
 	}
 	return job.Pathways.NoMountTargetError()
 }

@@ -746,7 +746,11 @@ func warnPathwaysUserVolumes(workerTmpl, headTmpl *corev1.PodTemplateSpec, data 
 			subject, effect := describePathwaysUserVolumeImpact(hasVols, hasGCSFuse, intentionallyMounted)
 			note := ""
 			if intentionallyMounted {
-				note = "Ignore this if you intentionally mount user volumes on worker pods without a colocated Python sidecar. "
+				if data.GCSFuseEnabled && !hasGCSFuse {
+					note = "GCSFuseEnabled is true, but the worker pod is missing annotation gke-gcsfuse/volumes: \"true\", so GKE Cloud Storage FUSE volumes will fail to mount in ContainerCreating; render gke-gcsfuse/volumes: \"true\" when .GCSFuseEnabled is set. "
+				} else {
+					note = "Ignore this if you intentionally mount user volumes on worker pods without a colocated Python sidecar. "
+				}
 			}
 			logging.Warn("The rendered Pathways worker pod declares %s without --pathways-colocated-python-sidecar-image; this %s on TPU worker hosts. %s%s", subject, effect, note, pathwaysTemplateExtractHint)
 			warned = true
@@ -877,7 +881,7 @@ func warnPathwaysWorkerArgsEnvUnmountedPaths(workerTmpl *corev1.PodTemplateSpec,
 		logging.Warn("--pathways-worker-args/--pathways-worker-env references --mount path(s) %s, which are not mounted on container \"pathways-worker\" even though --pathways-colocated-python-sidecar-image is set (pathways-worker will write to container-local storage instead). Render .VolumeMountsYAML on pathways-worker in your custom pathways_jobset.tmpl. %s", joined, pathwaysTemplateExtractHint)
 		return true
 	}
-	logging.Warn("--pathways-worker-args/--pathways-worker-env references --mount path(s) %s, which are not mounted on TPU worker pods unless --pathways-colocated-python-sidecar-image is set (pathways-worker will write to container-local storage instead). To mount user volumes on worker pods without a colocated sidecar, customize pathways_jobset.tmpl via --gke-custom-templates-path.", joined)
+	logging.Warn("--pathways-worker-args/--pathways-worker-env references --mount path(s) %s, which are not mounted on TPU worker pods unless --pathways-colocated-python-sidecar-image is set (pathways-worker will write to container-local storage instead). To mount user volumes on worker pods without a colocated sidecar, customize pathways_jobset.tmpl via --gke-custom-templates-path and ungate .VolumesYAML, pathways-worker's .VolumeMountsYAML, and (for GCS FUSE mounts) gke-gcsfuse/volumes: \"true\" on the worker pod.", joined)
 	return true
 }
 

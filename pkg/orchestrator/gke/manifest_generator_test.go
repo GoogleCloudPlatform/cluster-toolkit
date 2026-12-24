@@ -7025,6 +7025,19 @@ func TestWarnPathwaysUserVolumes_TailoredWording(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"gke-gcsfuse/volumes": "true"}},
 		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "pathways-worker"}}},
 	}
+	mountedWorkerNoGCSFuse := &corev1.PodTemplateSpec{
+		Spec: corev1.PodSpec{
+			Volumes: []corev1.Volume{{Name: "vol-0"}},
+			Containers: []corev1.Container{{
+				Name:         "pathways-worker",
+				VolumeMounts: []corev1.VolumeMount{{Name: "vol-0", MountPath: "/dump"}},
+			}},
+		},
+	}
+	mountedWorkerWithGCSFuse := &corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"gke-gcsfuse/volumes": "true"}},
+		Spec:       mountedWorkerNoGCSFuse.Spec,
+	}
 	for _, tc := range []struct {
 		name       string
 		worker     *corev1.PodTemplateSpec
@@ -7047,6 +7060,20 @@ func TestWarnPathwaysUserVolumes_TailoredWording(t *testing.T) {
 			data:       k8s.JobSetTemplateData{GCSFuseEnabled: true, PathwaysWorkersEnabled: true},
 			wantSubs:   []string{"pathways-head pod declares gke-gcsfuse/volumes without a workload container; this spawns unused GCS FUSE sidecars", "worker pod declares gke-gcsfuse/volumes without --pathways-colocated-python-sidecar-image; this spawns unused GCS FUSE sidecars"},
 			forbidSubs: []string{"user --mount volumes", "attaches", "Ignore this"},
+		},
+		{
+			name:       "mounted worker with GCSFuseEnabled and missing annotation warns instead of ignoring",
+			worker:     mountedWorkerNoGCSFuse,
+			data:       k8s.JobSetTemplateData{VolumesYAML: volsYAML, GCSFuseEnabled: true, PathwaysWorkloadEnabled: true, PathwaysWorkersEnabled: true},
+			wantSubs:   []string{`missing annotation gke-gcsfuse/volumes: "true"`, "ContainerCreating", "when .GCSFuseEnabled is set"},
+			forbidSubs: []string{"Ignore this"},
+		},
+		{
+			name:       "mounted worker with GCSFuseEnabled and annotation keeps intentional escape hatch note",
+			worker:     mountedWorkerWithGCSFuse,
+			data:       k8s.JobSetTemplateData{VolumesYAML: volsYAML, GCSFuseEnabled: true, PathwaysWorkloadEnabled: true, PathwaysWorkersEnabled: true},
+			wantSubs:   []string{"Ignore this if you intentionally mount user volumes on worker pods without a colocated Python sidecar."},
+			forbidSubs: []string{"missing annotation"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -7127,7 +7154,7 @@ spec:
 			mounts:      []string{"gs://my-bucket;/dump;rw"},
 			workerArgs:  "--xla_dump_to=/dump",
 			wantWarn:    true,
-			wantSubstrs: []string{`"/dump"`, "--pathways-colocated-python-sidecar-image", "--gke-custom-templates-path"},
+			wantSubstrs: []string{`"/dump"`, "--pathways-colocated-python-sidecar-image", "--gke-custom-templates-path", ".VolumesYAML", ".VolumeMountsYAML", `gke-gcsfuse/volumes: "true"`},
 		},
 		{
 			name:        "worker args mentioning file URI mount path without sidecar warns",

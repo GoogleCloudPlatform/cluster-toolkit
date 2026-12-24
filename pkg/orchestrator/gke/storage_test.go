@@ -3932,6 +3932,9 @@ spec:
 				orc.client.CustomTemplatesPath = tc.customDir
 				orc.client.KubeClient = pvcKubeClientFromJSON(t, "default", "train-pvc", rwoJSON)
 				sm := orc.newStorageManager()
+				if err := orc.validatePathwaysMountTargets(tc.job); err != nil {
+					t.Fatalf("validatePathwaysMountTargets(%s) unexpected error: %v", tc.name, err)
+				}
 				if err := sm.ValidateClusterMounts(tc.job); err != nil {
 					t.Fatalf("ValidateClusterMounts(%s) unexpected error: %v", tc.name, err)
 				}
@@ -4018,9 +4021,12 @@ spec:
 		NumSlices: 2,
 		Pathways:  orchestrator.PathwaysJobDefinition{RunSPSWorkload: "my-sps"},
 	}
-	for _, dir := range []string{freshDir, spsCheckDir} {
+	for _, dir := range []string{"", freshDir, spsCheckDir} {
 		job := baseSPS
 		job.GkeCustomTemplatesPath = dir
+		if err := orc.validatePathwaysMountTargets(job); err != nil {
+			t.Errorf("validatePathwaysMountTargets(in-cluster SPS dir=%q) unexpected err = %v", dir, err)
+		}
 		if err := sm.ValidateClusterMounts(job); err != nil {
 			t.Errorf("ValidateClusterMounts(in-cluster SPS dir=%q) unexpected err = %v", dir, err)
 		}
