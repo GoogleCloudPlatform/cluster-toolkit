@@ -258,7 +258,7 @@ variable "k8s_aibom" {
 }
 
 variable "agent_sandbox" {
-  description = "Install [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) from upstream release manifests."
+  description = "Install [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) from upstream release manifests. `manifest_url` overrides `version` and `extensions`. The controller tolerates the GKE system node pool taint unless `node_selector` or `tolerations` is set. Create `Sandbox*` resources in a separate `kubectl-apply` module that uses this one, not in `apply_manifests` here, because the resource types might not exist yet."
   type = object({
     install           = optional(bool, false)
     version           = optional(string, "v1.0.15")

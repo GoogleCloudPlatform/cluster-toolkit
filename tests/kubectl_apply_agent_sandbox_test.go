@@ -15,12 +15,17 @@
 package tests
 
 import (
+	"bytes"
+	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -224,20 +229,8 @@ func buildAgentSandboxVarValue(in agentSandboxEvalInput) cty.Value {
 func agentSandboxEvalFunctions() map[string]function.Function {
 	funcs := kueuePureEvalFunctions()
 	funcs["floor"] = stdlib.FloorFunc
-	funcs["startswith"] = function.New(&function.Spec{
-		Params: []function.Parameter{{Type: cty.String}, {Type: cty.String}},
-		Type:   function.StaticReturnType(cty.Bool),
-		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-			return cty.BoolVal(strings.HasPrefix(args[0].AsString(), args[1].AsString())), nil
-		},
-	})
-	funcs["tomap"] = function.New(&function.Spec{
-		Params: []function.Parameter{{Name: "val", Type: cty.DynamicPseudoType}},
-		Type:   function.StaticReturnType(cty.Map(cty.String)),
-		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-			return stdlib.MakeToFunc(cty.Map(cty.String)).Call(args)
-		},
-	})
+	funcs["startswith"] = ctyStartsWithFunc()
+	funcs["tomap"] = stdlib.MakeToFunc(cty.Map(cty.String))
 	return funcs
 }
 
@@ -679,5 +672,165 @@ func TestKubectlApplyAgentSandboxValidationErrors(t *testing.T) {
 				t.Errorf("validation errors %q do not contain %q", joined, tc.wantSubstr)
 			}
 		})
+	}
+}
+
+func TestKubectlApplyAgentSandboxEnabledNullFields(t *testing.T) {
+	parsed := readKubectlApplyAgentSandboxHCL(t)
+	res, errs := evalAgentSandboxHCL(t, parsed, agentSandboxEvalInput{
+		install:          boolPtr(true),
+		nullNodeSelector: true,
+		nullTolerations:  true,
+		nullExtraArgs:    true,
+		nullDependencies: true,
+	})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	cfg := parseAgentSandboxConfigValues(t, res)
+	if !reflect.DeepEqual(cfg["nodeSelector"], map[string]any{}) || !reflect.DeepEqual(cfg["extraArgs"], []any{}) {
+		t.Errorf("nodeSelector = %#v, extraArgs = %#v, want both empty", cfg["nodeSelector"], cfg["extraArgs"])
+	}
+	if len(res.dependencies) != 0 {
+		t.Errorf("dependencies = %#v, want empty", res.dependencies)
+	}
+
+	res, errs = evalAgentSandboxHCL(t, parsed, agentSandboxEvalInput{
+		install:     boolPtr(true),
+		tolerations: []nvidiaDRAToleration{{operator: strPtr("Exists")}},
+	})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	want := []any{map[string]any{"operator": "Exists"}}
+	if got := parseAgentSandboxConfigValues(t, res)["tolerations"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("tolerations = %#v, want %#v", got, want)
+	}
+}
+
+// agentSandboxTemplateFuncs covers the Helm functions that the chart uses.
+func agentSandboxTemplateFuncs() template.FuncMap {
+	return template.FuncMap{
+		"replace":    func(old, repl, src string) string { return strings.ReplaceAll(src, old, repl) },
+		"regexSplit": func(re, s string, n int) []string { return regexp.MustCompile(re).Split(s, n) },
+		"regexMatch": func(re, s string) bool { return regexp.MustCompile(re).MatchString(s) },
+		"trim":       strings.TrimSpace,
+		"kindIs":     func(kind string, v any) bool { return kind == "invalid" && v == nil },
+		"int":        func(v int) int { return v },
+		"set":        func(m map[string]any, k string, v any) map[string]any { m[k] = v; return m },
+		"list":       func(v ...any) []any { return v },
+		"concat":     func(lists ...[]any) []any { return slices.Concat(lists...) },
+		"fail":       func(msg string) (string, error) { return "", errors.New(msg) },
+		"default": func(def, v any) any {
+			if v == nil {
+				return def
+			}
+			return v
+		},
+		"fromYaml": func(s string) (map[string]any, error) {
+			var m map[string]any
+			return m, yaml.Unmarshal([]byte(s), &m)
+		},
+		"toYaml": func(v any) (string, error) {
+			b, err := yaml.Marshal(v)
+			return string(b), err
+		},
+	}
+}
+
+func renderAgentSandboxChart(t *testing.T, overrides map[string]any) (map[string]map[string]any, error) {
+	t.Helper()
+	chartDir := filepath.Join(kubectlApplyModuleDir, "agent-sandbox-chart")
+	raw, err := os.ReadFile(filepath.Join(chartDir, "values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]any{}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	maps.Copy(values, overrides)
+	src, err := os.ReadFile(filepath.Join(chartDir, "templates", "manifests.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := template.Must(template.New("manifests").Funcs(agentSandboxTemplateFuncs()).Parse(string(src)))
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, map[string]any{"Values": values}); err != nil {
+		return nil, err
+	}
+	byKind := map[string]map[string]any{}
+	for _, doc := range regexp.MustCompile(`(?m)^---$`).Split(buf.String(), -1) {
+		var m map[string]any
+		if err := yaml.Unmarshal([]byte(doc), &m); err != nil {
+			t.Fatalf("rendered invalid YAML: %v\n%s", err, doc)
+		}
+		if kind, ok := m["kind"].(string); ok {
+			byKind[kind] = m
+		}
+	}
+	return byKind, nil
+}
+
+func TestAgentSandboxChartRender(t *testing.T) {
+	const upstream = `apiVersion: v1
+kind: Namespace
+metadata:
+  name: agent-sandbox-system
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-sandbox-controller
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-sandbox-controller
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+      - name: controller
+        args: ["--extensions"]
+`
+	docs, err := renderAgentSandboxChart(t, map[string]any{
+		"upstreamManifest": upstream,
+		"replicas":         2,
+		"nodeSelector":     map[string]any{"workload": "sandbox-controller"},
+		"resources":        map[string]any{"requests": map[string]any{"cpu": "2"}},
+		"extraArgs":        []any{"--test-arg"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if docs["Namespace"] != nil || docs["Service"] == nil {
+		t.Errorf("want Service kept and Namespace dropped, got %#v", docs)
+	}
+	spec := docs["Deployment"]["spec"].(map[string]any)
+	pod := spec["template"].(map[string]any)["spec"].(map[string]any)
+	container := pod["containers"].([]any)[0].(map[string]any)
+	for name, tc := range map[string]struct{ got, want any }{
+		"replicas":     {spec["replicas"], 2},
+		"nodeSelector": {pod["nodeSelector"], map[string]any{"workload": "sandbox-controller"}},
+		"resources":    {container["resources"], map[string]any{"requests": map[string]any{"cpu": "2"}}},
+		"args":         {container["args"], []any{"--extensions", "--test-arg"}},
+	} {
+		if !reflect.DeepEqual(tc.got, tc.want) {
+			t.Errorf("%s = %#v, want %#v", name, tc.got, tc.want)
+		}
+	}
+
+	docs, err = renderAgentSandboxChart(t, map[string]any{"upstreamManifest": upstream})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := docs["Deployment"]["spec"].(map[string]any)["replicas"]; got != 1 {
+		t.Errorf("null replicas should keep the upstream value 1, got %#v", got)
+	}
+
+	if _, err := renderAgentSandboxChart(t, map[string]any{"upstreamManifest": "<html>Sign in</html>"}); err == nil || !strings.Contains(err.Error(), "contains no Deployment") {
+		t.Errorf("want an error for a manifest without a Deployment, got %v", err)
 	}
 }

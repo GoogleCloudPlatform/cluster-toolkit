@@ -321,7 +321,7 @@ module "install_agent_sandbox" {
     var.system_node_pool_id != null ? [var.system_node_pool_id] : [],
     try(var.agent_sandbox.dependencies, null) != null ? var.agent_sandbox.dependencies : [],
   )
-  depends_on = [var.gke_cluster_exists]
+  depends_on = [var.gke_cluster_exists, module.configure_kueue]
 }
 
 locals {
