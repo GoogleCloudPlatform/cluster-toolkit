@@ -251,6 +251,260 @@ class TestValidateReadmeSnippets(unittest.TestCase):
                         f"{module}: {name!r} now has a default; drop it from REQUIRED_MODULE_SETTINGS",
                     )
 
+    def test_validate_community_skills_catalog_empty_passes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Non-existent community/skills/ directory passes cleanly.
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                self.assertEqual(vrs.validate_community_skills_catalog(set()), [])
+            readme = os.path.join(tmpdir, "community", "skills", "README.md")
+            os.makedirs(os.path.dirname(readme), exist_ok=True)
+            with open(readme, "w", encoding="utf-8") as f:
+                f.write("# Community Skills\n\n| Skill |\n| :--- |\n")
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog({os.path.normpath(readme)})
+            self.assertEqual(errs, [])
+
+    def test_validate_community_skills_catalog_missing_readme_fails(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.makedirs(os.path.join(tmpdir, "community", "skills"), exist_ok=True)
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog(set())
+            self.assertEqual(len(errs), 1)
+            self.assertIn("community/skills/README.md", errs[0])
+
+    def test_validate_community_skills_catalog_linked_and_unlinked(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            comm = os.path.join(tmpdir, "community", "skills")
+            readme = os.path.join(comm, "README.md")
+            skill_a = os.path.join(comm, "alpha-skill", "SKILL.md")
+            skill_b = os.path.join(comm, "beta-skill", "SKILL.md")
+            skill_c = os.path.join(comm, "gamma-skill", "SKILL.md")
+            skill_d = os.path.join(comm, "delta-skill", "SKILL.md")
+            skill_ignored = os.path.join(comm, "ignored-skill", "SKILL.md")
+            for p in (skill_a, skill_b, skill_c, skill_d, skill_ignored):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("---\nname: test\n---\n")
+            with open(readme, "w", encoding="utf-8") as f:
+                f.write(
+                    "# Community Skills\n\n"
+                    "```inline``` text on a normal line must not swallow following rows.\n\n"
+                    "| Skill | Scope |\n"
+                    "| :--- | :--- |\n"
+                    "| [`alpha-skill`](alpha-skill/SKILL.md) | Alpha |\n"
+                    "| [beta-skill](./beta-skill/SKILL.md) | Beta |\n"
+                    "| [delta-skill][delta-ref] | Delta |\n"
+                    "![gamma-skill](gamma-skill/SKILL.md)\n"
+                    "<!-- [gamma-skill](gamma-skill/SKILL.md) -->\n\n"
+                    "[delta-ref]: delta-skill/SKILL.md\n\n"
+                    "```markdown\n"
+                    "```yaml\n"
+                    "| [`gamma-skill`](gamma-skill/SKILL.md) | Spoof inside fence |\n"
+                    "```\n\n"
+                    "1. Example catalog row inside a list item:\n\n"
+                    "    ```markdown\n"
+                    "    | [`gamma-skill`](gamma-skill/SKILL.md) | Spoof inside list fence |\n"
+                    "    ```\n\n"
+                    "> ```markdown\n"
+                    "> | [`gamma-skill`](gamma-skill/SKILL.md) | Spoof inside blockquote fence |\n"
+                    "> ```\n\n"
+                    "``foo`` and `[gamma-skill](gamma-skill/SKILL.md)`\n"
+                    "`prefix [`gamma-skill`](gamma-skill/SKILL.md)\n"
+                )
+            non_ignored = {os.path.normpath(p) for p in (readme, skill_a, skill_b, skill_c, skill_d)}
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog(non_ignored)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("gamma-skill/SKILL.md", errs[0])
+
+            # Adding the real catalog row makes validation pass (ignored-skill stays skipped).
+            with open(readme, "a", encoding="utf-8") as f:
+                f.write("| [`gamma-skill`](gamma-skill/SKILL.md) | Gamma |\n")
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog(non_ignored)
+            self.assertEqual(errs, [])
+
+            # Invalid UTF-8 in community/skills/README.md fails closed cleanly.
+            with open(readme, "wb") as f:
+                f.write(b"\xff\xfe invalid utf8")
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog(non_ignored)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("failed to read file", errs[0])
+
+    def test_validate_community_skills_catalog_rejects_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            comm = os.path.join(tmpdir, "community", "skills")
+            os.makedirs(comm, exist_ok=True)
+            real_readme = os.path.join(tmpdir, "outside.md")
+            with open(real_readme, "w", encoding="utf-8") as f:
+                f.write("# Outside\n")
+            readme_link = os.path.join(comm, "README.md")
+            os.symlink(real_readme, readme_link)
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog({os.path.normpath(readme_link)})
+            self.assertEqual(len(errs), 1)
+            self.assertIn("symlink is not permitted", errs[0])
+
+            os.unlink(readme_link)
+            with open(readme_link, "w", encoding="utf-8") as f:
+                f.write("# Community Skills\n")
+            skill_dir = os.path.join(comm, "sym-skill")
+            os.makedirs(skill_dir, exist_ok=True)
+            skill_md_link = os.path.join(skill_dir, "SKILL.md")
+            os.symlink(os.path.join(tmpdir, "does-not-exist.md"), skill_md_link)
+            dir_link = os.path.join(comm, "dir-link")
+            os.symlink(tmpdir, dir_link)
+            hidden_link = os.path.join(comm, ".shared")
+            os.symlink(tmpdir, hidden_link)
+            dotfile = os.path.join(comm, ".DS_Store")
+            with open(dotfile, "w", encoding="utf-8") as f:
+                f.write("")
+            hidden_skill_md = os.path.join(comm, ".hidden-skill", "SKILL.md")
+            os.makedirs(os.path.dirname(hidden_skill_md), exist_ok=True)
+            with open(hidden_skill_md, "w", encoding="utf-8") as f:
+                f.write("---\nname: hidden-skill\n---\n")
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog(
+                    {
+                        os.path.normpath(readme_link),
+                        os.path.normpath(skill_md_link),
+                        os.path.normpath(hidden_skill_md),
+                    }
+                )
+            self.assertEqual(len(errs), 4)
+            self.assertTrue(any("dir-link: symlink is not permitted" in e for e in errs))
+            self.assertTrue(any(".shared: symlink is not permitted" in e for e in errs))
+            self.assertTrue(any("sym-skill/SKILL.md: symlink is not permitted" in e for e in errs))
+            self.assertTrue(any("missing catalog entry linking '.hidden-skill/SKILL.md'" in e for e in errs))
+
+    def test_validate_markdown_links_ignores_tilde_and_four_backtick_fences(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            md_path = os.path.join(tmpdir, "README.md")
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "# Real Heading\n\n"
+                    "~~~markdown\n"
+                    "<a id=\"fake-html-anchor\"></a>\n"
+                    "# Fake Tilde Heading\n"
+                    "[fake](does-not-exist.md)\n"
+                    "~~~\n\n"
+                    "````markdown\n"
+                    "```yaml\n"
+                    "# Fake Four-Backtick Heading\n"
+                    "[also-fake](missing.md)\n"
+                    "```\n"
+                    "````\n\n"
+                    "1. Numbered step with indented fence:\n\n"
+                    "    ```bash\n"
+                    "    # Fake Indented Heading\n"
+                    "    jq '.[0][1]' # [indented-fake](missing.md)\n"
+                    "    ```\n\n"
+                    "> ```markdown\n"
+                    "> # Fake Blockquote Heading\n"
+                    "> [quoted-fake](missing.md)\n"
+                    "> ```\n\n"
+                    "```markdown\n"
+                    "    ```\n"
+                    "[still-inside-outer-fence](missing.md)\n"
+                    "```\n\n"
+                    "``foo`` and `[inline-example](missing.md)` and ``unclosed and `[ok](missing.md)`\n"
+                )
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir), unittest.mock.patch.object(
+                vrs, "_find_markdown_files_under", return_value=[]
+            ):
+                errs = vrs.validate_markdown_links_and_cli({os.path.normpath(md_path)})
+            self.assertEqual(errs, [])
+            self.assertEqual(vrs.get_markdown_anchors(md_path), {"real-heading"})
+
+            # Valid backticked reference-link definition is preserved (not stripped to []:).
+            exists_md = os.path.join(tmpdir, "exists.md")
+            with open(exists_md, "w", encoding="utf-8") as f:
+                f.write("# Exists\n")
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write("See [`exists`][].\n\n[`exists`]: exists.md\n")
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir), unittest.mock.patch.object(
+                vrs, "_find_markdown_files_under", return_value=[]
+            ):
+                errs = vrs.validate_markdown_links_and_cli(
+                    {os.path.normpath(md_path), os.path.normpath(exists_md)}
+                )
+            self.assertEqual(errs, [])
+
+            # Broken links across multi-backtick spans, adjacent code, ref defs, and inner-backtick labels are caught.
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "> ```markdown\n"
+                    "> [quoted-only](ignored.md)\n\n"
+                    "``foo`` [broken-between](still-missing.md) ``bar``\n"
+                    "`prefix`[`adj`](adj-missing.md)\n"
+                    "[``foo `bar` ``](inner-bt-missing.md)\n"
+                    "[`refdef`]: refdef-missing.md\n"
+                )
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir), unittest.mock.patch.object(
+                vrs, "_find_markdown_files_under", return_value=[]
+            ):
+                errs = vrs.validate_markdown_links_and_cli({os.path.normpath(md_path)})
+            joined = "\n".join(errs)
+            for target in ("still-missing.md", "adj-missing.md", "inner-bt-missing.md", "refdef-missing.md"):
+                self.assertIn(target, joined)
+            self.assertEqual(len(errs), 4, errs)
+
+            # Non-exponential ReDoS sanity check on long blockquote and backtick runs.
+            redos_text = ("> " * 500 + "x\n") + (" " * 500 + "x\n") + ("`a" * 500 + "\n")
+            prose, blocks, unclosed = vrs._parse_markdown_fences(redos_text)
+            self.assertFalse(unclosed)
+            self.assertEqual(blocks, [])
+            self.assertEqual(len(prose.splitlines()), 3)
+            self.assertTrue(vrs._strip_inline_code_keep_link_labels("`a" * 500))
+            self.assertEqual(vrs._strip_block_line_prefix(">\t>foo", 2, 0), "foo")
+            self.assertEqual(vrs._strip_block_line_prefix(">\t> foo", 2, 0), "foo")
+
+    def test_validate_module_readme_snippets_checks_community_skills(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            skill_md = os.path.join(tmpdir, "community", "skills", "partner-skill", "SKILL.md")
+            os.makedirs(os.path.dirname(skill_md), exist_ok=True)
+            with open(skill_md, "w", encoding="utf-8") as f:
+                f.write(
+                    "---\nname: partner-skill\n---\n\n"
+                    "```inline``` text on a prose line.\n\n"
+                    "````markdown\n"
+                    "```bash\n"
+                    "echo ok\n"
+                    "```\n"
+                    "````\n\n"
+                    "```yaml\n"
+                    "bad: [unclosed\n"
+                    "```\n\n"
+                    "~~~yaml\n"
+                    "bad_tilde: [unclosed\n"
+                    "~~~\n\n"
+                    "````yaml\n"
+                    "bad_four: [unclosed\n"
+                    "````\n\n"
+                    "1. Indented YAML:\n\n"
+                    "    ```yaml\n"
+                    "    bad_indented: [unclosed\n"
+                    "    ```\n\n"
+                    "> ```yaml\n"
+                    "> bad_quoted: [unclosed\n"
+                    "> ```\n\n"
+                    "```yaml\n"
+                    "vars:\n"
+                    "\tproject_id: tab_indent_is_invalid_yaml\n"
+                    "```\n\n"
+                    "1. Tab-indented YAML inside list fence:\n\n"
+                    "    ```yaml\n"
+                    "    vars:\n"
+                    "    \tproject_id: tab_indent_in_list_fence\n"
+                    "    ```\n"
+                )
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_module_readme_snippets({os.path.normpath(skill_md)})
+            self.assertEqual(len(errs), 7, errs)
+            self.assertTrue(all("community/skills/partner-skill/SKILL.md" in e.replace("\\", "/") for e in errs))
+            self.assertTrue(all("invalid YAML syntax in snippet" in e for e in errs))
+
 
 if __name__ == "__main__":
     unittest.main()

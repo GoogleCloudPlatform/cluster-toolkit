@@ -17,6 +17,7 @@
 
 import glob
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -577,7 +578,7 @@ def validate_yaml_block(
 
 
 def validate_module_readme_snippets(non_ignored: set[str] | None = None) -> list[str]:
-    """Validates YAML snippets in module/blueprint READMEs, docs/**/*.md, skills/**/*.md, and os_compatibility_tests."""
+    """Validates YAML snippets in module/blueprint READMEs, docs/**/*.md, skills/**/*.md, community/skills/**/*.md, and os_compatibility_tests."""
     errors: list[str] = []
     if non_ignored is None:
         non_ignored = _get_non_ignored_repo_files()
@@ -598,7 +599,7 @@ def validate_module_readme_snippets(non_ignored: set[str] | None = None) -> list
         }
         | set(
             _find_markdown_files_under(
-                ("docs", "examples", "community/examples", "community/front-end", "skills"),
+                ("docs", "examples", "community/examples", "community/front-end", "skills", "community/skills"),
                 non_ignored,
             )
         )
@@ -615,19 +616,15 @@ def validate_module_readme_snippets(non_ignored: set[str] | None = None) -> list
             continue
 
         pre_hook = text.split(TF_DOCS_MARKER)[0]
-        fence_lines = [
-            line for line in pre_hook.splitlines() if line.strip().startswith("```")
-        ]
-        if len(fence_lines) % 2 != 0:
-            errors.append(f"{rel_path}: unclosed Markdown code fence (odd number of ``` markers)")
+        _, fenced_blocks, has_unclosed = _parse_markdown_fences(pre_hook)
+        if has_unclosed:
+            errors.append(f"{rel_path}: unclosed Markdown code fence")
             continue
 
-        for match in re.finditer(r"```([^\n]*)\n(.*?)```", pre_hook, re.DOTALL):
-            lang = match.group(1).strip().lower()
-            block = match.group(2)
+        for info, block, line_no in fenced_blocks:
+            lang = info.strip().lower()
             if lang not in ("yaml", "yml", ""):
                 continue
-            line_no = pre_hook.count("\n", 0, match.start(2)) + 1
             snippet_loc = f"{rel_path}:{line_no}"
             if "source:" in block and "id:" in block:
                 errors.extend(
@@ -700,17 +697,12 @@ def get_markdown_anchors(abs_md_path: str) -> set[str]:
     except OSError:
         return anchors
 
-    for m in re.finditer(r'<a\s+(?:name|id)=["\']?([^"\'>\s]+)["\']?', text, re.IGNORECASE):
+    prose, _, _ = _parse_markdown_fences(text)
+    for m in re.finditer(r'<a\s+(?:name|id)=["\']?([^"\'>\s]+)["\']?', prose, re.IGNORECASE):
         anchors.add(m.group(1).replace("\\_", "_").lower())
 
     counts: dict[str, int] = {}
-    in_fence = False
-    for line in text.splitlines():
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
+    for line in prose.splitlines():
         m = re.match(r"^#{1,6}\s+(.*)$", line)
         if m:
             slug = slugify_github(m.group(1))
@@ -755,9 +747,8 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
         if re.search(r"(?:^|\s)\./ghpc\b", text):
             errors.append(f"{rel_path}: contains legacy './ghpc' CLI reference (use './gcluster')")
 
-        no_fences = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
-        no_fences = re.sub(r"\[`([^`\n\]]+)`\]", r"[\1]", no_fences)
-        no_code = re.sub(r"`[^`\n]+`", "", no_fences)
+        no_fences = _strip_fenced_code_blocks(text)
+        no_code = _strip_inline_code_keep_link_labels(no_fences)
 
         ref_defs: set[str] = set()
         targets: list[str] = []
@@ -766,7 +757,7 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
         for m in re.finditer(r"^\s*\[([^\]]+)\]:\s*(\S+)", no_code, flags=re.MULTILINE):
             ref_defs.add(re.sub(r"\s+", " ", m.group(1).strip().lower()))
             targets.append(m.group(2))
-        for m in re.finditer(r"(?<![!\w\])])\[([^\][\n]+)\]\[([^\][\n]*)\]", no_code):
+        for m in _MD_REF_USE_RE.finditer(no_code):
             ref_label = re.sub(r"\s+", " ", (m.group(2) or m.group(1)).strip().lower())
             if ref_label not in ref_defs:
                 errors.append(
@@ -835,11 +826,240 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
     return errors
 
 
+_MD_REF_USE_RE = re.compile(r"(?<![!\w\])])\[([^\][\n]+)\]\[([^\][\n]*)\]")
+_BQ_PREFIX_RE = re.compile(r"^(?:[ ]*>)*")
+_FENCE_LINE_RE = re.compile(r"^((?:[ ]*>)*)([ ]*)(`{3,}|~{3,})(.*)$")
+_INLINE_CODE_OR_LINK_LABEL_RE = re.compile(
+    r"\[(`+)(?!`)([^\n\]]+?)(?<!`)\1(?!`)\](?=\(|\[|:)"
+    r"|(?<!`)(`+)(?!`)([^\n]+?)(?<!`)\3(?!`)"
+)
+
+
+def _strip_inline_code_keep_link_labels(text: str) -> str:
+    """Unwraps backticked link labels (`[`name`](...)`) and removes remaining inline code spans in one pass."""
+    return _INLINE_CODE_OR_LINK_LABEL_RE.sub(
+        lambda m: f"[{m.group(2)}]" if m.group(1) else "",
+        text,
+    )
+
+
+def _strip_block_line_prefix(line: str, bq_depth: int, indent: int) -> str:
+    """Strips CommonMark blockquote markers and up to `indent` prefix columns without expanding body tabs."""
+    if bq_depth == 0 and indent == 0:
+        return line
+    i = 0
+    col = 0
+    n = len(line)
+    pending_spaces = 0
+    for _ in range(bq_depth):
+        while i < n and line[i] in (" ", "\t"):
+            col += (4 - (col % 4)) if line[i] == "\t" else 1
+            i += 1
+        if i >= n or line[i] != ">":
+            return (" " * pending_spaces) + line[i:]
+        pending_spaces = 0
+        i += 1
+        col += 1
+        if i < n and line[i] == " ":
+            i += 1
+            col += 1
+        elif i < n and line[i] == "\t":
+            tab_w = 4 - (col % 4)
+            i += 1
+            col += tab_w
+            pending_spaces = tab_w - 1
+    rem = indent
+    if pending_spaces:
+        take = min(rem, pending_spaces)
+        pending_spaces -= take
+        rem -= take
+    while rem > 0 and i < n:
+        if line[i] == " ":
+            i += 1
+            col += 1
+            rem -= 1
+        elif line[i] == "\t":
+            tab_w = 4 - (col % 4)
+            i += 1
+            col += tab_w
+            if tab_w <= rem:
+                rem -= tab_w
+            else:
+                pending_spaces += tab_w - rem
+                rem = 0
+        else:
+            break
+    return (" " * pending_spaces) + line[i:]
+
+
+def _parse_markdown_fences(text: str) -> tuple[str, list[tuple[str, str, int]], bool]:
+    """Parses CommonMark fenced code blocks (including tilde, list-indented, and blockquoted fences).
+
+    Returns (prose_without_fences, [(info_string, body, body_start_line)], has_unclosed_fence).
+    """
+    prose_lines: list[str] = []
+    blocks: list[tuple[str, str, int]] = []
+    fence_marker = ""
+    fence_bq = 0
+    fence_indent = 0
+    fence_info = ""
+    fence_body_start = 0
+    block_lines: list[str] = []
+
+    for idx, line in enumerate(text.splitlines()):
+        expanded = line.expandtabs(4)
+        bq_m = _BQ_PREFIX_RE.match(expanded)
+        line_bq = bq_m.group(0).count(">") if bq_m else 0
+
+        if fence_marker and line_bq < fence_bq:
+            blocks.append((fence_info, "\n".join(block_lines), fence_body_start))
+            fence_marker = ""
+            fence_bq = 0
+            fence_indent = 0
+            block_lines = []
+
+        m_fence = _FENCE_LINE_RE.match(expanded)
+        if m_fence:
+            bq_prefix, indent_str, marker, rest = m_fence.groups()
+            bq_depth = bq_prefix.count(">")
+            # A single optional space after the final '>' belongs to the CommonMark blockquote marker.
+            indent_len = max(0, len(indent_str) - (1 if bq_depth > 0 else 0))
+            if not fence_marker:
+                if marker[0] == "`" and "`" in rest:
+                    prose_lines.append(line)
+                    continue
+                fence_marker = marker
+                fence_bq = bq_depth
+                fence_indent = indent_len
+                fence_info = rest.strip()
+                fence_body_start = idx + 2
+                block_lines = []
+                continue
+            # Allow up to 3 extra spaces relative to the opening fence so indented examples inside
+            # an outer fence do not close it prematurely while list-indented closing fences still match.
+            if (
+                line_bq == fence_bq
+                and marker[0] == fence_marker[0]
+                and len(marker) >= len(fence_marker)
+                and not rest.strip()
+                and indent_len <= fence_indent + 3
+            ):
+                blocks.append((fence_info, "\n".join(block_lines), fence_body_start))
+                fence_marker = ""
+                fence_bq = 0
+                fence_indent = 0
+                block_lines = []
+                continue
+
+        if fence_marker:
+            block_lines.append(_strip_block_line_prefix(line, fence_bq, fence_indent))
+        else:
+            prose_lines.append(line)
+
+    return "\n".join(prose_lines), blocks, bool(fence_marker)
+
+
+def _strip_fenced_code_blocks(text: str) -> str:
+    """Removes CommonMark fenced code blocks (backtick or tilde, top-level, indented, or blockquoted)."""
+    return _parse_markdown_fences(text)[0]
+
+
+def validate_community_skills_catalog(non_ignored: set[str] | None = None) -> list[str]:
+    """Validates that every community/skills/<name>/SKILL.md is linked in community/skills/README.md."""
+    errors: list[str] = []
+    if non_ignored is None:
+        non_ignored = _get_non_ignored_repo_files()
+
+    comm_dir = os.path.join(REPO_ROOT, "community", "skills")
+    if os.path.islink(comm_dir):
+        return ["community/skills: symlink directory is not permitted"]
+    if not os.path.isdir(comm_dir):
+        return errors
+
+    readme_path = os.path.join(comm_dir, "README.md")
+    if os.path.islink(readme_path):
+        return ["community/skills/README.md: symlink is not permitted"]
+    try:
+        entries = sorted(os.listdir(comm_dir))
+    except OSError as exc:
+        return [f"community/skills: failed to list directory: {exc}"]
+
+    skill_names: list[str] = []
+    for entry in entries:
+        entry_path = os.path.join(comm_dir, entry)
+        if os.path.islink(entry_path):
+            errors.append(f"community/skills/{entry}: symlink is not permitted")
+            continue
+        skill_md = os.path.join(entry_path, "SKILL.md")
+        if os.path.islink(skill_md):
+            errors.append(f"community/skills/{entry}/SKILL.md: symlink is not permitted")
+            continue
+        if _is_checked_repo_file(skill_md, non_ignored):
+            skill_names.append(entry)
+
+    if not _is_checked_repo_file(readme_path, non_ignored):
+        errors.append(
+            "community/skills/README.md: missing catalog file required when community/skills/ exists"
+        )
+        return errors
+
+    if not skill_names:
+        return errors
+
+    try:
+        with open(readme_path, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(f"community/skills/README.md: failed to read file: {exc}")
+        return errors
+
+    stripped = _strip_fenced_code_blocks(text)
+    stripped = re.sub(r"<!--.*?-->", "", stripped, flags=re.DOTALL)
+    stripped = _strip_inline_code_keep_link_labels(stripped)
+
+    ref_targets: dict[str, str] = {}
+    for m in re.finditer(r"^ {0,3}\[([^\]]+)\]:\s*(\S+)", stripped, flags=re.MULTILINE):
+        label = re.sub(r"\s+", " ", m.group(1).strip().lower())
+        ref_targets[label] = m.group(2)
+
+    raw_targets = [
+        m.group(1)
+        for m in re.finditer(
+            r"(?<!!)\[(?:!\[[^\]]*\]\([^\)]*\)|[^\]]+)\]\(([^\)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)",
+            stripped,
+        )
+    ]
+    for m in _MD_REF_USE_RE.finditer(stripped):
+        label = re.sub(r"\s+", " ", (m.group(2) or m.group(1)).strip().lower())
+        if label in ref_targets:
+            raw_targets.append(ref_targets[label])
+
+    linked_paths: set[str] = set()
+    for target in raw_targets:
+        if target.startswith(("http://", "https://", "mailto:", "<")):
+            continue
+        file_part = target.split("#", 1)[0].replace("\\_", "_")
+        if not file_part or file_part.startswith("/"):
+            continue
+        linked_paths.add(posixpath.normpath(file_part))
+
+    for name in skill_names:
+        expected = f"{name}/SKILL.md"
+        if expected not in linked_paths:
+            errors.append(
+                f"community/skills/README.md: missing catalog entry linking '{expected}' "
+                f"(add a row for '{name}' to the Community Skills Catalog table)"
+            )
+
+    return errors
+
+
 def main() -> int:
     non_ignored = _get_non_ignored_repo_files()
     snippet_errors = validate_module_readme_snippets(non_ignored)
     link_errors = validate_markdown_links_and_cli(non_ignored)
-    all_errors = snippet_errors + link_errors
+    catalog_errors = validate_community_skills_catalog(non_ignored)
+    all_errors = snippet_errors + link_errors + catalog_errors
 
     if all_errors:
         print(f"Found {len(all_errors)} documentation validation error(s):", file=sys.stderr)
