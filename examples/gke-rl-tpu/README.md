@@ -20,6 +20,8 @@ Reinforcement learning (RL) improves a model iteratively by generating outputs (
 
 For both TPU roles, each slice is provisioned as its own node pool (numbered when more than one slice is requested, for example `rollout-pool-0` and `rollout-pool-1`), so capacity scales independently.
 
+This blueprint uses [TPU 7x](https://docs.cloud.google.com/tpu/docs/tpu7x) (`tpu7x-standard-4t`) as an example. To use another TPU type, change the machine type and topology variables, and update `disk_type`, `enable_dranet`, and the placement policies in [`gke-rl-tpu.yaml`](gke-rl-tpu.yaml) to match the Cluster Toolkit example for that TPU, such as [`gke-tpu-v6e`](../gke-tpu-v6e/README.md) or [`gke-tpu-v5p`](../gke-tpu-v5p/README.md).
+
 This blueprint is framework-agnostic; for example, it can back JAX-native RL post-training libraries such as [Tunix](https://github.com/google/tunix) ([documentation](https://tunix.readthedocs.io/)), which uses separate trainer and rollout engines for algorithms like PPO, GRPO, and async or multi-turn agentic RL.
 
 ## Before you begin
@@ -122,7 +124,9 @@ Follow the instructions printed by `gcluster deploy` to configure `kubectl`, or 
 For Pathways or checkpointing jobs, grant `roles/storage.objectUser` on a dedicated workload bucket (do not use the Terraform state bucket):
 
 * Jobs running as the blueprint-created `workload-identity-k8s-sa` in `user_namespace` (for example, `gcluster job submit --service-account workload-identity-k8s-sa`) authenticate as `DEPLOYMENT_NAME-gke-wl-sa`.
-* TPU or Pathways jobs omitting `--service-account` run with `hostNetwork: true` and authenticate as `DEPLOYMENT_NAME-gke-np-sa`.
+* TPU jobs without `--service-account` run with `hostNetwork: true` and authenticate as `DEPLOYMENT_NAME-gke-np-sa`.
+* Pathways jobs without `--service-account` need both: the Pathways head runs on `cpu-np` and authenticates as `DEPLOYMENT_NAME-gke-wl-sa`, and the TPU workers authenticate as `DEPLOYMENT_NAME-gke-np-sa`.
+* CPU-only jobs, such as the orchestrator, need `--service-account workload-identity-k8s-sa` to access the bucket.
 
 ```bash
 gcloud storage buckets add-iam-policy-binding gs://WORKLOAD_BUCKET \

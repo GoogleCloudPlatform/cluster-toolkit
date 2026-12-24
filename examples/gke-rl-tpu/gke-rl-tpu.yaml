@@ -32,7 +32,7 @@ vars:
   # Restrict public control-plane access to the deployment host's CIDR.
   authorized_cidr:
 
-  # One independent node pool per static slice. Both roles use TPU 7x.
+  # One independent node pool per static slice. This example uses TPU 7x for both roles.
   trainer_num_slices: 1
   trainer_tpu_topology: 2x2x1
   trainer_machine_type: tpu7x-standard-4t
@@ -59,7 +59,7 @@ vars:
 deployment_groups:
 - group: primary
   modules:
-  - id: gke-tpu-7x-net
+  - id: gke-rl-net
     source: modules/network/vpc
     settings:
       subnetworks:
@@ -109,9 +109,9 @@ deployment_groups:
       - stackdriver.resourceMetadata.writer
       - artifactregistry.reader
 
-  - id: gke-tpu-7x-cluster
+  - id: gke-rl-cluster
     source: modules/scheduler/gke-cluster
-    use: [gke-tpu-7x-net, workload_service_account]
+    use: [gke-rl-net, workload_service_account]
     settings:
       system_node_pool_machine_type: $(vars.system_node_pool_machine_type)
       system_node_pool_taints: []
@@ -138,7 +138,7 @@ deployment_groups:
   - id: trainer_policy
     source: modules/compute/resource-policy
     settings:
-      name: "tpu7x-trainer-policy"
+      name: trainer-policy
       project_id: $(vars.project_id)
       region: $(vars.region)
       workload_policy:
@@ -147,7 +147,7 @@ deployment_groups:
 
   - id: trainer-pool
     source: modules/compute/gke-node-pool
-    use: [gke-tpu-7x-cluster, node_pool_service_account, trainer_policy]
+    use: [gke-rl-cluster, node_pool_service_account, trainer_policy]
     settings:
       num_slices: $(vars.trainer_num_slices)
       name: trainer-pool
@@ -169,7 +169,7 @@ deployment_groups:
   - id: rollout_policy
     source: modules/compute/resource-policy
     settings:
-      name: "tpu7x-rollout-policy"
+      name: rollout-policy
       project_id: $(vars.project_id)
       region: $(vars.region)
       workload_policy:
@@ -178,7 +178,7 @@ deployment_groups:
 
   - id: rollout-pool
     source: modules/compute/gke-node-pool
-    use: [gke-tpu-7x-cluster, node_pool_service_account, rollout_policy]
+    use: [gke-rl-cluster, node_pool_service_account, rollout_policy]
     settings:
       # Share trainer_policy when topologies match so gcluster job submit doesn't pick
       # the wrong policy label on multi-host slices.
@@ -205,7 +205,7 @@ deployment_groups:
 
   - id: workload-manager-install
     source: modules/management/kubectl-apply
-    use: [gke-tpu-7x-cluster]
+    use: [gke-rl-cluster]
     settings:
       kueue:
         install: true
@@ -214,8 +214,10 @@ deployment_groups:
           namespace: $(vars.user_namespace)
           pathways_cpu_quota: $(vars.pathways_cpu_quota)
           pathways_memory_quota: $(vars.pathways_memory_quota)
+          trainer_accelerator: $(trainer-pool.tpu_accelerator_type)
           trainer_topology: $(vars.trainer_tpu_topology)
           trainer_quota: $(trainer-pool.total_static_node_count * trainer-pool.tpu_chips_per_node)
+          rollout_accelerator: $(rollout-pool.tpu_accelerator_type)
           rollout_topology: $(vars.rollout_tpu_topology)
           rollout_quota: $(rollout-pool.total_static_node_count * rollout-pool.tpu_chips_per_node)
       jobset:
