@@ -64,7 +64,6 @@ vars:
   # agent_sandbox_version: v1.0.15
   # sandbox_controller_machine_type: n4-standard-16
   # sandbox_controller_disk_type: hyperdisk-balanced
-  # sandbox_controller_disk_size_gb: 100
   # sandbox_worker_machine_type: n4-standard-32
   # sandbox_worker_disk_type: hyperdisk-balanced
   # sandbox_worker_disk_size_gb: 200

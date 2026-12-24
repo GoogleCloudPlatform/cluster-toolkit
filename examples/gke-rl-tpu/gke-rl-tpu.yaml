@@ -62,7 +62,6 @@ vars:
   agent_sandbox_version: v1.0.15
   sandbox_controller_machine_type: n4-standard-16
   sandbox_controller_disk_type: hyperdisk-balanced
-  sandbox_controller_disk_size_gb: 100
   sandbox_worker_machine_type: n4-standard-32
   sandbox_worker_disk_type: hyperdisk-balanced
   sandbox_worker_disk_size_gb: 200
@@ -226,8 +225,8 @@ deployment_groups:
       num_slices: 0
       machine_type: $(vars.sandbox_controller_machine_type)
       disk_type: $(vars.sandbox_controller_disk_type)
-      disk_size_gb: $(vars.sandbox_controller_disk_size_gb)
       threads_per_core: 2
+      # Image streaming: lets large container images start before the full pull finishes.
       enable_gcfs: true
       auto_upgrade: true
       static_node_count: 1
@@ -258,6 +257,7 @@ deployment_groups:
       disk_type: $(vars.sandbox_worker_disk_type)
       disk_size_gb: $(vars.sandbox_worker_disk_size_gb)
       threads_per_core: 2
+      # Image streaming: lets large container images start before the full pull finishes.
       enable_gcfs: true
       auto_upgrade: true
       zones: [$(vars.zone)]
