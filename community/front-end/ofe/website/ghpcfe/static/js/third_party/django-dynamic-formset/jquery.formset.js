@@ -4,6 +4,7 @@
  * @requires jQuery 1.2.6 or later
  *
  * Copyright (c) 2009, Stanislaus Madueke
+ * Modifications Copyright 2026 Google LLC
  * All rights reserved.
  *
  * Licensed under the New BSD License

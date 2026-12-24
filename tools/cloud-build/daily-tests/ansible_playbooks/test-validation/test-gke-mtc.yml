@@ -41,7 +41,7 @@
   - name: Execute GCluster Job Submit with MTC enabled
     delegate_to: localhost
     ansible.builtin.shell: >-
-      yes | ./gcluster job submit
+      ./gcluster job submit
       --cluster {{ deployment_name }}
       --location {{ region }}
       --project {{ (custom_vars | default({})).project | default(project) }}
@@ -55,6 +55,7 @@
       --skip-prereqs
       --timeout 10m
       --await-job-completion
+      </dev/null
     args:
       chdir: "{{ workspace }}"
     register: mtc_job_result

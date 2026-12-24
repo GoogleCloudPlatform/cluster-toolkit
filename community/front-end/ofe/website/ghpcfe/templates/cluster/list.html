@@ -22,11 +22,6 @@
   {% endif %}
 {% endblock %}
 
-{% block extrameta %}
-{% load static %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
-{% endblock %}
-
 {% block content %}
   <h2>Cluster List</h2>
   {% if cluster_list %}
@@ -154,7 +149,7 @@
 <script language="javascript">
 function filterTable() {
     var toggle = document.getElementById("id_show_destroyed").checked;
-    $.cookie("cluster_list_show_destroyed", toggle, {path: "{% url 'clusters' %};SameSite=Strict", expires: 10});
+    setCookie("cluster_list_show_destroyed", toggle, {path: "{% url 'clusters' %}", sameSite: "Strict", expires: 10});
     var table = document.getElementById("id_cluster_table");
     var tr = table.getElementsByTagName("tbody")[0].getElementsByTagName("tr");
 
@@ -171,7 +166,7 @@ function filterTable() {
 function setupFilter() {
     var toggle = document.getElementById("id_show_destroyed");
     if (!toggle) return;
-    toggle_cookie = ($.cookie("cluster_list_show_destroyed") != "false");
+    toggle_cookie = (getCookie("cluster_list_show_destroyed") != "false");
     if ( toggle_cookie ) {
         toggle.checked = true;
     }

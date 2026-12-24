@@ -22,11 +22,6 @@
   {% endif %}
 {% endblock %}
 
-{% block extrameta %}
-{% load static %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
-{% endblock %}
-
 {% block content %}
   <h2>Startup scripts</h2>
   {% if startupscripts %}

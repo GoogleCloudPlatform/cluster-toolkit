@@ -17,6 +17,7 @@ limitations under the License.
 package shell
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -449,6 +450,59 @@ func (s *MySuite) TestAskForConfirmation_PipedAnswersSuccessivePrompts(c *C) {
 
 	c.Check(PromptYesNo("First"), Equals, false)
 	c.Check(PromptYesNo("Second"), Equals, true)
+}
+
+func (s *MySuite) TestPromptYesNoDefaultNo_AnswersAndOutput(c *C) {
+	defer failOnExit()()
+	tests := []struct {
+		input         string
+		want          bool
+		wantRetryHint bool
+	}{
+		{"y\n", true, false},
+		{"YES\n", true, false},
+		{"n\n", false, false},
+		{"No\ny\n", false, false},
+		{"\n", false, false},
+		{"y\r\n", true, false},
+		{"\r\n", false, false},
+		{"\uFEFFn\r\ny\r\n", false, false},
+		{"\uFEFFy\n", true, false},
+		{" y \r\n", true, false},
+		{"y", true, false},
+		{"no", false, false},
+		{"", false, false},
+		{"maybe", false, false},
+		{"maybe\n", false, true},
+		{"maybe\ny\n", true, true},
+		{"maybe\n\n", false, true},
+	}
+	for _, tc := range tests {
+		var out bytes.Buffer
+		got := promptYesNoWithDefault(strings.NewReader(tc.input), &out, "Test prompt", false)
+		c.Check(got, Equals, tc.want, Commentf("input %q", tc.input))
+		c.Check(strings.Contains(out.String(), "[y/N]: "), Equals, true, Commentf("output %q", out.String()))
+		if tc.wantRetryHint {
+			c.Check(strings.Contains(out.String(), "'y' or 'N'"), Equals, true, Commentf("output %q", out.String()))
+		}
+	}
+}
+
+func (s *MySuite) TestPromptYesNoDefaultNo_PipedEmptyEnterDeclines(c *C) {
+	defer failOnExit()()
+	pipeRead, pipeWrite, err := os.Pipe()
+	c.Assert(err, IsNil)
+	defer func() { _ = pipeRead.Close() }()
+	_, err = pipeWrite.Write([]byte("\ny\n"))
+	c.Assert(err, IsNil)
+	c.Assert(pipeWrite.Close(), IsNil)
+
+	origStdin := os.Stdin
+	os.Stdin = pipeRead
+	defer func() { os.Stdin = origStdin }()
+
+	c.Check(PromptYesNoDefaultNo("First"), Equals, false)
+	c.Check(PromptYesNoDefaultNo("Second"), Equals, true)
 }
 
 func (s *MySuite) TestExecuteCommandWithTimeout_SuccessfulExecution(c *C) {

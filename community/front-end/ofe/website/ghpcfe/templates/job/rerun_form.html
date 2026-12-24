@@ -16,11 +16,8 @@
 
 {% extends "base_generic.html" %}
 {% load crispy_forms_tags %}
-{% load static %}
 
 {% block extrameta %}
-{% load static %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
 <script>
 function setLimits() {
     var limits = {
@@ -76,7 +73,7 @@ function updatePricing() {
             url: "{% url 'api-pricing-list' %}" + partition_id,
             type: "GET",
             dataType: "json",
-            headers: {'X-CSRFToken': $.cookie("csrftoken")}
+            headers: {'X-CSRFToken': getCookie("csrftoken")}
         });
     }
     priceCache[partition_id].done(function(data){
