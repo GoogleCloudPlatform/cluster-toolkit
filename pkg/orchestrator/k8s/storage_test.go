@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -880,12 +881,13 @@ func TestWaitForGatewayRelease_TransientErrors(t *testing.T) {
 func TestWaitForGatewayRelease_AllTransientPredicatesAndRecovery(t *testing.T) {
 	const pvName = "gcluster-gcsfuse-bkt-pv"
 
-	t.Run("retries 429, 504/timeout, and DeadlineExceeded and fails fast on 401", func(t *testing.T) {
+	t.Run("retries 429, 504/timeout, DeadlineExceeded, and net.Error timeout and fails fast on 401", func(t *testing.T) {
 		for _, trErr := range []error{
 			apierrors.NewTooManyRequests("throttled", 1),
 			apierrors.NewServerTimeout(PVGVR.GroupResource(), "get", 1),
 			apierrors.NewTimeoutError("gateway timeout", 1),
 			fmt.Errorf("Get PV: %w", context.DeadlineExceeded),
+			&net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded},
 		} {
 			var calls int
 			now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)

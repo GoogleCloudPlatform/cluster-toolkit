@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"path"
 	"reflect"
 	"regexp"
@@ -778,7 +779,9 @@ func storageQuantitiesEqual(a, b string) bool {
 }
 
 func isTransientPVPollError(err error) bool {
+	var netErr net.Error
 	return errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout()) ||
 		apierrors.IsTimeout(err) ||
 		apierrors.IsServerTimeout(err) ||
 		apierrors.IsServiceUnavailable(err) ||
