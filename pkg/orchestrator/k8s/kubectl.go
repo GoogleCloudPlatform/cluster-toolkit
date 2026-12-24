@@ -119,8 +119,6 @@ func (c *Client) kubectlStream(args ...string) error {
 	return c.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
-const apiGroupProbeTimeout = 15 * time.Second
-
 func trimAPIGroupVersion(groupVersion string) string {
 	return strings.TrimFunc(groupVersion, func(r rune) bool {
 		return r == '/' || unicode.IsSpace(r)
@@ -141,9 +139,7 @@ func (c *Client) hasAPIGroupVersion(groupVersion string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("failed to query Kubernetes API group %q: %w", gv, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), apiGroupProbeTimeout)
-	defer cancel()
-	return kc.HasAPIGroupVersion(ctx, gv)
+	return kc.HasAPIGroupVersion(context.Background(), gv)
 }
 
 func isJSONObject(raw string) bool {

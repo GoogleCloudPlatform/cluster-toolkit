@@ -475,15 +475,12 @@ func other() { exec.CommandContext(ctx, "kubectl", "port-forward") }`,
 func TestHasAPIGroupVersion(t *testing.T) {
 	const testGroupVersion = "kueue.x-k8s.io"
 
-	t.Run("present API group returns true with 15s deadline and zero kubectl calls", func(t *testing.T) {
+	t.Run("present API group returns true with zero kubectl calls", func(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(nil)
 		var gotGV string
-		var gotDeadline time.Time
-		var hasDeadline bool
 		kc := &k8stest.MockKubeClient{
-			HasAPIGroupVersionFunc: func(ctx context.Context, gv string) (bool, error) {
+			HasAPIGroupVersionFunc: func(_ context.Context, gv string) (bool, error) {
 				gotGV = gv
-				gotDeadline, hasDeadline = ctx.Deadline()
 				return true, nil
 			},
 		}
@@ -497,9 +494,6 @@ func TestHasAPIGroupVersion(t *testing.T) {
 		}
 		if gotGV != testGroupVersion {
 			t.Errorf("probed GV = %q, want %q", gotGV, testGroupVersion)
-		}
-		if !hasDeadline || time.Until(gotDeadline) <= 0 || time.Until(gotDeadline) > apiGroupProbeTimeout+time.Second {
-			t.Errorf("deadline = (%v, ok=%v), want ~%v from now", gotDeadline, hasDeadline, apiGroupProbeTimeout)
 		}
 		if len(mockExec.Calls) != 0 {
 			t.Errorf("expected 0 kubectl calls, got %v", mockExec.Calls)

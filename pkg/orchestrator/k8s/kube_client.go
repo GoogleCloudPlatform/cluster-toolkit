@@ -232,6 +232,16 @@ func (r *restGVRDiscoverer) discoverGroupVersionResources(ctx context.Context, g
 	return &list, nil
 }
 
+func withDefaultKubeTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, defaultKubeClientTimeout)
+}
+
 func (r *restGVRDiscoverer) HasAPIGroupVersion(ctx context.Context, groupVersion string) (bool, error) {
 	if r == nil || r.restClient == nil {
 		return false, errDiscClientUninitialized
@@ -240,14 +250,8 @@ func (r *restGVRDiscoverer) HasAPIGroupVersion(ctx context.Context, groupVersion
 	if gv == "" {
 		return false, nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, defaultKubeClientTimeout)
-		defer cancel()
-	}
+	ctx, cancel := withDefaultKubeTimeout(ctx)
+	defer cancel()
 	raw, err := r.restClient.Get().AbsPath("/apis/" + gv).Do(ctx).Raw()
 	if err == nil {
 		if isJSONObject(string(raw)) {
@@ -696,14 +700,8 @@ func (d *DefaultKubeClient) CheckAccess(ctx context.Context, verb, group, resour
 	if d.dynClient == nil {
 		return false, errDynClientUninitialized
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, defaultKubeClientTimeout)
-		defer cancel()
-	}
+	ctx, cancel := withDefaultKubeTimeout(ctx)
+	defer cancel()
 	req := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "authorization.k8s.io/v1",
