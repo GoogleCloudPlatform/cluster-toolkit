@@ -12,6 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: "${sandbox_namespace}"
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -37,7 +42,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: sandbox-workload-binding
-  namespace: "${namespace}"
+  namespace: "${sandbox_namespace}"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -45,20 +50,20 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: "${workload_identity_sa}"
-  namespace: "${namespace}"
+  namespace: "${workload_namespace}"
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: sandbox-runner
-  namespace: "${namespace}"
+  namespace: "${sandbox_namespace}"
 automountServiceAccountToken: false
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-all-ingress-sandbox
-  namespace: "${namespace}"
+  name: sandbox-allow-rl-ingress
+  namespace: "${sandbox_namespace}"
 spec:
   podSelector:
     matchLabels:
@@ -66,17 +71,14 @@ spec:
   policyTypes:
   - Ingress
   ingress:
-  # ipBlock admits hostNetwork: true TPU rollout pods (node IPs); podSelector
-  # admits non-sandbox pods in this namespace on GKE Dataplane V2.
+  # ipBlock admits hostNetwork: true TPU rollout pods, which use node IPs.
+  # namespaceSelector admits RL pods that use the pod network.
   - from:
     - ipBlock:
-        cidr: 0.0.0.0/0
-    - podSelector:
-        matchExpressions:
-        - key: app
-          operator: NotIn
-          values:
-          - agent-sandbox-rl
+        cidr: "${node_cidr}"
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: "${workload_namespace}"
     ports:
     - protocol: TCP
       port: 8000
@@ -85,7 +87,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: sandbox-default-egress
-  namespace: "${namespace}"
+  namespace: "${sandbox_namespace}"
 spec:
   podSelector:
     matchLabels:
@@ -111,7 +113,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: sandbox-allow-dns
-  namespace: "${namespace}"
+  namespace: "${sandbox_namespace}"
 spec:
   podSelector:
     matchLabels:

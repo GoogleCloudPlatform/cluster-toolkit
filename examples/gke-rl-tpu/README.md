@@ -188,24 +188,25 @@ The blueprint installs Agent Sandbox and the infrastructure for it. Your RL fram
 Agent Sandbox is off by default. To turn it on, set `enable_agent_sandbox: true` in `gke-rl-tpu-deployment.yaml`, and then deploy the blueprint. This adds:
 
 * **Controller node pool (`sandbox-controller`):** one CPU node that runs the Agent Sandbox controller.
-* **Worker node pool (`sandbox-np`):** autoscaled CPU nodes that run the sandboxes. Sandboxes don't use Kueue quota.
+* **Worker node pool (`sandbox-np`):** autoscaled CPU nodes that run the sandboxes. Kueue ignores the `rl-sandboxes` namespace, so sandboxes don't use Kueue quota.
 * **Agent Sandbox:** the controller and resource types, installed from the project's [release manifest](https://github.com/kubernetes-sigs/agent-sandbox/releases).
-* **Access rules:** the permissions and network policies in [`sandbox-rbac.yaml.tftpl`](sandbox-rbac.yaml.tftpl), created in `user_namespace`:
-  * Only pods that use the `workload-identity-k8s-sa` service account can create and use sandboxes, so set it on the jobs that need them (`--service-account workload-identity-k8s-sa` with `gcluster job submit`). It can also run commands in any pod in the namespace.
+* **Access rules:** the permissions and network policies in [`sandbox-rbac.yaml.tftpl`](sandbox-rbac.yaml.tftpl), created in the `rl-sandboxes` namespace, separate from your RL jobs:
+  * Only pods that use the `rl-workload-sa` service account can create and use sandboxes, so set it on the jobs that need them (`--service-account rl-workload-sa` with `gcluster job submit`). It can also run commands in any pod in `rl-sandboxes`, but not in other namespaces.
   * Sandboxes get their own service account, `sandbox-runner`, which has no permissions.
-  * Sandboxes accept traffic only on TCP port `8000`. They can reach the internet and cluster DNS, but not private IP addresses or the metadata server.
+  * Sandboxes accept traffic only on TCP port `8000`, and only from cluster nodes and pods in `user_namespace`. They can reach the internet and cluster DNS, but not private IP addresses or the metadata server.
 
 > **Important:** Sandboxes run on the standard container runtime and share the node's kernel. This blueprint doesn't enable a stronger isolation runtime such as [GKE Sandbox (gVisor)](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/sandbox-pods), so don't rely on it alone to contain untrusted code.
 
 ### Create sandboxes
 
-The following example creates a template and a warm pool of two sandboxes, and then claims one. Create these resources in `user_namespace`, and replace `SANDBOX_IMAGE` with an image that serves your tool or code runner on port `8000`:
+The following example creates a template and a warm pool of two sandboxes, and then claims one. Create these resources in the `rl-sandboxes` namespace, and replace `SANDBOX_IMAGE` with an image that serves your tool or code runner on port `8000`:
 
 ```yaml
 apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxTemplate
 metadata:
   name: rl-sandbox
+  namespace: rl-sandboxes
 spec:
   networkPolicyManagement: Unmanaged # Use the blueprint's network policies
   podTemplate:
@@ -232,6 +233,7 @@ apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxWarmPool
 metadata:
   name: rl-sandbox-pool
+  namespace: rl-sandboxes
 spec:
   replicas: 2
   sandboxTemplateRef:
@@ -241,6 +243,7 @@ apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxClaim
 metadata:
   name: rollout-step-1
+  namespace: rl-sandboxes
 spec:
   warmPoolRef:
     name: rl-sandbox-pool
@@ -254,6 +257,7 @@ Keep the `app: agent-sandbox-rl` label and the `sandbox-runner` service account 
 
 To change these settings, uncomment them in `gke-rl-tpu-deployment.yaml`:
 
+* `sandbox_namespace`: the Kubernetes namespace created for sandboxes; must differ from `user_namespace`.
 * `agent_sandbox_version`: the Agent Sandbox release tag to install; must support `v1beta1` CRDs.
 * `sandbox_controller_machine_type`: the machine type for `sandbox-controller`.
 * `sandbox_controller_disk_type`: the boot disk type for `sandbox-controller`.
@@ -266,7 +270,7 @@ To change these settings, uncomment them in `gke-rl-tpu-deployment.yaml`:
 
 > **Note:** Match disk types to the machine family (`hyperdisk-balanced` for N4 and C4; `pd-balanced` or `pd-ssd` for N2, N2D, and E2). Make sure that your regional CPU quota covers both sandbox node pools.
 
-Setting `enable_agent_sandbox` back to `false` and redeploying removes the Agent Sandbox resource types, along with every sandbox, claim, template, and warm pool in the cluster.
+Setting `enable_agent_sandbox` back to `false` and redeploying removes the Agent Sandbox resource types, along with every sandbox, claim, template, and warm pool in the cluster. It also deletes the `rl-sandboxes` namespace and everything in it.
 
 ## Clean up
 

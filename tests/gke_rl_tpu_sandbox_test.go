@@ -113,25 +113,65 @@ func TestGKENodePoolTaintsWithNoPools(t *testing.T) {
 	}
 }
 
-func TestGKERLTPUSandboxRBACSubjects(t *testing.T) {
+// Sandboxes live in their own namespace, and only RL jobs in the workload namespace use them.
+func TestGKERLTPUSandboxManifests(t *testing.T) {
 	rendered, err := renderTemplateFile("../examples/gke-rl-tpu/sandbox-rbac.yaml.tftpl", cty.ObjectVal(map[string]cty.Value{
-		"namespace": cty.StringVal("rl"), "workload_identity_sa": cty.StringVal("workload-identity-k8s-sa"),
+		"sandbox_namespace": cty.StringVal("rl-sandboxes"), "workload_namespace": cty.StringVal("rl"),
+		"workload_identity_sa": cty.StringVal("rl-workload-sa"), "node_cidr": cty.StringVal("192.168.0.0/18"),
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var subjects []any
+	docs := map[string]map[string]any{}
 	for _, doc := range strings.Split(rendered.AsString(), "\n---") {
 		var m map[string]any
 		if err := yaml.Unmarshal([]byte(doc), &m); err != nil {
 			t.Fatalf("invalid YAML: %v\n%s", err, doc)
 		}
-		if m["kind"] == "RoleBinding" {
-			subjects = m["subjects"].([]any)
+		kind, meta := m["kind"].(string), m["metadata"].(map[string]any)
+		docs[kind+"/"+meta["name"].(string)] = m
+		if kind != "Namespace" && kind != "ClusterRole" && meta["namespace"] != "rl-sandboxes" {
+			t.Errorf("%s %s namespace = %v, want rl-sandboxes", kind, meta["name"], meta["namespace"])
 		}
 	}
-	want := []any{map[string]any{"kind": "ServiceAccount", "name": "workload-identity-k8s-sa", "namespace": "rl"}}
-	if !reflect.DeepEqual(subjects, want) {
-		t.Errorf("RoleBinding subjects = %#v, want %#v", subjects, want)
+	if docs["Namespace/rl-sandboxes"] == nil {
+		t.Error("the sandbox namespace is not created")
+	}
+
+	wantSubjects := []any{map[string]any{"kind": "ServiceAccount", "name": "rl-workload-sa", "namespace": "rl"}}
+	if got := docs["RoleBinding/sandbox-workload-binding"]["subjects"]; !reflect.DeepEqual(got, wantSubjects) {
+		t.Errorf("RoleBinding subjects = %#v, want %#v", got, wantSubjects)
+	}
+	wantIngress := []any{map[string]any{
+		"from": []any{
+			map[string]any{"ipBlock": map[string]any{"cidr": "192.168.0.0/18"}},
+			map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "rl"}}},
+		},
+		"ports": []any{map[string]any{"protocol": "TCP", "port": 8000}},
+	}}
+	if got := docs["NetworkPolicy/sandbox-allow-rl-ingress"]["spec"].(map[string]any)["ingress"]; !reflect.DeepEqual(got, wantIngress) {
+		t.Errorf("sandbox ingress = %#v, want %#v", got, wantIngress)
+	}
+}
+
+func TestGKERLTPUKueueIgnoresSandboxNamespace(t *testing.T) {
+	path := "../examples/gke-rl-tpu/kueue-helm-values.yaml.tftpl"
+	layers, errs := evalKueueHCL(t, readKubectlApplyKueueHCL(t), kueueEvalInput{
+		install: true, enablePathways: true, helmValuesPath: &path,
+		helmValuesTemplateVar: map[string]cty.Value{"sandbox_namespace": cty.StringVal("rl-sandboxes")},
+	})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	cfg := decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers))
+	want := map[string]any{"matchExpressions": []any{map[string]any{
+		"key": "kubernetes.io/metadata.name", "operator": "NotIn",
+		"values": []any{"kube-system", "kueue-system", "rl-sandboxes"},
+	}}}
+	if got := cfg["managedJobsNamespaceSelector"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("managedJobsNamespaceSelector = %#v, want %#v", got, want)
+	}
+	if cfg["integrations"] == nil || cfg["waitForPodsReady"] == nil {
+		t.Errorf("module defaults were lost: %#v", cfg)
 	}
 }

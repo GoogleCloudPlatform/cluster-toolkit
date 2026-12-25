@@ -66,6 +66,8 @@ vars:
   # Optional Agent Sandbox support (off by default).
   # Disk type must match machine type (hyperdisk-balanced for N4/C4, pd-balanced/pd-ssd for N2/N2D/E2).
   enable_agent_sandbox: false
+  # Sandboxes run in their own namespace. Must differ from user_namespace.
+  sandbox_namespace: rl-sandboxes
   agent_sandbox_version: v1.0.15
   sandbox_controller_machine_type: n4-standard-16
   sandbox_controller_disk_type: hyperdisk-balanced
@@ -307,6 +309,9 @@ deployment_groups:
           rollout_accelerator: $(rollout-pool.tpu_accelerator_type)
           rollout_topology: $(vars.rollout_tpu_topology)
           rollout_quota: $(rollout-pool.total_static_node_count * rollout-pool.tpu_chips_per_node)
+        helm_values_path: $(ghpc_stage("kueue-helm-values.yaml.tftpl"))
+        helm_values_template_vars:
+          sandbox_namespace: $(vars.sandbox_namespace)
       jobset:
         install: true
       cert_manager:
@@ -332,5 +337,7 @@ deployment_groups:
         source: $(ghpc_stage("sandbox-rbac.yaml.tftpl"))
         namespace: $(vars.user_namespace)
         template_vars:
-          namespace: $(vars.user_namespace)
+          sandbox_namespace: $(vars.sandbox_namespace)
+          workload_namespace: $(vars.user_namespace)
           workload_identity_sa: $(gke-rl-cluster.k8s_service_account_name)
+          node_cidr: $(gke-rl-net.subnetwork_address)

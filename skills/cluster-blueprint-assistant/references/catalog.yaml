@@ -1678,6 +1678,7 @@ blueprints:
     rollout_tpu_topology: 2x2x1
     sandbox_controller_disk_type: hyperdisk-balanced
     sandbox_controller_machine_type: n4-standard-16
+    sandbox_namespace: rl-sandboxes
     sandbox_worker_disk_size_gb: 200
     sandbox_worker_disk_type: hyperdisk-balanced
     sandbox_worker_machine_type: n4-standard-32
