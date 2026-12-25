@@ -1655,14 +1655,14 @@ blueprints:
   blueprint_name: gke-rl-tpu
   scheduler: gke
   description: "This blueprint creates a GKE cluster for distributed reinforcement learning (RL) on Cloud TPU, with separate TPU node pools and Kueue quotas for the trainer and rollout workers, and a shared CPU node pool for the orchestrator and..."
-  machine_types: [tpu7x-standard-4t, n4-standard-64]
+  machine_types: [tpu7x-standard-4t, n4-highmem-80]
   accelerators: [tpu-7x]
   workloads: [ml-training, ml-inference]
   required_services: [compute.googleapis.com, container.googleapis.com, iam.googleapis.com]
   vars:
     authorized_cidr: null
     deployment_name: gke-rl-tpu
-    pathways_cpu_node_pool_machine_type: n4-standard-64
+    pathways_cpu_node_pool_machine_type: n4-highmem-80
     pathways_cpu_quota: "256"
     pathways_memory_quota: 1Ti
     project_id: null
@@ -1689,7 +1689,7 @@ blueprints:
   - id: gke-rl-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-rl-net, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, master_authorized_networks, namespace, pathways_cpu_node_pool_machine_type, release_channel, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, k8s_service_account_name, maintenance_exclusions, master_authorized_networks, namespace, pathways_cpu_node_pool_machine_type, release_channel, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: trainer_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]

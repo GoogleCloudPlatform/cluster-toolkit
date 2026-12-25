@@ -92,7 +92,7 @@ Before you start, make sure you have performed the following tasks:
 
    Optional overrides (uncomment in `gke-rl-tpu-deployment.yaml` to change):
 
-   * `pathways_cpu_node_pool_machine_type`: the machine type for the autoscaled `cpu-np` pool.
+   * `pathways_cpu_node_pool_machine_type`: the machine type for the autoscaled `cpu-np` pool. Pathways heads for large models can need more than 512 GB of memory.
    * `pathways_cpu_quota`: the Kueue CPU admission quota (in vCPUs) for `pathways-flavor`, not node sizing.
    * `pathways_memory_quota`: the Kueue memory admission quota for `pathways-flavor`, not node sizing.
    * `system_node_pool_machine_type`: the machine type for the GKE system node pool.
@@ -123,10 +123,10 @@ Follow the instructions printed by `gcluster deploy` to configure `kubectl`, or 
 
 For Pathways or checkpointing jobs, grant `roles/storage.objectUser` on a dedicated workload bucket (do not use the Terraform state bucket):
 
-* Jobs running as the blueprint-created `workload-identity-k8s-sa` in `user_namespace` (for example, `gcluster job submit --service-account workload-identity-k8s-sa`) authenticate as `DEPLOYMENT_NAME-gke-wl-sa`.
+* Jobs running as the blueprint-created `rl-workload-sa` in `user_namespace` (for example, `gcluster job submit --service-account rl-workload-sa`) authenticate as `DEPLOYMENT_NAME-gke-wl-sa`.
 * TPU jobs without `--service-account` run with `hostNetwork: true` and authenticate as `DEPLOYMENT_NAME-gke-np-sa`.
 * Pathways jobs without `--service-account` need both: the Pathways head runs on `cpu-np` and authenticates as `DEPLOYMENT_NAME-gke-wl-sa`, and the TPU workers authenticate as `DEPLOYMENT_NAME-gke-np-sa`.
-* CPU-only jobs, such as the orchestrator, need `--service-account workload-identity-k8s-sa` to access the bucket.
+* CPU-only jobs, such as the orchestrator, need `--service-account rl-workload-sa` to access the bucket.
 
 ```bash
 gcloud storage buckets add-iam-policy-binding gs://WORKLOAD_BUCKET \

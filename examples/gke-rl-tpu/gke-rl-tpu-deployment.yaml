@@ -55,7 +55,7 @@ vars:
   user_namespace: default
 
 ## --- Optional overrides (defaults shown) ---
-  # pathways_cpu_node_pool_machine_type: n4-standard-64
+  # pathways_cpu_node_pool_machine_type: n4-highmem-80
   # pathways_cpu_quota: "256"
   # pathways_memory_quota: "1Ti"
   # system_node_pool_machine_type: n2d-standard-8

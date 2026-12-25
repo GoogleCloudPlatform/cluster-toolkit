@@ -42,7 +42,8 @@ vars:
   rollout_machine_type: tpu7x-standard-4t
 
   # Shared CPU pool for Pathways heads and the RL orchestrator.
-  pathways_cpu_node_pool_machine_type: n4-standard-64
+  # Pathways heads for large models can need more than 512 GB of memory.
+  pathways_cpu_node_pool_machine_type: n4-highmem-80
 
   # Illustrative Kueue admission budgets for CPU-only pods, not node sizing.
   # Sum the requests of all heads and orchestrators that should run together.
@@ -121,6 +122,7 @@ deployment_groups:
       enable_dataplane_v2: true
       enable_private_ipv6_google_access: false
       configure_workload_identity_sa: true
+      k8s_service_account_name: rl-workload-sa
       namespace: $(vars.user_namespace)
       master_authorized_networks:
       - cidr_block: $(vars.authorized_cidr) # Allows your machine to run the kubectl command. Required for multi network setup.
