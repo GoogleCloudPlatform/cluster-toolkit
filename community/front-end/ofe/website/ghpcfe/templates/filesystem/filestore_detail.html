@@ -20,7 +20,7 @@
   {% if "cm" in object.cloud_state or "dm" in object.cloud_state %}
   <meta http-equiv="refresh" content="15" />
   {% endif %}
-  <script>
+  <script nonce="{{ csp_nonce }}">
 window.onload=function(event) {
 		var xhr_ = new XMLHttpRequest();
 		xhr_.open("GET", "{% url 'fs-log' object.id %}", true);

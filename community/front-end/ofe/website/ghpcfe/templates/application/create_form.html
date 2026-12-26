@@ -26,7 +26,7 @@
   <form action="" method="post">
     {% csrf_token %}
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.cluster.errors }}
       {{ form.cluster.label_tag }}
       {{ form.cluster }}
@@ -36,31 +36,31 @@
       {#   augment with a hidden field                                      #}
       <input type="hidden" name="cluster" class="form-control" id="id_cluster" value="{{ cluster.id }}">
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.name.errors }}
       {{ form.name.label_tag }}
       {{ form.name }}
         <small class="form-text text-muted">{{ form.name.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.version.errors }}
       {{ form.version.label_tag }}
       {{ form.version }}
         <small class="form-text text-muted">{{ form.version.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.description.errors }}
       {{ form.description.label_tag }}
       {{ form.description }}
         <small class="form-text text-muted">{{ form.description.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.installation_path.errors }}
       {{ form.installation_path.label_tag }}
       {{ form.installation_path }}
         <small class="form-text text-muted">{{ form.installation_path.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.load_command.errors }}
       {{ form.load_command.label_tag }}
       {{ form.load_command }}
@@ -69,19 +69,19 @@
     <div>
     <p id="adv" class="btn btn-secondary">Additional Fields...</p>
     <div id="advanced-group" style="display: none;">
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.installed_architecture.errors }}
       {{ form.installed_architecture.label_tag }}
       {{ form.installed_architecture }}
         <small class="form-text text-muted">{{ form.installed_architecture.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.compiler.errors }}
       {{ form.compiler.label_tag }}
       {{ form.compiler }}
         <small class="form-text text-muted">{{ form.compiler.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.mpi.errors }}
       {{ form.mpi.label_tag }}
       {{ form.mpi }}
@@ -95,7 +95,7 @@
 
 {% endblock %}
 {% block tailscript %}
-<script type="text/javascript">
+<script type="text/javascript" nonce="{{ csp_nonce }}">
 $('#adv').click(function() {
     console.log("Hi");
     $('#advanced-group').toggle();

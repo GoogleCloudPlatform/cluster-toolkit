@@ -20,7 +20,7 @@
   {% if cluster.status == "c" or cluster.status == "i" or cluster.status == "t" %}
   <meta http-equiv="refresh" content="15" />
   {% endif %}
-<script>
+<script nonce="{{ csp_nonce }}">
 window.onload=function(event) {
     {% for logfile in log_files %}
 	{
