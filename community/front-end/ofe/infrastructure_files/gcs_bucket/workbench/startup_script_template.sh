@@ -20,4 +20,4 @@
 # wait-for-startup polling the instance state, so no completion marker
 # is needed here.
 
-echo "OFE workbench post-startup script finished at $(date)" | tee -a /tmp/startup.log
+echo "OFE workbench post-startup script finished at $(date)" | tee -a /var/log/ofe-startup.log

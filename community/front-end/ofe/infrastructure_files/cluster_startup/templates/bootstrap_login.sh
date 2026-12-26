@@ -48,9 +48,10 @@ else
 	apt install -y ansible
 fi
 
-cd /tmp
-gcloud storage cp --recursive "gs://${BUCKET}/clusters/ansible_setup" /tmp
-cd /tmp/ansible_setup
+ANSIBLE_TMPDIR=$(mktemp -d)
+trap 'rm -rf -- "${ANSIBLE_TMPDIR}"' EXIT
+gcloud storage cp --recursive "gs://${BUCKET}/clusters/ansible_setup" "${ANSIBLE_TMPDIR}"
+cd "${ANSIBLE_TMPDIR}/ansible_setup"
 
 # Set up facts file
 mkdir -p /etc/ansible/facts.d
@@ -61,4 +62,5 @@ cluster_bucket=${BUCKET}
 spack_dir=${SPACK_DIR}
 EOF
 
-exec ansible-playbook ./login.yaml
+# Do not use exec here: replacing the shell skips the EXIT trap cleanup.
+ansible-playbook ./login.yaml

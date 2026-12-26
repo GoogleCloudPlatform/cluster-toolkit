@@ -28,6 +28,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import concurrent.futures
 from contextlib import contextmanager
@@ -130,32 +131,47 @@ def _download_gcs_directory(blob_path: str, target_dir: Path) -> None:
 
 
 def _rerun_ansible():
-    # Download ansible repo from GCS  (Can't just point at it)
-    _download_gcs_directory(
-        "clusters/ansible_setup", Path("/tmp/ansible_setup")
-    )
+    # Download ansible repo from GCS (Can't just point at it)
+    with tempfile.TemporaryDirectory(prefix="ghpcfe-ansible-") as tmpdir:
+        ansible_dir = Path(tmpdir) / "ansible_setup"
+        ansible_dir.mkdir(parents=True, exist_ok=True)
+        ansible_log_path = Path(tmpdir) / "ansible.log"
+        _download_gcs_directory("clusters/ansible_setup", ansible_dir)
 
-    logger.info("Downloaded Ansible Repo.  Beginning playbook")
-    try:
-        with open("/tmp/ansible_setup/hosts", "w", encoding="utf-8") as fileh:
-            fileh.write(f"{socket.gethostname()}\n")
+        logger.info("Downloaded Ansible Repo.  Beginning playbook")
+        try:
+            with open(ansible_dir / "hosts", "w", encoding="utf-8") as fileh:
+                fileh.write(f"{socket.gethostname()}\n")
 
-        with open("/tmp/ansible.log", "w", encoding="utf-8") as ansible_log:
-            subprocess.run(
-                ["ansible-playbook", "./controller.yaml"],
-                check=True,
-                cwd="/tmp/ansible_setup",
-                stdout=ansible_log,
-                stderr=subprocess.STDOUT,
-            )
-    except Exception as err:
-        logger.error("Ansible threw an error", exc_info=err)
-        raise
-    finally:
-        logger.info("Uploading ansible log file")
-        _upload_log_files(
-            {"controller_logs/tmp/ansible.log": "/tmp/ansible.log"}
-        )
+            with open(ansible_log_path, "w", encoding="utf-8") as ansible_log:
+                subprocess.run(
+                    ["ansible-playbook", "./controller.yaml"],
+                    check=True,
+                    cwd=str(ansible_dir),
+                    stdout=ansible_log,
+                    stderr=subprocess.STDOUT,
+                )
+        except Exception as err:
+            logger.error("Ansible threw an error", exc_info=err)
+            raise
+        finally:
+            if ansible_log_path.exists():
+                logger.info("Uploading ansible log file")
+                try:
+                    # Keep GCS key "controller_logs/tmp/..." for
+                    # ClusterLogFileView.valid_logs compatibility.
+                    _upload_log_files(
+                        {
+                            "controller_logs/tmp/ansible.log": str(
+                                ansible_log_path
+                            )
+                        }
+                    )
+                except Exception as upload_err:
+                    logger.error(
+                        "Failed to upload ansible log file",
+                        exc_info=upload_err,
+                    )
 
 
 # Action functions
@@ -171,14 +187,22 @@ def cb_sync(message):
     # Syncing we do these days....
     # Upload latest copies of system logs
     try:
-        log_files = [
-            "/tmp/setup.log",
-            "/var/log/messages",
-            "/var/log/slurm/slurmctld.log",
-            "/var/log/slurm/resume.log",
-            "/var/log/slurm/suspend.log",
-        ]
-        _upload_log_files({f"controller_logs{f}": f for f in log_files})
+        # Keep GCS key "controller_logs/tmp/setup.log" for
+        # ClusterLogFileView.valid_logs compatibility.
+        log_files = {
+            "controller_logs/tmp/setup.log": "/var/log/slurm/setup.log",
+            "controller_logs/var/log/messages": "/var/log/messages",
+            "controller_logs/var/log/slurm/slurmctld.log": (
+                "/var/log/slurm/slurmctld.log"
+            ),
+            "controller_logs/var/log/slurm/resume.log": (
+                "/var/log/slurm/resume.log"
+            ),
+            "controller_logs/var/log/slurm/suspend.log": (
+                "/var/log/slurm/suspend.log"
+            ),
+        }
+        _upload_log_files(log_files)
     except Exception as err:
         logger.error("Failed to upload log files", exc_info=err)
         response["message"] = str(err)

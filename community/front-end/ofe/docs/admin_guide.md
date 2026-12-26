@@ -850,6 +850,41 @@ security upgrade on an existing deployment:
    command/response topics all take effect. See
    [ClusterCommandControl.md](ClusterCommandControl.md) for details.
 
+### Updating the C2 callback schema on an existing deployment
+
+If upgrading an existing TKFE deployment from an earlier release that stored
+serialized C2 response callbacks in `ghpcfe_c2callback`:
+
+1. Wait for any in-progress cluster syncs, application installs, or jobs to
+   finish so pending callback entries are drained.
+2. From a sudo-capable admin shell on the service machine, stop the web
+   application before running the schema migration (uvicorn runs with
+   `--reload`), apply the migration as the `gcluster` user, and start the web
+   application again:
+
+   ```shell
+   sudo supervisorctl stop 'gcluster-uvicorn-background:*'
+   sudo -u gcluster bash -c '
+     cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
+     umask 077 &&
+     /opt/gcluster/django-env/bin/python3 manage.py makemigrations ghpcfe --noinput &&
+     /opt/gcluster/django-env/bin/python3 manage.py migrate --noinput
+   '
+   sudo supervisorctl start 'gcluster-uvicorn-background:*'
+   ```
+
+3. If updating an existing deployment in place, also ensure
+   `proxy_temp_path /opt/gcluster/run/proxy_temp;` is set in
+   `website/nginx.conf` (preserving the host's `server_name` and TLS blocks)
+   and restart nginx (`sudo systemctl restart gcluster.service`), then sync
+   `infrastructure_files/gcs_bucket/` to the control bucket and run
+   **Sync Cluster** on existing clusters so updated controller files take
+   effect.
+
+Any pre-existing `C2Callback` rows left in the database are migrated with empty
+callback metadata; delayed replies matching those rows are logged and skipped
+without interrupting the service.
+
 ### Reverting to an older TKFE release
 
 A TKFE release from before state was held in Cloud Storage expects state on

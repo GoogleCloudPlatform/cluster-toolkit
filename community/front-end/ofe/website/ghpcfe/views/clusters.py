@@ -1271,26 +1271,14 @@ class BackendSyncCluster(ClusterAdminRequiredMixin, generic.View):
         return super().handle_no_permission()
 
     def post(self, request, pk, *args, **kwargs):
-        def response(message):
-            logger.info("Received SYNC Complete: %s", message)
-            if message.get("cluster_id") != pk:
-                logger.error(
-                    "Cluster ID mismatch versus to callback: "
-                    "expected %s, %s",
-                    pk,
-                    message.get("cluster_id"),
-                )
-            cluster = Cluster.objects.get(pk=pk)
-            cluster.status = message.get("status", "r")
-            cluster.save()
-            return True
-
         cluster = get_object_or_404(
             _clusters_for_user(Cluster.objects.all(), request.user), pk=pk
         )
         cluster.status = "i"
         cluster.save()
-        c2.send_command(pk, "SYNC", data={}, on_response=response)
+        c2.send_command(
+            cluster.pk, "SYNC", data={}, callback_name="cluster_sync"
+        )
 
         return HttpResponseRedirect(
             reverse("cluster-detail", kwargs={"pk": pk})

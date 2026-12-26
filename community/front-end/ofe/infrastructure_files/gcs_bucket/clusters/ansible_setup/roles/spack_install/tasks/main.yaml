@@ -139,6 +139,7 @@
 - name: Init Spack DB
   ansible.builtin.command: "{{ spack_dir }}/bin/spack reindex"
   args:
+    chdir: "{{ spack_dir }}"
     creates: "{{ spack_dir }}/opt/spack/.spack-db/index.json"
   become: true
   become_method: sudo
@@ -156,27 +157,37 @@
 - name: Get Slurm Version
   ansible.builtin.set_fact:
     slurm_version={{ slurm_version_cmd.stdout }}
-- name: Write Slurm Package file
-  ansible.builtin.copy:
-    dest: /tmp/spack_pkg.yml
-    mode: '0644'
-    content: |
-      packages:
-        slurm:
-          externals:
-          - spec: slurm@{{ slurm_version_cmd.stdout }}
-            prefix: /usr/local
-          buildable: false
-- name: Spack import Slurm
-  ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add -f /tmp/spack_pkg.yml"
-  environment:
-    HOME: /root
-    SPACK_USER_CACHE_PATH: /root/.spack-cache
-  when: True
-- name: Remove temporary file
-  ansible.builtin.file:
-    path: /tmp/spack_pkg.yml
-    state: absent
+- name: Import Slurm external package into Spack config
+  block:
+  - name: Create temporary file for Slurm package config
+    ansible.builtin.tempfile:
+      state: file
+      prefix: spack_pkg_
+      suffix: .yml
+    register: spack_pkg_file
+  - name: Write Slurm Package file
+    ansible.builtin.copy:
+      dest: "{{ spack_pkg_file.path }}"
+      mode: '0600'
+      content: |
+        packages:
+          slurm:
+            externals:
+            - spec: slurm@{{ slurm_version_cmd.stdout }}
+              prefix: /usr/local
+            buildable: false
+  - name: Spack import Slurm
+    ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add -f {{ spack_pkg_file.path }}"
+    environment:
+      HOME: /root
+      SPACK_USER_CACHE_PATH: /root/.spack-cache
+    when: True
+  always:
+  - name: Remove temporary file
+    ansible.builtin.file:
+      path: "{{ spack_pkg_file.path }}"
+      state: absent
+    when: spack_pkg_file is defined and spack_pkg_file.path is defined
 
 - name: Set MPI provider preferences
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add 'packages:all:providers:mpi:[intel-mpi,intel-oneapi-mpi,openmpi,mpich]'"

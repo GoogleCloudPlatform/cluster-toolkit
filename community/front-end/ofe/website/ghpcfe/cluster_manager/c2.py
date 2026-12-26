@@ -94,58 +94,94 @@ def c2_pong(message, source_id):
     return True
 
 
-# Difference between UPDATE and ACK:  ACK removes the callback, UPDATE leaves it
-# in place
-def cb_ack(message, source_id):
+def _is_valid_cluster_id(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+# Difference between UPDATE and ACK: ACK removes the callback, UPDATE leaves it
+# in place.
+def _dispatch_response(message, source_id, command):
     from ..models import C2Callback
 
-    ackid = message.get("ackid", None)
-    logger.info("Received ACK to message %s from %s", ackid, source_id)
+    ackid = message.get("ackid")
+    logger.info("Received %s to message %s from %s", command, ackid, source_id)
     if not ackid:
-        logger.error("No ackid in ACK.  Ignoring")
+        logger.error("No ackid in %s. Ignoring", command)
         return True
     try:
         ack_uuid = uuid.UUID(str(ackid))
     except (ValueError, TypeError):
-        logger.warning("Invalid ackid %r in ACK.  Ignoring", ackid)
+        logger.warning("Invalid ackid %r in %s. Ignoring", ackid, command)
         return True
     try:
         entry = C2Callback.objects.get(ackid=ack_uuid)
-        logger.info("Calling Callback registered for this ACK")
-        cb = entry.callback
-        entry.delete()
-        cb(message)
     except C2Callback.DoesNotExist:
-        logger.warning("No Callback registered for the ACK")
-        pass
-
-    return True
-
-
-# Difference between UPDATE and ACK:  ACK removes the callback, UPDATE leaves it
-# in place
-def cb_update(message, source_id):
-    from ..models import C2Callback
-
-    ackid = message.get("ackid", None)
-    if not ackid:
-        logger.error("No ackid in UPDATE.  Ignoring")
+        logger.warning(
+            "No callback registered for %s %s from %s",
+            command,
+            ackid,
+            source_id,
+        )
         return True
-    logger.info("Received UPDATE to message %s from %s", ackid, source_id)
-    try:
-        ack_uuid = uuid.UUID(str(ackid))
-    except (ValueError, TypeError):
-        logger.warning("Invalid ackid %r in UPDATE.  Ignoring", ackid)
-        return True
-    try:
-        entry = C2Callback.objects.get(ackid=ack_uuid)
-        logger.info("Calling Callback registered for this UPDATE")
-        cb = entry.callback
-        cb(message)
-    except C2Callback.DoesNotExist:
-        logger.warning("No Callback registered for the UPDATE")
-        pass
 
+    from .c2_callbacks import RESPONSE_CALLBACKS
+
+    data = entry.callback_data
+    callback = RESPONSE_CALLBACKS.get(entry.callback_name)
+    if callback is None or not isinstance(data, dict):
+        if command == "ACK":
+            C2Callback.objects.filter(ackid=ack_uuid).delete()
+        reason = (
+            f"unregistered callback {entry.callback_name!r}"
+            if callback is None
+            else f"invalid callback_data type {type(data).__name__}"
+        )
+        logger.warning(
+            "Skipping %s for %s from %s: %s",
+            command,
+            ackid,
+            source_id,
+            reason,
+        )
+        return True
+
+    expected_cluster_id = data.get("cluster_id")
+    if not _is_valid_cluster_id(expected_cluster_id):
+        logger.error(
+            "%s for %s from %s has invalid stored expected cluster %r. Ignoring",
+            command,
+            ackid,
+            source_id,
+            expected_cluster_id,
+        )
+        return True
+    payload_cluster_id = message.get("cluster_id")
+    if source_id != get_cluster_sub_id(expected_cluster_id) or (
+        "cluster_id" in message
+        and (
+            not _is_valid_cluster_id(payload_cluster_id)
+            or payload_cluster_id != expected_cluster_id
+        )
+    ):
+        logger.error(
+            "%s for %s from %s (payload cluster_id=%r) did not match expected "
+            "cluster %r. Ignoring",
+            command,
+            ackid,
+            source_id,
+            payload_cluster_id,
+            expected_cluster_id,
+        )
+        return True
+
+    logger.info(
+        "Calling callback %r registered for this %s",
+        entry.callback_name,
+        command,
+    )
+    callback(message, data)
+    if command == "ACK":
+        C2Callback.objects.filter(ackid=ack_uuid).delete()
     return True
 
 
@@ -178,56 +214,24 @@ def _c2_response_callback(message, expected_source=None):
     logger.debug("Received message %s ", message)
 
     cmd = message.attributes.get("command", None)
-    try:
-        source = message.attributes.get("source", None)
-        if not source:
-            logger.error("Message had no Source ID")
-            if expected_source:
-                message.ack()
-                return
-
-        if expected_source and source != expected_source:
-            logger.warning(
-                "Discarding C2 response with mismatched source %r "
-                "(expected %r)",
-                source,
-                expected_source,
-            )
+    source = message.attributes.get("source", None)
+    if not source:
+        logger.error("Message had no Source ID")
+        if expected_source:
             message.ack()
             return
 
-        callback = _c2_callbackMap[cmd]
-        try:
-            payload = json.loads(message.data)
-        except (ValueError, TypeError) as err:
-            logger.warning(
-                "Discarding C2 response with malformed JSON payload: %s", err
-            )
-            message.ack()
-            return
-        if not isinstance(payload, dict):
-            logger.warning(
-                "Discarding C2 response with non-object JSON payload"
-            )
-            message.ack()
-            return
-        if expected_source and "cluster_id" in payload:
-            if f"cluster_{payload['cluster_id']}" != expected_source:
-                logger.warning(
-                    "Discarding C2 response with mismatched payload "
-                    "cluster_id %r (expected %r)",
-                    payload["cluster_id"],
-                    expected_source,
-                )
-                message.ack()
-                return
-        authenticated_source = expected_source or source
-        if callback(payload, source_id=authenticated_source):
-            message.ack()
-        else:
-            message.nack()
+    if expected_source and source != expected_source:
+        logger.warning(
+            "Discarding C2 response with mismatched source %r (expected %r)",
+            source,
+            expected_source,
+        )
+        message.ack()
         return
-    except KeyError:
+
+    callback = _c2_callbackMap.get(cmd)
+    if callback is None:
         if cmd:
             logger.error(
                 'Message requests unknown command "%s".  Discarding', cmd
@@ -236,7 +240,36 @@ def _c2_response_callback(message, expected_source=None):
             logger.error(
                 "Message has no command associated with it. Discarding"
             )
-    message.ack()
+        message.ack()
+        return
+
+    try:
+        payload = json.loads(message.data)
+    except (ValueError, TypeError) as err:
+        logger.warning(
+            "Discarding C2 response with malformed JSON payload: %s", err
+        )
+        message.ack()
+        return
+    if not isinstance(payload, dict):
+        logger.warning("Discarding C2 response with non-object JSON payload")
+        message.ack()
+        return
+    if expected_source and "cluster_id" in payload:
+        if f"cluster_{payload['cluster_id']}" != expected_source:
+            logger.warning(
+                "Discarding C2 response with mismatched payload "
+                "cluster_id %r (expected %r)",
+                payload["cluster_id"],
+                expected_source,
+            )
+            message.ack()
+            return
+    authenticated_source = expected_source or source
+    if callback(payload, source_id=authenticated_source):
+        message.ack()
+    else:
+        message.nack()
 
 
 class _C2State:
@@ -717,8 +750,10 @@ def startup():
     # threads so queued messages delivered during startup are never dropped.
     # Difference between UPDATE and ACK: ACK removes the callback, UPDATE
     # leaves it in place.
-    register_command("ACK", cb_ack)
-    register_command("UPDATE", cb_update)
+    register_command("ACK", functools.partial(_dispatch_response, command="ACK"))
+    register_command(
+        "UPDATE", functools.partial(_dispatch_response, command="UPDATE")
+    )
     register_command("PING", c2_ping)
     register_command("PONG", c2_pong)
     register_command("CLUSTER_STATUS", cb_cluster_status)
@@ -727,17 +762,57 @@ def startup():
     _C2STATE.startup()
 
 
-def send_command(cluster_id, cmd, data, on_response=None):
-    if on_response:
+def send_command(
+    cluster_id, cmd, data, callback_name=None, callback_data=None
+):
+    if not _is_valid_cluster_id(cluster_id):
+        raise ValueError(f"Invalid cluster_id: {cluster_id!r}")
+    outbound = dict(data)
+    callback_entry = None
+    if callback_name is not None:
         from ..models import C2Callback
+        from .c2_callbacks import RESPONSE_CALLBACKS
 
-        callback_entry = C2Callback(callback=on_response)
-        callback_entry.save()
-        data["ackid"] = str(callback_entry.ackid)
-    _C2STATE.send_message(
-        command=cmd, message=data, target=get_cluster_sub_id(cluster_id)
-    )
-    return data["ackid"]
+        if (
+            not isinstance(callback_name, str)
+            or callback_name not in RESPONSE_CALLBACKS
+        ):
+            raise ValueError(
+                f"Unknown C2 response callback: {callback_name!r}"
+            )
+        if callback_data is None:
+            stored_data = {}
+        elif isinstance(callback_data, dict):
+            stored_data = dict(callback_data)
+        else:
+            raise TypeError("callback_data must be a dict")
+        stored_data["cluster_id"] = cluster_id
+        json.dumps(stored_data, allow_nan=False)
+
+        callback_entry = C2Callback.objects.create(
+            callback_name=callback_name,
+            callback_data=stored_data,
+        )
+        outbound["ackid"] = str(callback_entry.ackid)
+    elif callback_data is not None:
+        raise ValueError(
+            "callback_data cannot be provided without callback_name"
+        )
+    try:
+        _C2STATE.send_message(
+            command=cmd, message=outbound, target=get_cluster_sub_id(cluster_id)
+        )
+    except Exception:
+        if callback_entry is not None:
+            try:
+                callback_entry.delete()
+            except Exception:  # pylint: disable=broad-except
+                logger.exception(
+                    "Failed to delete C2Callback %s after send_message error",
+                    callback_entry.ackid,
+                )
+        raise
+    return outbound.get("ackid")
 
 
 def send_update(cluster_id, comm_id, data):
