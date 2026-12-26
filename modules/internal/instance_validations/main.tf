@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# NOTE: community/modules/compute/schedmd-slurm-gcp-v6-nodeset/main.tf has an inlined
+# copy of these checks; update both together.
 check "disk_type_c4_compatibility" {
   assert {
     condition     = !(can(regex("^c4-", var.machine_type)) && var.disk_type == "pd-ssd")

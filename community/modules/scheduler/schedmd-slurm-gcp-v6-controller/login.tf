@@ -28,14 +28,20 @@ module "login" {
   source   = "../../internal/slurm-gcp/login"
   for_each = var.enable_hybrid ? {} : { for x in var.login_nodes : x.group_name => x }
 
-  project_id = var.project_id
+  project_id                     = var.project_id
+  service_account_email_provided = true
 
   slurm_cluster_name = local.slurm_cluster_name
   slurm_bucket_path  = module.slurm_files.slurm_bucket_path
   slurm_bucket_name  = module.slurm_files.bucket_name
   slurm_bucket_dir   = module.slurm_files.bucket_dir
 
-  login_nodes = each.value
+  login_nodes = merge(each.value, {
+    service_account = {
+      email  = coalesce(try(each.value.service_account.email, null), local.default_compute_sa_email)
+      scopes = try(each.value.service_account.scopes, null)
+    }
+  })
 
   startup_scripts         = concat(local.login_startup_scripts, each.value.startup_script)
   startup_scripts_timeout = var.login_startup_scripts_timeout

@@ -12,13 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-module "instance_validation" {
-  source = "../../../../../modules/internal/instance_validations"
-
-  machine_type = var.machine_type
-  disk_type    = var.disk_type
-}
-
 ##########
 # LOCALS #
 ##########
@@ -92,14 +85,6 @@ locals {
   )
 }
 
-########
-# DATA #
-########
-
-data "local_file" "startup" {
-  filename = "${path.module}/files/startup_sh_unlinted"
-}
-
 ############
 # TEMPLATE #
 ############
@@ -107,7 +92,8 @@ data "local_file" "startup" {
 module "instance_template" {
   source = "../internal_instance_template"
 
-  project_id = var.project_id
+  project_id                     = var.project_id
+  service_account_email_provided = var.service_account_email_provided
 
   # Network
   can_ip_forward              = var.can_ip_forward
@@ -141,7 +127,7 @@ module "instance_template" {
   resource_manager_tags       = var.resource_manager_tags
 
   # Metadata
-  startup_script = coalesce(var.internal_startup_script, data.local_file.startup.content)
+  startup_script = coalesce(var.internal_startup_script, file("${path.module}/files/startup_sh_unlinted"))
   metadata = merge(
     var.metadata,
     {

@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+# NOTE: community/modules/compute/schedmd-slurm-gcp-v6-nodeset/main.tf has an inlined
+# copy of this logic; update both together.
 locals {
   # example state; terraform will ignore diffs if last element of URL matches
   # guest_accelerator = [
