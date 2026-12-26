@@ -83,7 +83,7 @@ locals {
     NO_SCHEDULE        = "NoSchedule"
     NO_EXECUTE         = "NoExecute"
   }
-  taints = local.all_node_pools[0].node_config[0].taint
+  taints = try(local.all_node_pools[0].node_config[0].taint, [])
   tolerations = [for taint in local.taints : {
     key      = taint.key
     operator = "Equal"

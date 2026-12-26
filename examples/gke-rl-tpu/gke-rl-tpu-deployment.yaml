@@ -1,0 +1,72 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+terraform_backend_defaults:
+  type: gcs
+  configuration:
+    # The GCS bucket used for storing terraform state
+    bucket:
+
+vars:
+  # Your GCP Project ID
+  project_id:
+
+  # This should be unique across all of your Cluster
+  # Toolkit Deployments.
+  deployment_name: gke-rl-tpu
+
+  # The GCP Region used for this deployment.
+  # example: us-central1
+  region:
+
+  # The GCP Zone used for this deployment.
+  # example: us-central1-c
+  zone:
+
+  # The number of independent TPU slices (node pools) for each role.
+  trainer_num_slices: 1
+  rollout_num_slices: 2
+
+  # Machine type of the TPU nodes for each role.
+  trainer_machine_type: tpu7x-standard-4t
+  rollout_machine_type: tpu7x-standard-4t
+
+  # The physical arrangement of the TPU chips in each slice.
+  trainer_tpu_topology: 2x2x1
+  rollout_tpu_topology: 2x2x1
+
+  # Cidr block containing the IP of the machine calling terraform.
+  # To allow all (IAM restrictions still enforced), use 0.0.0.0/0
+  # To allow only your IP address, use <YOUR-IP-ADDRESS>/32
+  authorized_cidr:
+
+  # The namespace to be configured for running workloads
+  user_namespace: default
+
+## --- Optional overrides (defaults shown) ---
+  # pathways_cpu_node_pool_machine_type: n4-standard-64
+  # pathways_cpu_quota: "256"
+  # pathways_memory_quota: "1Ti"
+  # system_node_pool_machine_type: n2d-standard-8
+  # Agent Sandbox (off by default; match disk type to machine type: hyperdisk-balanced for N4/C4, pd-balanced/pd-ssd for N2/N2D/E2)
+  # enable_agent_sandbox: false
+  # agent_sandbox_version: v1.0.15
+  # sandbox_controller_machine_type: n4-standard-16
+  # sandbox_controller_disk_type: hyperdisk-balanced
+  # sandbox_worker_machine_type: n4-standard-32
+  # sandbox_worker_disk_type: hyperdisk-balanced
+  # sandbox_worker_disk_size_gb: 200
+  # sandbox_worker_min_nodes: 0
+  # sandbox_worker_max_nodes: 20
+  # sandbox_worker_max_pods_per_node: 110

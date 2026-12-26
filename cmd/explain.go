@@ -2815,7 +2815,7 @@ func blueprintTieBreakBonus(bp catalog.BlueprintEntry) int {
 	if !strings.HasSuffix(bp.Path, "-vm.yaml") && !strings.HasSuffix(bp.Path, "-image.yaml") && bp.Scheduler != "none" {
 		bonus += 3
 	}
-	if !strings.HasSuffix(bp.Path, "-advanced.yaml") && !strings.Contains(bp.Path, "-confidential") && !strings.Contains(bp.Path, "-inference-gateway") {
+	if !strings.HasSuffix(bp.Path, "-advanced.yaml") && !strings.Contains(bp.Path, "-confidential") && !strings.Contains(bp.Path, "-inference-gateway") && !strings.Contains(bp.Path, "-rl-") {
 		bonus += 1
 	}
 	return bonus

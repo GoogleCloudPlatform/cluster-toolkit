@@ -468,6 +468,7 @@ limitations under the License.
 | Name | Source | Version |
 | ---- | ------ | ------- |
 | <a name="module_configure_kueue"></a> [configure\_kueue](#module\_configure\_kueue) | ./helm_install | n/a |
+| <a name="module_install_agent_sandbox"></a> [install\_agent\_sandbox](#module\_install\_agent\_sandbox) | ./helm_install | n/a |
 | <a name="module_install_asapd_lite"></a> [install\_asapd\_lite](#module\_install\_asapd\_lite) | ./helm_install | n/a |
 | <a name="module_install_cert_manager"></a> [install\_cert\_manager](#module\_install\_cert\_manager) | ./helm_install | n/a |
 | <a name="module_install_checkpoint_configuration"></a> [install\_checkpoint\_configuration](#module\_install\_checkpoint\_configuration) | ./helm_install | n/a |
@@ -495,6 +496,7 @@ limitations under the License.
 | [time_sleep.wait_for_webhook](https://registry.terraform.io/providers/hashicorp/time/latest/docs/resources/sleep) | resource |
 | [google_client_config.default](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/client_config) | data source |
 | [google_container_cluster.gke_cluster](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/container_cluster) | data source |
+| [http_http.agent_sandbox_manifest](https://registry.terraform.io/providers/hashicorp/http/latest/docs/data-sources/http) | data source |
 | [http_http.manifest_from_url](https://registry.terraform.io/providers/hashicorp/http/latest/docs/data-sources/http) | data source |
 
 ## Inputs
@@ -502,6 +504,7 @@ limitations under the License.
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_access_token"></a> [access\_token](#input\_access\_token) | The access token for Kubernetes/Helm providers. | `string` | `null` | no |
+| <a name="input_agent_sandbox"></a> [agent\_sandbox](#input\_agent\_sandbox) | Install [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) from upstream release manifests. `manifest_url` overrides `version` and `extensions`. The controller tolerates the GKE system node pool taint unless `node_selector` or `tolerations` is set. Create `Sandbox*` resources in a separate `kubectl-apply` module that uses this one, not in `apply_manifests` here, because the resource types might not exist yet. | <pre>object({<br/>    install           = optional(bool, false)<br/>    version           = optional(string, "v1.0.15")<br/>    extensions        = optional(bool, true)<br/>    replicas          = optional(number, 1)<br/>    controller_cpu    = optional(string, null)<br/>    controller_memory = optional(string, null)<br/>    node_selector     = optional(map(string), {})<br/>    tolerations = optional(list(object({<br/>      key      = optional(string, null)<br/>      operator = optional(string, null)<br/>      value    = optional(string, null)<br/>      effect   = optional(string, null)<br/>    })), [])<br/>    extra_args   = optional(list(string), [])<br/>    manifest_url = optional(string, null)<br/>    dependencies = optional(list(string), [])<br/>  })</pre> | `{}` | no |
 | <a name="input_apply_manifests"></a> [apply\_manifests](#input\_apply\_manifests) | A list of manifests to apply to the GKE cluster using helm\_install. For more details on the underlying deployment mechanism, see the [helm\_install module](helm\_install/README.md). The `enable` input acts as a FF to apply a manifest or not. By default it is always set to `true`. | <pre>list(object({<br/>    name             = optional(string, null)<br/>    enable           = optional(bool, true)<br/>    content          = optional(string, null)<br/>    source           = optional(string, null)<br/>    template_vars    = optional(map(any), null)<br/>    wait_for_rollout = optional(bool, true)<br/>    namespace        = optional(string, null)<br/>  }))</pre> | `[]` | no |
 | <a name="input_asapd_lite"></a> [asapd\_lite](#input\_asapd\_lite) | Install the asapd-lite daemonset for A4X-Max Bare Metal. | <pre>object({<br/>    install              = optional(bool, false)<br/>    config_path          = optional(string, null)<br/>    config_template_vars = optional(map(any), {})<br/>  })</pre> | `{}` | no |
 | <a name="input_cert_manager"></a> [cert\_manager](#input\_cert\_manager) | Install [cert-manager](https://cert-manager.io/docs/) which manages TLS certificates for Kubernetes. | <pre>object({<br/>    install = optional(bool, false)<br/>    version = optional(string, "v1.17.2")<br/>  })</pre> | `{}` | no |

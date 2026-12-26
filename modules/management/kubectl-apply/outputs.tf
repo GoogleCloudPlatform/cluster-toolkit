@@ -27,5 +27,6 @@ output "k8s_prerequisites_ready" {
     module.install_cert_manager,
     module.install_k8s_aibom_crds,
     module.install_k8s_aibom,
+    module.install_agent_sandbox,
   ]
 }
