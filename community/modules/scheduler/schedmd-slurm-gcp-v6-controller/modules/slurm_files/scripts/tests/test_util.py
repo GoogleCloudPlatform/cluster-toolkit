@@ -20,6 +20,7 @@ from datetime import datetime, timezone, timedelta
 import unittest
 
 from common import TstNodeset, TstCfg, TstPartition # needed to import util
+import file_cache
 import util
 from setup import check_slurmdbd_ready, check_sackd_ready
 from util import NodeState, MachineType, AcceleratorInfo, UpcomingMaintenance, InstanceResourceStatus, FutureReservation, ReservationDetails
@@ -2651,3 +2652,115 @@ def test_reservation_lookups_retry_via_ensure_execute(mocker):
     assert res_req.execute.call_count == 2
     assert lkp._get_future_reservation("p", "us-central1-a", "fut-1") == {"name": "fut-1"}
     assert fut_req.execute.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "machine_type_name,mt_accels,guest_accels,expected_gpu",
+    [
+        (
+            "a3-highgpu-8g",
+            [AcceleratorInfo(type="nvidia-h100-80gb", count=8)],
+            [],
+            AcceleratorInfo(type="nvidia-h100-80gb", count=8),
+        ),
+        (
+            "n1-standard-8",
+            [],
+            [{"acceleratorType": "nvidia-tesla-t4", "acceleratorCount": 2}],
+            AcceleratorInfo(type="nvidia-tesla-t4", count=2),
+        ),
+        ("c3-standard-44", [], None, None),
+        (
+            "tpu7x-standard-4t",
+            [AcceleratorInfo(type="tpu7x", count=4)],
+            None,
+            None,
+        ),
+    ],
+)
+def test_template_info_json_cache_round_trip(
+    tmp_path, mocker, machine_type_name, mt_accels, guest_accels, expected_gpu
+):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(mode=0o700)
+    fc = file_cache.FileCache(cache_dir)
+    mocker.patch("file_cache.cache", return_value=fc)
+    mt = MachineType(
+        name=machine_type_name,
+        guest_cpus=44,
+        memory_mb=180224,
+        accelerators=mt_accels,
+    )
+    props: dict = {"machineType": machine_type_name}
+    if guest_accels is not None:
+        props["guestAccelerators"] = guest_accels
+    ensure_mock = mocker.patch(
+        "util.ensure_execute",
+        return_value={"properties": props},
+    )
+    mocker.patch.object(util.Lookup, "machine_type", return_value=mt)
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+
+    link = f"projects/p/global/instanceTemplates/tpl-{machine_type_name}"
+    first = util.Lookup(TstCfg()).template_info(link)
+    second = util.Lookup(TstCfg()).template_info(link)
+
+    assert ensure_mock.call_count == 1
+    assert second.name == f"tpl-{machine_type_name}"
+    assert second.link == link
+    assert second.machineType == machine_type_name
+    assert isinstance(second.machine_type, MachineType)
+    assert second.machine_type == mt
+    assert second.machine_type.family == mt.family
+    assert second.machine_type.sockets == mt.sockets
+    assert second.machine_type.supports_smt == mt.supports_smt
+    assert second.gpu == expected_gpu
+    assert first.gpu == expected_gpu
+
+
+@pytest.mark.parametrize(
+    "bad_cached",
+    [
+        None,
+        "text",
+        ["not", "a", "dict"],
+        {"machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": 1024}},
+        {"machineType": "", "machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": 1024}},
+        {"machineType": 123, "machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": 1024}},
+        {"machineType": "c3-standard-44", "machine_type": "c3-standard-44"},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "", "guest_cpus": 4, "memory_mb": 1024}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44"}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44", "guest_cpus": True, "memory_mb": 1024}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44", "guest_cpus": 0, "memory_mb": 1024}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": -1}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": 1024, "accelerators": "bad"}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": 1024, "accelerators": [{"type": "gpu", "count": 0}]}},
+        {"machineType": "n1-standard-8", "machine_type": {"name": "n1-standard-8", "guest_cpus": 8, "memory_mb": 1024}, "guestAccelerators": "bad"},
+        {"machineType": "n1-standard-8", "machine_type": {"name": "n1-standard-8", "guest_cpus": 8, "memory_mb": 1024}, "guestAccelerators": [{"acceleratorType": "nvidia-tesla-t4"}]},
+    ],
+)
+def test_restore_cached_template_rejects_invalid_shapes(bad_cached):
+    assert util.Lookup._restore_cached_template(bad_cached) is None
+
+
+def test_template_info_refetches_and_overwrites_incompatible_cache(tmp_path, mocker):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(mode=0o700)
+    fc = file_cache.FileCache(cache_dir)
+    fc.set("tpl-bad", {"name": "tpl-bad", "machine_type": {"name": "c3-standard-44"}})
+    assert (cache_dir / "tpl-bad").exists()
+    mocker.patch("file_cache.cache", return_value=fc)
+    mt = MachineType(name="c3-standard-44", guest_cpus=44, memory_mb=180224, accelerators=[])
+    ensure_mock = mocker.patch(
+        "util.ensure_execute",
+        return_value={"properties": {"machineType": "c3-standard-44"}},
+    )
+    mocker.patch.object(util.Lookup, "machine_type", return_value=mt)
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+
+    link = "projects/p/global/instanceTemplates/tpl-bad"
+    got = util.Lookup(TstCfg()).template_info(link)
+    got_again = util.Lookup(TstCfg()).template_info(link)
+    assert ensure_mock.call_count == 1
+    assert got.machine_type == mt
+    assert got_again.machine_type == mt

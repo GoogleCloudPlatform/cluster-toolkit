@@ -28,6 +28,9 @@ Messages are stored on controller state disk (to survive controller re-creation)
 One message is one immutable file, that will be deleted after acknowledgement.
 NOTE: Implementation assumes that both `<TOPIC>` and `.staging/<TOPIC>` are on the same disk device,
 so it can rely on atomic "move / rename" operation.
+Topic names (excluding `.staging`) and entry names must be single path
+components; non-regular, unreadable, or ID-mismatched entries are removed on
+read, while unexpected directories are skipped without deletion.
 """
 from typing import Any
 import util
@@ -36,10 +39,24 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import os
+import stat
 import uuid
 
 import logging
 log = logging.getLogger()
+
+
+def _entry_path(base: Path, name: str) -> Path:
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in (".", "..")
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+    ):
+        raise ValueError(f"Invalid entry name: {name!r:.128}")
+    return base / name
 
 
 @dataclass(frozen=True)
@@ -83,7 +100,7 @@ class Topic:
         staged = self._staging / msg.id
         dst = self._path / msg.id
 
-        # Write to stagin area first then perform atomic move
+        # Write to staging area first then perform atomic move
         # to prevent "reads of partial writes"
         staged.write_text(json.dumps(msg.to_json()))
         util.chown_slurm(staged)
@@ -121,21 +138,66 @@ class Subscription:
         self._pulled: set[str] = set()
 
     def _delete(self, id: str) -> None:
-        log.debug(f"removing {id}")
         try:
-            os.unlink(self._path / id)
-        except:
-            log.exception(f"Failed to remove message {id}")
-    
+            path = _entry_path(self._path, id)
+        except ValueError:
+            log.error(
+                f"Skipping invalid message id during delete in {self._path}: {id!r:.128}"
+            )
+            return
+        log.debug(f"removing {id!r:.128}")
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            return
+        except OSError:
+            log.exception(f"Failed to remove message {id!r:.128} in {self._path}")
+
     def _read_msg(self, id: str) -> Message | None:
         try:
-            with open(self._path / id, 'r') as f:
-                content = json.loads(f.read())
-                return Message.from_json(content)
-        except Exception:
-            log.exception(f"Failed to read message {id}")
-            self._delete(id) # delete message to reduce "deadlettering"
+            path = _entry_path(self._path, id)
+        except ValueError:
+            log.error(
+                f"Skipping invalid message id during read in {self._path}: {id!r:.128}"
+            )
             return None
+        fd: int | None = None
+        try:
+            fd = os.open(
+                path,
+                # O_NONBLOCK avoids blocking on a FIFO before S_ISREG checks it.
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            )
+            st = os.fstat(fd)
+            if stat.S_ISDIR(st.st_mode):
+                log.warning(
+                    f"Skipping unexpected directory entry {id!r:.128} in {self._path}"
+                )
+                return None
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(
+                    f"Unexpected non-regular message entry {id!r:.128} in {self._path}"
+                )
+            # Transfer ownership to os.fdopen (closes fd on error) before clearing fd.
+            owned_fd = fd
+            fd = None
+            with os.fdopen(owned_fd, "r", encoding="utf-8") as f:
+                content = json.load(f)
+            msg = Message.from_json(content)
+            if msg.id != id:
+                raise ValueError(
+                    f"Message id {msg.id!r:.128} does not match entry name {id!r:.128}"
+                )
+            return msg
+        except FileNotFoundError:
+            return None
+        except Exception:
+            log.exception(f"Failed to read message {id!r:.128} in {self._path}")
+            self._delete(id)  # delete message to reduce "deadlettering"
+            return None
+        finally:
+            if fd is not None:
+                os.close(fd)
 
     def pull(self, max_messages: int) -> list[Message]:
         if not self._path.exists():
@@ -173,21 +235,21 @@ class Subscription:
 _topics = {}
 _subscriptions = {}
 
-def _make_path(name: str) -> Path:
-    p = util.slurmdirs.state / "pubsub" / name
+def _make_path(name: str, *, staging: bool = False) -> Path:
+    if name == ".staging":
+        raise ValueError(f"Invalid entry name: {name!r:.128}")
+    base = util.slurmdirs.state / "pubsub"
+    if staging:
+        base = base / ".staging"
+    p = _entry_path(base, name)
     p.mkdir(parents=True, exist_ok=True)
     util.chown_slurm(p)
     return p
 
-def _make_staging_path(name: str) -> Path:
-    p = util.slurmdirs.state / "pubsub" / ".staging" / name
-    p.mkdir(parents=True, exist_ok=True)
-    util.chown_slurm(p)
-    return p
 
 def topic(name: str) -> Topic:
     if name not in _topics:
-        _topics[name] = Topic(_make_path(name), _make_staging_path(name))
+        _topics[name] = Topic(_make_path(name), _make_path(name, staging=True))
     return _topics[name]
 
 def subscription(name: str) -> Subscription:
