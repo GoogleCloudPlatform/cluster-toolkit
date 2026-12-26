@@ -30,6 +30,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+try:
+    from .test_config_file_permissions import _CSP
+except ImportError:
+    from test_config_file_permissions import _CSP
+
 OFE_DIR = Path(__file__).resolve().parents[3]
 WEBSITE_DIR = OFE_DIR / "website"
 GHPCFE_DIR = WEBSITE_DIR / "ghpcfe"
@@ -128,15 +133,7 @@ class SettingsAndProxyTests(unittest.TestCase):
                     get_random_secret_key=lambda: "generated-key",
                 ),
                 "django.utils": _package("django.utils"),
-                "django.utils.csp": _module(
-                    "django.utils.csp",
-                    CSP=types.SimpleNamespace(
-                        SELF="'self'",
-                        NONE="'none'",
-                        NONCE="<CSP_NONCE_SENTINEL>",
-                        UNSAFE_INLINE="'unsafe-inline'",
-                    ),
-                ),
+                "django.utils.csp": _module("django.utils.csp", CSP=_CSP),
                 "requests": _module(
                     "requests",
                     get=lambda *a, **kw: types.SimpleNamespace(ok=False, text=""),

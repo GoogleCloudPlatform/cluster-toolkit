@@ -78,11 +78,15 @@ JQUERY_UI_JS_SRI = "sha256-lSjKY0/srUM9BE3dPm+c4fBo1dky2v27Gdjm2uoZaL0="
 JQUERY_UI_IMG_PREFIX = "https://code.jquery.com/ui/1.13.2/themes/base/images/"
 
 _NONCE_PLACEHOLDER = "__OFE_CSP_NONCE__"
+_EXPR_PLACEHOLDER = "__OFE_EXPR__"
 _DJANGO_BLOCK_COMMENT_RE = re.compile(
     r"\{%\s*comment\b[^%]*%\}.*?\{%\s*endcomment\s*%\}", re.S
 )
 _DJANGO_LINE_COMMENT_RE = re.compile(r"\{#.*?#\}", re.S)
 _DJANGO_NONCE_RE = re.compile(r"\{\{\s*csp_nonce\s*\}\}")
+_UNQUOTED_ATTR_VAL_RE = re.compile(
+    r"([A-Za-z_:][\w:.-]*\s*=\s*)(?:\{\{.*?\}\}|\{%.*?%\})", re.S
+)
 _DJANGO_TAG_RE = re.compile(r"\{%.*?%\}|\{\{.*?\}\}", re.S)
 _INLINE_EVENT_NAME_RE = re.compile(r"^on[a-z]+$", re.I)
 _URI_ATTR_NAMES = frozenset({"href", "src", "action", "formaction", "data"})
@@ -201,6 +205,7 @@ def _parse_template(raw_html):
     cleaned = _DJANGO_BLOCK_COMMENT_RE.sub("", raw_html)
     cleaned = _DJANGO_LINE_COMMENT_RE.sub("", cleaned)
     cleaned = _DJANGO_NONCE_RE.sub(_NONCE_PLACEHOLDER, cleaned)
+    cleaned = _UNQUOTED_ATTR_VAL_RE.sub(rf"\1{_EXPR_PLACEHOLDER}", cleaned)
     cleaned = _DJANGO_TAG_RE.sub(" ", cleaned)
     parser = _TemplateTagParser()
     parser.feed(cleaned)
@@ -576,35 +581,53 @@ class FrontendAssetsAndBootstrapTests(unittest.TestCase):
 class ContentSecurityPolicyTests(unittest.TestCase):
     """Verify template nonce hygiene, CSP settings, and Grafana proxy override."""
 
+    def _assert_template_csp_clean(self, raw_html, rel="<inline>"):
+        parsed = _parse_template(raw_html)
+        script_count = 0
+        for attrs, _, _ in parsed.scripts:
+            script_type = (_first_attr(attrs, "type") or "").strip().lower()
+            if script_type == "application/json":
+                continue
+            script_count += 1
+            self.assertEqual(
+                _first_attr(attrs, "nonce"),
+                _NONCE_PLACEHOLDER,
+                f"Missing CSP nonce on <script> in {rel}",
+            )
+        for tag, attrs, _ in parsed.tags:
+            for attr_name, attr_val in attrs:
+                self.assertNotRegex(
+                    attr_name,
+                    _INLINE_EVENT_NAME_RE,
+                    f"Inline event attribute {attr_name!r} on <{tag}> in {rel}",
+                )
+                if attr_name in _URI_ATTR_NAMES:
+                    self.assertFalse(
+                        _is_javascript_uri(attr_val),
+                        f"javascript: URI in {attr_name!r} on <{tag}> in {rel}",
+                    )
+        return script_count
+
     def test_templates_have_no_inline_events_js_uris_and_nonce_all_scripts(self):
         script_count = 0
         for root, path in _iter_html_templates():
             rel = path.relative_to(root.parent).as_posix()
-            parsed = _parse_template(path.read_text(encoding="utf-8"))
             with self.subTest(template=rel):
-                for attrs, _, _ in parsed.scripts:
-                    script_type = (_first_attr(attrs, "type") or "").strip().lower()
-                    if script_type == "application/json":
-                        continue
-                    script_count += 1
-                    self.assertEqual(
-                        _first_attr(attrs, "nonce"),
-                        _NONCE_PLACEHOLDER,
-                        f"Missing CSP nonce on <script> in {rel}",
-                    )
-                for tag, attrs, _ in parsed.tags:
-                    for attr_name, attr_val in attrs:
-                        self.assertNotRegex(
-                            attr_name,
-                            _INLINE_EVENT_NAME_RE,
-                            f"Inline event attribute {attr_name!r} on <{tag}> in {rel}",
-                        )
-                        if attr_name in _URI_ATTR_NAMES:
-                            self.assertFalse(
-                                _is_javascript_uri(attr_val),
-                                f"javascript: URI in {attr_name!r} on <{tag}> in {rel}",
-                            )
+                script_count += self._assert_template_csp_clean(
+                    path.read_text(encoding="utf-8"), rel
+                )
         self.assertGreaterEqual(script_count, 40)
+
+    def test_csp_checks_reject_violations_and_unquoted_attr_tokens(self):
+        for bad_html in (
+            "<script>alert(1)</script>",
+            '<script nonce="static-nonce">alert(1)</script>',
+            '<button data-id={{ item.id }} onclick="go()">Go</button>',
+            '<a id={% url "index" %} href="&#106;avascript:void(0)">Link</a>',
+            '<div id="x"{{ extra }}onclick="go()"></div>',
+        ):
+            with self.subTest(bad_html=bad_html), self.assertRaises(AssertionError):
+                self._assert_template_csp_clean(bad_html)
 
     def test_delegated_data_attributes_and_base_generic_listeners(self):
         back_buttons = 0
