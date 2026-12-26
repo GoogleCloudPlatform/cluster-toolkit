@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/config"
+	"slices"
 	"strings"
 
 	"github.com/zclconf/go-cty/cty"
@@ -146,6 +147,7 @@ func resolveZones(blueprint config.Blueprint, module *config.Module, globalZone 
 	for z := range source {
 		zones = append(zones, z)
 	}
+	slices.Sort(zones)
 	return zones, nil
 }
 

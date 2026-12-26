@@ -299,6 +299,33 @@ func (s *zeroSuite) TestUseModule(c *C) {
 		useModule(&mod, used)
 		c.Check(mod.Settings, DeepEquals, Dict{}.With("mud", cur)) // no change
 	}
+
+	{ // Multiple used modules in a single applyUseModules call
+		u1 := tMod("u1").outputs("items", "scalar", "explicit").build()
+		u2 := tMod("u2").outputs("items", "scalar", "explicit").build()
+		u3 := tMod("u3").outputs("items").build()
+
+		mod := tMod("lime").
+			inputs(
+				VarInfo{Name: "items", Type: cty.List(cty.String)},
+				VarInfo{Name: "scalar", Type: cty.String},
+				VarInfo{Name: "explicit", Type: cty.String},
+			).
+			set("explicit", "kept").
+			uses("u1", "u2", "u3").
+			build()
+
+		bp := Blueprint{Groups: []Group{{Modules: []Module{u1, u2, u3, mod}}}}
+		c.Assert(bp.applyUseModules(&bp.Groups[0].Modules[3]), IsNil)
+
+		got := bp.Groups[0].Modules[3].Settings
+		c.Check(got.Get("items"), DeepEquals, AsProductOfModuleUse(
+			MustParseExpression(`flatten([module.u3.items, module.u2.items, module.u1.items])`).AsValue(),
+			"u1", "u2", "u3"))
+		c.Check(got.Get("scalar"), DeepEquals, AsProductOfModuleUse(
+			ModuleRef("u1", "scalar").AsValue(), "u1"))
+		c.Check(got.Get("explicit"), DeepEquals, cty.StringVal("kept"))
+	}
 }
 
 func (s *zeroSuite) TestExpandModule(c *C) {
