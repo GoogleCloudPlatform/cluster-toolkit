@@ -361,7 +361,16 @@ introduced in Django v3.1.
 
 Finally, `templates` directory contains the web view templates. Django ships
 with its own template engine to process these template files and insert dynamic
-contents to them.
+contents to them. Templates inherit from `base_generic.html`, which loads
+Bootstrap 5 (`5.3.9`) and jQuery (`3.7.1`) with Subresource Integrity (SRI)
+hashes. `website/settings.py` enables Django's `ContentSecurityPolicyMiddleware`
+(`SECURE_CSP`), so every executable `<script>` tag must include
+`nonce="{{ csp_nonce }}"`, and templates use standard DOM event listeners rather
+than inline `on*` attributes or `javascript:` URIs (use `data-history-back` on
+`<button type="button">` and `data-confirm="..."` on `<form>` for the delegated
+listeners in `base_generic.html`). Form widgets in `forms.py` and templates use
+Bootstrap 5 classes (`form-select` for `<select>`, `form-check-input` for
+checkboxes, and `form-control` for text/number inputs).
 
 ## Workbenches Architecture
 

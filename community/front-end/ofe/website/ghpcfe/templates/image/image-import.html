@@ -17,7 +17,7 @@
 {% extends "base_generic.html" %}
 
 {% block extrameta %}
-  <script>
+  <script nonce="{{ csp_nonce }}">
     function showImportField(choice) {
       let textInput = document.getElementById("textInputContiner");
       let dropdown = document.getElementById("dropdownContainer");
@@ -34,6 +34,23 @@
         dropdown.style.display = "none";    
       }
     }
+
+    function syncImportField() {
+      var checked = document.querySelector('input[name="inputOption"]:checked');
+      if (checked) {
+        showImportField(checked.value);
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", function() {
+      document.querySelectorAll('input[name="inputOption"]').forEach(function(radio) {
+        radio.addEventListener("change", function() {
+          showImportField(this.value);
+        });
+      });
+      syncImportField();
+    });
+    window.addEventListener("pageshow", syncImportField);
     </script>
 
 {% endblock %}
@@ -53,7 +70,7 @@
     {% csrf_token %}
   
   {% for field in form.visible_fields %}
-      <div class="form-group">
+      <div class="mb-3">
         {{ field.label_tag }}
         {{ field.errors }}
         {{ field }}
@@ -64,13 +81,13 @@
         {% if field.name == 'cloud_credential' %}
         <br>
         <h5>Select image to import:</h5>
-        <div class="form-group">
-          <input type="radio" id="textOption" name="inputOption" value="text" onclick="showImportField('text')" checked>
+        <div class="mb-3">
+          <input type="radio" id="textOption" name="inputOption" value="text" checked>
           <label for="textOption">Input image name manually</label>
-          <input type="radio" id="dropdownOption" name="inputOption" value="dropdown" onclick="showImportField('dropdown')">
+          <input type="radio" id="dropdownOption" name="inputOption" value="dropdown">
           <label for="dropdownOption">Select from uploaded images</label>
         </div>
-        <div id="textInputContiner" class="form-group" style="display:block;" >
+        <div id="textInputContiner" class="mb-3" style="display:block;" >
           <label for="textInputName">Name:</label>
           <input type="text" id="textInputName" name="textInputName" class="form-control">
           <small class="form-text text-muted">Enter the existing image name</small>
@@ -79,9 +96,9 @@
           <small class="form-text text-muted">Enter the family of the existing image
           </small>
         </div>
-        <div id = "dropdownContainer" class="form-group" class="form-control" style="display:none;">
+        <div id = "dropdownContainer" class="mb-3" style="display:none;">
           <label for="dropdown">Select an option:</label>
-          <select id="dropdown" name="dropdown" class="form-control">
+          <select id="dropdown" name="dropdown" class="form-select">
             <option value="NULL">------</option>
           </select>
         </div>
@@ -97,7 +114,7 @@
 
 
   {{ image_choice|json_script:"image-list-data" }}
-  <script>
+  <script nonce="{{ csp_nonce }}">
     var image_list_json = JSON.parse(document.getElementById("image-list-data").textContent);
 
     function updateImageDrop(json_list, credential_id){
@@ -119,7 +136,10 @@
       updateImageDrop(image_list_json,selectedCredential)
     }
 
-    document.getElementById("id_cloud_credential").addEventListener("change", credChange);
+    var credSelect = document.getElementById("id_cloud_credential");
+    if (credSelect) {
+      credSelect.addEventListener("change", credChange);
+    }
 
 </script>
   

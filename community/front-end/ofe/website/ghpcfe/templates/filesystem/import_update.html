@@ -26,37 +26,37 @@
   <form action="" method="post">
     {% csrf_token %}
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.name.errors }}
       {{ form.name.label_tag }}
       {{ form.name }}
         <small class="form-text text-muted">{{ form.name.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.vpc.errors }}
       {{ form.vpc.label_tag }}
       {{ form.vpc }}
         <small class="form-text text-muted">{{ form.vpc.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.cloud_zone.errors }}
       {{ form.cloud_zone.label_tag }}
       {{ form.cloud_zone }}
         <small class="form-text text-muted">{{ form.cloud_zone.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.hostname_or_ip.errors }}
       {{ form.hostname_or_ip.label_tag }}
       {{ form.hostname_or_ip }}
         <small class="form-text text-muted">{{ form.hostname_or_ip.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.fstype.errors }}
       {{ form.fstype.label_tag }}
       {{ form.fstype }}
         <small class="form-text text-muted">{{ form.fstype.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.share_name.errors }}
       {{ form.share_name.label_tag }}
       {{ form.share_name }}

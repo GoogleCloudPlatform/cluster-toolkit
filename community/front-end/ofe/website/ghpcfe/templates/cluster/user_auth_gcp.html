@@ -16,7 +16,7 @@
 
 {% extends "base_generic.html" %}
 {% block extrameta %}
-<script>
+<script nonce="{{ csp_nonce }}">
 
 function getFormCsrfToken() {
     var tokenInput = document.querySelector('#controlBlock input[name="csrfmiddlewaretoken"]');
@@ -159,6 +159,13 @@ function startAuth() {
     });
 }
 
+document.addEventListener("DOMContentLoaded", function() {
+    var startButton = document.getElementById("startButton");
+    if (startButton) {
+        startButton.addEventListener("click", startAuth);
+    }
+});
+
 </script>
 {% endblock %}
 
@@ -173,7 +180,7 @@ function startAuth() {
 
 <div id="controlBlock">
 {% csrf_token %}
-<button type="button" id="startButton" onclick="startAuth()" class="btn btn-primary">Authorize {{ user.get_username }} for {{ cluster.name }} for GCS</button>
+<button type="button" id="startButton" class="btn btn-primary">Authorize {{ user.get_username }} for {{ cluster.name }} for GCS</button>
 </div>
 
 

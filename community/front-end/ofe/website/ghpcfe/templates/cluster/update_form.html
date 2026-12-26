@@ -37,43 +37,43 @@
 
 <form action="" method="post" id="clusterForm">
   {% csrf_token %}
-  <div class="form-group displayed">
+  <div class="mb-3 displayed">
     {{ form.cloud_credential.errors }}
     {{ form.cloud_credential.label_tag }}
     {{ form.cloud_credential }}
     <small class="form-text text-muted">{{ form.cloud_credential.help_text }}</small>
   </div>
-  <div class="form-group displayed">
+  <div class="mb-3 displayed">
     {{ form.name.errors }}
     {{ form.name.label_tag }}
     {{ form.name }}
     <small class="form-text text-muted">{{ form.name.help_text }}</small>
   </div>
-  <div class="form-group displayed">
+  <div class="mb-3 displayed">
     {{ form.subnet.errors }}
     {{ form.subnet.label_tag }}
     {{ form.subnet }}
     <small class="form-text text-muted">{{ form.subnet.help_text }}</small>
   </div>
-  <div class="form-group displayed">
+  <div class="mb-3 displayed">
     {{ form.cloud_region.errors }}
     {{ form.cloud_region.label_tag }}
     {{ form.cloud_region }}
     <small class="form-text text-muted">{{ form.cloud_region.help_text }}</small>
   </div>
-  <div class="form-group displayed">
+  <div class="mb-3 displayed">
     {{ form.cloud_zone.errors }}
     {{ form.cloud_zone.label_tag }}
     {{ form.cloud_zone }}
     <small class="form-text text-muted">{{ form.cloud_zone.help_text }}</small>
   </div>
-  <div class="form-group">
+  <div class="mb-3">
     {{ form.authorised_users.errors }}
     {{ form.authorised_users.label_tag }}
     {{ form.authorised_users }}
     <small class="form-text text-muted">{{ form.authorised_users.help_text }}</small>
   </div>
-  <div class="form-group">
+  <div class="mb-3">
     {{ form.spackdir.errors }}
     {{ form.spackdir.label_tag }}
     {{ form.spackdir }}
@@ -84,7 +84,7 @@
 
   <p style="text-decoration: underline; font-size: large;">Artifact/Container Registries</p>
 
-  <div class="form-group">
+  <div class="mb-3">
     {{ form.use_containers.errors }}
     <div class="grid-container">
       <label class="slider-switch-container">
@@ -99,7 +99,7 @@
     </div>
   </div>
 
-  <div class="form-group">
+  <div class="mb-3">
     {{ form.enable_slurm_auth.errors }}
     <div class="grid-container">
       <label class="slider-switch-container">
@@ -142,6 +142,10 @@
   
                 {% if field.name in "repo_mirror_url repo_username repo_password" %}
                   {{ field|add_class:"repo-remote form-control" }}
+                {% elif field.name == "format" or field.name == "repo_mode" %}
+                  {{ field|add_class:"form-select" }}
+                {% elif field.widget_type == "checkbox" %}
+                  {{ field|add_class:"form-check-input" }}
                 {% else %}
                   {{ field|add_class:"form-control" }}
                 {% endif %}
@@ -170,30 +174,30 @@
       <tr class="controller_row">
         <th>Controller</th>
         <td>
-          <div class="form-group">
+          <div class="mb-3">
             <input type="number" name="num_controller_nodes" value="1" class="form-control" disabled>
           </div>
         </td>
         <td>
-          <div class="form-group">
+          <div class="mb-3">
             {{ form.controller_instance_type.errors.as_ul }}
             {{ form.controller_instance_type }}
           </div>
         </td>
         <td>
-          <div class="form-group">
+          <div class="mb-3">
             {{ form.controller_disk_size.errors.as_ul }}
             {{ form.controller_disk_size }}
           </div>
         </td>
         <td>
-          <div class="form-group">
+          <div class="mb-3">
             {{ form.controller_disk_type.errors.as_ul }}
             {{ form.controller_disk_type }}
           </div>
         </td>
         <td>
-          <div class="form-group">
+          <div class="mb-3">
             {{ form.controller_node_image.errors.as_ul }}
             {{ form.controller_node_image }}
           </div>
@@ -202,31 +206,31 @@
       <tr class="login_row">
         <th>Login Nodes</th>
         <td>
-          <div class="form-group">
+          <div class="mb-3">
             {{ form.num_login_nodes.errors.as_ul }}
             {{ form.num_login_nodes }}
           </div>
         </td>
         <td>
-          <div class="form-group">
+          <div class="mb-3">
             {{ form.login_node_instance_type.errors.as_ul }}
             {{ form.login_node_instance_type }}
           </div>
         </td>
         <td>
-          <div class="form-group">
+          <div class="mb-3">
             {{ form.login_node_disk_size.errors.as_ul }}
             {{ form.login_node_disk_size }}
           </div>
         </td>
         <td>
-          <div class="form-group">
+          <div class="mb-3">
             {{ form.login_node_disk_type.errors.as_ul }}
             {{ form.login_node_disk_type }}
           </div>
         </td>
         <td>
-          <div class="form-group">
+          <div class="mb-3">
             {{ form.login_node_image.errors.as_ul }}
             {{ form.login_node_image }}
           </div>
@@ -305,7 +309,7 @@
   </div>
   <hr>  
   <p style="text-decoration: underline; font-size: large;">Additional features</p>
-  <div class="form-group">
+  <div class="mb-3">
     {{ form.use_cloudsql.errors }}
     <div class="grid-container">
       <label class="slider-switch-container">
@@ -319,7 +323,7 @@
       </div>
     </div>
   </div>
-  <div class="form-group">
+  <div class="mb-3">
     {{ form.use_bigquery.errors }}
     <div class="grid-container">
       <label class="slider-switch-container">
@@ -362,9 +366,9 @@
 {% endblock %}
 
 {% block tailscript %}
-<script src="{% static 'js/third_party/django-dynamic-formset/jquery.formset.js' %}"></script>
+<script src="{% static 'js/third_party/django-dynamic-formset/jquery.formset.js' %}" nonce="{{ csp_nonce }}"></script>
 
-<script>
+<script nonce="{{ csp_nonce }}">
   document.addEventListener('DOMContentLoaded', function() {
     const form = document.getElementById('clusterForm');
     form.addEventListener('submit', function(event) {
@@ -763,7 +767,7 @@ function deletePartition(partitionId, row) {
   });
 </script>
 
-<script>
+<script nonce="{{ csp_nonce }}">
   // Toggle the Artifact Registry table based on the `use_containers` checkbox
   const enableContainersCheckbox = document.getElementById("id_use_containers");
   const artifactRegistrySection = document.getElementById("container_registry_table");
@@ -781,7 +785,7 @@ function deletePartition(partitionId, row) {
   toggleRegistrySection();
 </script>
 
-<script>
+<script nonce="{{ csp_nonce }}">
   // Once the document (and formset) is ready:
   $(document).ready(function () {
 
@@ -830,7 +834,7 @@ function deletePartition(partitionId, row) {
 </script>
 
 {% if object.status == "r" %}
-<script>
+<script nonce="{{ csp_nonce }}">
   // Wait for the document to be fully loaded before running the script
   document.addEventListener('DOMContentLoaded', function () {
     // Get all elements with the class "displayed"

@@ -31,9 +31,9 @@
 
   <form action="" method="post">
     {% csrf_token %}
-    <div class="form-group">
+    <div class="mb-3">
       <label for="id_cluster">Cluster:</label>
-      <select name="cluster" class="form-control" required id="id_cluster">
+      <select name="cluster" class="form-select" required id="id_cluster">
         <option value="" selected>--------</option>
     {% for cluster in cluster_list %}
         <option value="{{ cluster.id }}" >{{ cluster.name }}</option>
@@ -41,7 +41,7 @@
       </select>
       <small class="form-text text-muted">Select a cluster to install this application</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       <label for="id_cluster">Application Type:</label>
       <br/>
       <input type="radio" id="type1" name="application-type" value="spack" required>

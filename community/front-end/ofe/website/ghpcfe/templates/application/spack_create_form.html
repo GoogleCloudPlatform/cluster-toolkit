@@ -18,8 +18,8 @@
 
 {% block extrameta %}
 <link rel="stylesheet" href="https://code.jquery.com/ui/1.13.2/themes/base/jquery-ui.min.css" integrity="sha256-VNxxeWv78fBpVZ3cM8LomS7+xUH2IXl6hJ1EKmmCJpY=" crossorigin="anonymous">
-<script src="https://code.jquery.com/ui/1.13.2/jquery-ui.min.js" integrity="sha256-lSjKY0/srUM9BE3dPm+c4fBo1dky2v27Gdjm2uoZaL0=" crossorigin="anonymous"></script>
-<script>
+<script src="https://code.jquery.com/ui/1.13.2/jquery-ui.min.js" integrity="sha256-lSjKY0/srUM9BE3dPm+c4fBo1dky2v27Gdjm2uoZaL0=" crossorigin="anonymous" nonce="{{ csp_nonce }}"></script>
+<script nonce="{{ csp_nonce }}">
 $( function() {
     $.getJSON("{% url 'api-spack-list' %}", function(data) {
         $( "#id_spack_name" ).autocomplete({
@@ -75,7 +75,7 @@ $( function() {
   <form action="" method="post">
     {% csrf_token %}
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.cluster.errors }}
       {{ form.cluster.label_tag }}
       {{ form.cluster }}
@@ -85,37 +85,37 @@ $( function() {
       {#   augment with a hidden field                                      #}
       <input type="hidden" name="cluster" class="form-control" id="id_cluster" value="{{ cluster.id }}">
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.spack_name.errors }}
       {{ form.spack_name.label_tag }}
       {{ form.spack_name }}
         <small class="form-text text-muted">{{ form.spack_name.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.name.errors }}
       {{ form.name.label_tag }}
       {{ form.name }}
         <small class="form-text text-muted">{{ form.name.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.version.errors }}
       {{ form.version.label_tag }}
       {{ form.version }}
         <small class="form-text text-muted">{{ form.version.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.spack_spec.errors }}
       {{ form.spack_spec.label_tag }}
       {{ form.spack_spec }}
         <small class="form-text text-muted">{{ form.spack_spec.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.description.errors }}
       {{ form.description.label_tag }}
       {{ form.description }}
         <small class="form-text text-muted">{{ form.description.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.install_partition.errors }}
       {{ form.install_partition.label_tag }}
       {{ form.install_partition }}

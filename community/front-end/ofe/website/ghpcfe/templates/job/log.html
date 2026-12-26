@@ -20,7 +20,7 @@
   {% if object.status == "p" or object.status == "q" or object.status == "d" or object.status == "r" or object.status == "u"%}
   <meta http-equiv="refresh" content="15" />
   {% endif %}
-<script>
+<script nonce="{{ csp_nonce }}">
 window.onload=function(event) {
     {% for logfile in log_files %}
 	{
