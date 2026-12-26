@@ -138,7 +138,11 @@ func (c *Collector) CollectMetrics(errorCode int, err error) {
 	c.metadata[DYNAMIC_MAX_NODE_COUNTS] = getDynamicNodeCounts(c.blueprint, "max")
 	c.metadata[OS_NAME] = getOSName()
 	c.metadata[OS_VERSION] = getOSVersion()
-	c.metadata[TERRAFORM_VERSION] = getTerraformVersion()
+	if isJobCommand(c.eventCmd) {
+		c.metadata[TERRAFORM_VERSION] = ""
+	} else {
+		c.metadata[TERRAFORM_VERSION] = getTerraformVersion()
+	}
 	c.metadata[INSTALLATION_MODE] = c.installationMode
 	c.metadata[IS_AI_ASSISTED] = strconv.FormatBool(isAIAssisted(c.blueprint, c.eventCmd, c.eventArgs))
 	if _, exists := c.metadata[EXPORT_TO_CLUSTER_DIRECTOR]; !exists {
@@ -266,6 +270,14 @@ func getCommandName(cmd *cobra.Command) string {
 	} else {
 		return strings.TrimPrefix(path, "gcluster ")
 	}
+}
+
+func isJobCommand(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	name := getCommandName(cmd)
+	return name == "job" || strings.HasPrefix(name, "job ")
 }
 
 func getCmdFlags(cmd *cobra.Command) string {

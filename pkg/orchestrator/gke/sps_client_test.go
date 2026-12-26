@@ -1132,7 +1132,7 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 		jobQueue         string
 		kueueCRD         bool
 		kueueCRDErr      error
-		kueueAPIRes      shell.CommandResult
+		kueueAPIPresent  bool
 		wantQueueSubstr  string
 		wantOmitQueue    bool
 		wantKueueEnabled bool
@@ -1161,7 +1161,6 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 			name:             "crd_403_falls_back_to_apis_discovery",
 			jobQueue:         "   ",
 			kueueCRDErr:      apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
-			kueueAPIRes:      shell.CommandResult{ExitCode: 1, Stderr: "Error from server (NotFound): not found"},
 			wantOmitQueue:    true,
 			wantKueueEnabled: false,
 			wantRawDiscovery: true,
@@ -1173,13 +1172,11 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 			responses := map[string][]shell.CommandResult{
 				"gcloud container clusters get-credentials": {{ExitCode: 0}},
 			}
-			if tc.wantRawDiscovery {
-				responses["kubectl get --raw /apis/kueue.x-k8s.io"] = []shell.CommandResult{tc.kueueAPIRes}
-			}
 			mockExec := k8stest.NewMockExecutor(responses)
 			kc := &k8stest.MockKubeClient{
 				Namespace: "default",
 				GetCounts: map[string]int{},
+				APIGroups: map[string]bool{"kueue.x-k8s.io": tc.kueueAPIPresent},
 				Objects: map[string][]unstructured.Unstructured{
 					"jobsets": {testSPSJobSetObject(t, "default", "sps-j6080103", testSPSJobSetJSON)},
 					"pods":    {testSPSHeadPodObject("default", "sps-j6080103", "Running")},
@@ -1233,14 +1230,14 @@ func assertSPSKueueManifestOutcome(t *testing.T, dryOut string, orc *GKEOrchestr
 	if kc.GetCounts["customresourcedefinitions"] != 1 {
 		t.Errorf("expected 1 in-process CRD GetResource call, got %v", kc.GetCounts)
 	}
-	hasRawCall := false
+	hasRawCall := slices.Contains(kc.APIGroupCalls, "kueue.x-k8s.io")
+	if hasRawCall != wantRaw {
+		t.Errorf("in-process /apis discovery called = %v, want %v (probes=%v execCalls=%v)", hasRawCall, wantRaw, kc.APIGroupCalls, execCalls)
+	}
 	for _, c := range execCalls {
 		if strings.Contains(c, "/apis/kueue.x-k8s.io") {
-			hasRawCall = true
+			t.Errorf("unexpected kubectl /apis subprocess call: %q", c)
 		}
-	}
-	if hasRawCall != wantRaw {
-		t.Errorf("raw /apis discovery called = %v, want %v (calls=%v)", hasRawCall, wantRaw, execCalls)
 	}
 }
 
@@ -1248,44 +1245,43 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 	t.Run("503 on CRD Get fails fast without raw discovery or poisoning kueueEnabled", func(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.client.KubeClient = &k8stest.MockKubeClient{
+		kc := &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
 				"customresourcedefinitions": apierrors.NewServiceUnavailable("apiserver busy"),
 			},
 		}
+		orc.client.KubeClient = kc
 		installed, err := orc.hasKueueInstalledForSPS()
 		if installed || !apierrors.IsServiceUnavailable(err) {
 			t.Fatalf("hasKueueInstalledForSPS(503) = (%v, %v), want (false, ServiceUnavailable)", installed, err)
 		}
-		if len(mockExec.Calls) != 0 {
-			t.Errorf("503 must not fall back to kubectl raw discovery, got calls: %v", mockExec.Calls)
+		if len(kc.APIGroupCalls) != 0 || len(mockExec.Calls) != 0 {
+			t.Errorf("503 must not fall back to API discovery, got probes=%v calls=%v", kc.APIGroupCalls, mockExec.Calls)
 		}
 	})
 
 	t.Run("403 on CRD Get with /apis 200 returns true", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/kueue.x-k8s.io": {{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}},
-		})
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.KubeContext = "ctx-a"
-		orc.client.KubeClient = &k8stest.MockKubeClient{
+		kc := &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
 				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
 			},
+			APIGroups: map[string]bool{"kueue.x-k8s.io": true},
 		}
+		orc.client.KubeClient = kc
 		installed, err := orc.hasKueueInstalledForSPS()
 		if err != nil || !installed {
 			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 200) = (%v, %v), want (true, nil)", installed, err)
 		}
-		if len(mockExec.Calls) != 1 {
-			t.Errorf("expected 1 raw /apis discovery call, got %v", mockExec.Calls)
+		if len(kc.APIGroupCalls) != 1 || len(mockExec.Calls) != 0 {
+			t.Errorf("expected 1 in-process /apis discovery call and 0 kubectl calls, got probes=%v calls=%v", kc.APIGroupCalls, mockExec.Calls)
 		}
 	})
 
 	t.Run("403 on CRD Get with /apis 404 returns false", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/kueue.x-k8s.io": {{ExitCode: 1, Stderr: "Error from server (NotFound): the server could not find the requested resource"}},
-		})
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.KubeContext = "ctx-a"
 		orc.client.KubeClient = &k8stest.MockKubeClient{
@@ -1300,14 +1296,15 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 	})
 
 	t.Run("403 on CRD Get with inconclusive /apis probe falls back to conservative true", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/kueue.x-k8s.io": {{ExitCode: 1, Stderr: "Unable to connect to the server: EOF"}},
-		})
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.KubeContext = "ctx-a"
 		orc.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
 				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
+			},
+			APIGroupErrs: map[string]error{
+				"kueue.x-k8s.io": errors.New("Unable to connect to the server: EOF"),
 			},
 		}
 		installed, err := orc.hasKueueInstalledForSPS()

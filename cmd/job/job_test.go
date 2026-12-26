@@ -1410,7 +1410,7 @@ func newK8sTPUDryRunServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func stubK8sDryRunSubprocess(t *testing.T) *[]string {
+func stubK8sDryRunSubprocess(t *testing.T) {
 	t.Helper()
 	origExec := shell.ExecuteCommand
 	origExecTimeout := shell.ExecuteCommandWithTimeout
@@ -1418,50 +1418,14 @@ func stubK8sDryRunSubprocess(t *testing.T) *[]string {
 		shell.ExecuteCommand = origExec
 		shell.ExecuteCommandWithTimeout = origExecTimeout
 	})
-	var recorded []string
 	handle := func(name string, args ...string) shell.CommandResult {
 		joined := strings.Join(args, " ")
-		recorded = append(recorded, name+" "+joined)
-		if name != "kubectl" {
-			t.Errorf("unexpected non-kubectl subprocess in TypeK8s dry-run: %s %s", name, joined)
-			return shell.CommandResult{ExitCode: 1, Stderr: "unexpected subprocess in TypeK8s dry-run"}
-		}
-		if strings.Contains(joined, "get deployment kueue-controller-manager") || strings.Contains(joined, "get crd clusterqueues.kueue.x-k8s.io") {
-			return shell.CommandResult{ExitCode: 1, Stderr: `Error from server (NotFound): resource not found`}
-		}
-		for prefix, out := range map[string]string{
-			"get --raw /apis/slice.tpu.google.com":                           "{}",
-			"get crd jobsets.jobset.x-k8s.io":                                "customresourcedefinition.apiextensions.k8s.io/jobsets.jobset.x-k8s.io",
-			"get deployment jobset-controller-manager":                       `{"status":{"availableReplicas":1}}`,
-			"get service jobset-webhook-service":                             `{"metadata":{"name":"jobset-webhook-service"}}`,
-			"get endpointslice -l kubernetes.io/service-name=jobset-webhook": `{"items":[{"endpoints":[{"addresses":["10.0.0.2"],"conditions":{"ready":true}}]}]}`,
-			"get serviceaccount":                                             `{"metadata":{"name":"default"}}`,
-			"get secrets":                                                    `{"items":[]}`,
-		} {
-			if strings.Contains(joined, prefix) {
-				return shell.CommandResult{ExitCode: 0, Stdout: out}
-			}
-		}
-		t.Errorf("unexpected kubectl command outside dry-run allowlist: kubectl %s", joined)
-		return shell.CommandResult{ExitCode: 1, Stderr: "unexpected kubectl command: " + joined}
+		t.Errorf("unexpected subprocess in TypeK8s dry-run: %s %s", name, joined)
+		return shell.CommandResult{ExitCode: 1, Stderr: "unexpected subprocess: " + name + " " + joined}
 	}
 	shell.ExecuteCommand = handle
 	shell.ExecuteCommandWithTimeout = func(_ time.Duration, name string, args ...string) shell.CommandResult {
 		return handle(name, args...)
-	}
-	return &recorded
-}
-
-func assertNoForbiddenDryRunSubprocessCalls(t *testing.T, calls []string) {
-	t.Helper()
-	forbidden := []string{" pvc", " pv", " storageclass", " priorityclass", " apply"}
-	for _, call := range calls {
-		lower := strings.ToLower(call)
-		for _, tok := range forbidden {
-			if strings.Contains(lower, tok) {
-				t.Errorf("forbidden subprocess call during TypeK8s dry-run (%q): %s", strings.TrimSpace(tok), call)
-			}
-		}
 	}
 }
 
@@ -1573,7 +1537,7 @@ func TestSubmitCmd_TypeK8sRealOrchestratorDryRun(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetJobFlags()
-			calls := stubK8sDryRunSubprocess(t)
+			stubK8sDryRunSubprocess(t)
 			gkeOrchestratorFactory = nil
 			outPath := filepath.Join(t.TempDir(), tc.name+".yaml")
 			args := append([]string{
@@ -1587,7 +1551,6 @@ func TestSubmitCmd_TypeK8sRealOrchestratorDryRun(t *testing.T) {
 			if _, err := executeCommand(JobCmd, args...); err != nil {
 				t.Fatalf("executeCommand(%v) err = %v", args, err)
 			}
-			assertNoForbiddenDryRunSubprocessCalls(t, *calls)
 			raw, err := os.ReadFile(outPath)
 			if err != nil {
 				t.Fatalf("ReadFile(%s): %v", outPath, err)

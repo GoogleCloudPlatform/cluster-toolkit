@@ -15,6 +15,7 @@
 package k8stest
 
 import (
+	"context"
 	"fmt"
 	"hpc-toolkit/pkg/orchestrator"
 	"slices"
@@ -35,6 +36,14 @@ type AppliedObject struct {
 	Object    *unstructured.Unstructured
 }
 
+// AccessCheck records one MockKubeClient.CheckAccess call.
+type AccessCheck struct {
+	Verb      string
+	Group     string
+	Resource  string
+	Namespace string
+}
+
 // MockKubeClient is an in-memory KubeClient whose fixtures and recorded calls are exported for assertions.
 type MockKubeClient struct {
 	mu                 sync.Mutex
@@ -48,25 +57,31 @@ type MockKubeClient struct {
 	JobSets []orchestrator.JobStatus
 
 	// Fixtures keyed by gvr.Resource.
-	Objects            map[string][]unstructured.Unstructured
-	ListErrs           map[string]error
-	ListNamespaces     map[string]string
-	ListLabelSelectors map[string]string
-	ListCounts         map[string]int
-	GetErr             error
-	GetErrs            map[string]error
-	GetCounts          map[string]int
-	DeleteErrs         map[string]error
-	Deleted            map[string][]string
-	DeletePre          map[string]*metav1.Preconditions
-	Applied            []AppliedObject
-	ApplyErr           error
-	ApplyErrs          map[string]error
-	ApplyFunc          func(gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) error
-	ResolveGVRFunc     func(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error)
-	FilterLabels       bool
-	GetFunc            func(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error)
-	ListFunc           func(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error)
+	Objects                map[string][]unstructured.Unstructured
+	ListErrs               map[string]error
+	ListNamespaces         map[string]string
+	ListLabelSelectors     map[string]string
+	ListCounts             map[string]int
+	GetErr                 error
+	GetErrs                map[string]error
+	GetCounts              map[string]int
+	DeleteErrs             map[string]error
+	Deleted                map[string][]string
+	DeletePre              map[string]*metav1.Preconditions
+	Applied                []AppliedObject
+	ApplyErr               error
+	ApplyErrs              map[string]error
+	ApplyFunc              func(gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) error
+	ResolveGVRFunc         func(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error)
+	APIGroups              map[string]bool
+	APIGroupErrs           map[string]error
+	APIGroupCalls          []string
+	HasAPIGroupVersionFunc func(ctx context.Context, groupVersion string) (bool, error)
+	AccessChecks           []AccessCheck
+	CheckAccessFunc        func(ctx context.Context, verb, group, resource, namespace string) (bool, error)
+	FilterLabels           bool
+	GetFunc                func(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error)
+	ListFunc               func(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error)
 }
 
 func (m *MockKubeClient) ListWorkloads(namespace string, workloadName string) ([]string, error) {
@@ -258,6 +273,39 @@ func (m *MockKubeClient) ResolveGVR(gvk schema.GroupVersionKind) (schema.GroupVe
 		GroupKind:        gvk.GroupKind(),
 		SearchedVersions: []string{gvk.Version},
 	}
+}
+
+func (m *MockKubeClient) HasAPIGroupVersion(ctx context.Context, groupVersion string) (bool, error) {
+	m.mu.Lock()
+	m.APIGroupCalls = append(m.APIGroupCalls, groupVersion)
+	fn := m.HasAPIGroupVersionFunc
+	if fn != nil {
+		m.mu.Unlock()
+		return fn(ctx, groupVersion)
+	}
+	err := m.APIGroupErrs[groupVersion]
+	present := m.APIGroups[groupVersion]
+	m.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	return present, nil
+}
+
+func (m *MockKubeClient) CheckAccess(ctx context.Context, verb, group, resource, namespace string) (bool, error) {
+	m.mu.Lock()
+	m.AccessChecks = append(m.AccessChecks, AccessCheck{
+		Verb:      verb,
+		Group:     group,
+		Resource:  resource,
+		Namespace: namespace,
+	})
+	fn := m.CheckAccessFunc
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, verb, group, resource, namespace)
+	}
+	return true, nil
 }
 
 func (m *MockKubeClient) GetCurrentNamespace(clusterName, location, projectID string) (string, error) {

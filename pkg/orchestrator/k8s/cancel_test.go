@@ -941,6 +941,7 @@ func TestOrchestratorCancelJob_GetForbiddenStillPollsOwnedSlices(t *testing.T) {
 	client := &cancelPollingSliceClient{
 		MockKubeClient: k8stest.MockKubeClient{
 			Namespace: "ml",
+			APIGroups: map[string]bool{"jobset.x-k8s.io": true},
 			GetErr:    apierrors.NewForbidden(schema.GroupResource{Group: "jobset.x-k8s.io", Resource: "jobsets"}, "dyn-job", errors.New("denied")),
 		},
 		listSlices: func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) {

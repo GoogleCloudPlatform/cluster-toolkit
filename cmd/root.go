@@ -54,7 +54,13 @@ var (
 	telemetryCollector *telemetry.Collector
 	userConfigExists   bool        = false // userConfigExists tracks whether the user configuration has been initialized.
 	telemetryFlushed   atomic.Bool         // 2-state flag for whether telemetry event is flushed or not.
+	tfVersionFunc      = shell.TfVersion
 )
+
+func lazyTfVersion() string {
+	v, _ := tfVersionFunc()
+	return v
+}
 
 var (
 	annotation = make(map[string]string)
@@ -74,6 +80,7 @@ Source code and documentation are available at: https://github.com/GoogleCloudPl
 )
 
 func init() {
+	cobra.AddTemplateFunc("tfVersion", lazyTfVersion)
 	addDependenciesFlags(rootCmd.PersistentFlags())
 	addColorFlag(rootCmd.PersistentFlags())
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
@@ -114,13 +121,10 @@ func Execute() error {
 		tmpl := `gcluster version {{index .Annotations "version"}}
 Built from '{{index .Annotations "branch"}}' branch.
 Commit info: {{index .Annotations "commitInfo"}}
+{{- with tfVersion}}
+Terraform version: {{.}}
+{{- end}}
 `
-		tfVersion, _ := shell.TfVersion()
-		if tfVersion != "" {
-			annotation["tfVersion"] = tfVersion
-			tmpl += `Terraform version: {{index .Annotations "tfVersion"}}
-`
-		}
 		rootCmd.SetVersionTemplate(tmpl)
 	}
 

@@ -16,12 +16,14 @@ package k8s
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"path"
 	"reflect"
 	"regexp"
@@ -31,13 +33,14 @@ import (
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
-	"hpc-toolkit/pkg/shell"
 
 	"gopkg.in/yaml.v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	k8syaml "sigs.k8s.io/yaml"
 )
@@ -68,7 +71,10 @@ const (
 	LastClaimedAtAnnotation = "gcluster.google.com/last-claimed-at"
 	LastClaimedByAnnotation = "gcluster.google.com/last-claimed-by"
 	// gatewayReleaseTimeout bounds how long submit waits for a gateway that is still being deleted.
-	gatewayReleaseTimeout = 2 * time.Minute
+	gatewayReleaseTimeout          = 2 * time.Minute
+	staleGatewayDeleteTimeout      = 60 * time.Second
+	gatewayPVPollInterval          = 1 * time.Second
+	maxGatewayPVRevalidateAttempts = 3
 
 	// MinGCSFuseProfileGKEVersion is the first GKE version with storage profile StorageClasses.
 	MinGCSFuseProfileGKEVersion = "1.35.1-gke.1616000"
@@ -510,43 +516,30 @@ func validateRenderedNFSGateway(pvName, expectedNS, manifest string) (string, er
 
 // CheckNFSPVCreatePermission verifies cluster-scoped PersistentVolume create RBAC for static NFS-backed gateways.
 func (sm *StorageManager) CheckNFSPVCreatePermission(src string, dryRun bool) error {
-	if src == "" || dryRun || sm.c.Executor == nil || sm.c.nfsAuthChecked {
+	if src == "" || dryRun || sm.c == nil || sm.c.nfsAuthChecked {
 		return nil
 	}
-	res := sm.c.Kubectl("auth", "can-i", "create", "persistentvolumes", "--all-namespaces", KubectlReadTimeout)
-	stdout := strings.TrimSpace(res.Stdout)
-	if res.ExitCode == 0 && strings.EqualFold(stdout, "yes") {
+	kc, err := sm.OptionalFailClosedKubeClient()
+	if err != nil {
+		return fmt.Errorf("failed to verify cluster-scoped PersistentVolume create permission for mount %q: %w", src, err)
+	}
+	if kc == nil {
+		return nil
+	}
+	allowed, err := kc.CheckAccess(context.Background(), "create", "", "persistentvolumes", "")
+	if err != nil {
+		return fmt.Errorf("failed to verify cluster-scoped PersistentVolume create permission for mount %q: %w", src, err)
+	}
+	if allowed {
 		sm.c.nfsAuthChecked = true
 		return nil
 	}
-	return nfsPVPermissionError(sm.c.KubeContext, src, res)
-}
-
-func nfsPVPermissionError(kubeContext, src string, res shell.CommandResult) error {
-	stdout, stderr := strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr)
-	lowerOut := strings.ToLower(stdout)
-	canICmd := KubectlCommandLine(kubeContext, "auth", "can-i", "create", "persistentvolumes", "--all-namespaces")
-	isDenial := lowerOut == "no" || strings.HasPrefix(lowerOut, "no - ")
-	if !isDenial {
-		return fmt.Errorf("failed to verify cluster-scoped PersistentVolume create permission for mount %q (`%s`): %s",
-			src, canICmd, KubectlFailureDetail(res))
-	}
-	var detail string
-	if strings.HasPrefix(lowerOut, "no - ") {
-		detail = strings.TrimSpace(stdout[len("no - "):])
-	}
-	if detail == "" {
-		detail = stderr
-	}
-	if detail != "" {
-		detail = fmt.Sprintf(" (%s)", detail)
-	}
 	return fmt.Errorf(
-		"mount %q requires cluster-scoped permission to create PersistentVolumes (`%s` returned no%s). "+
+		"mount %q requires cluster-scoped permission to create PersistentVolumes (SelfSubjectAccessReview denied create persistentvolumes). "+
 			"gcluster does not fall back to inline PodSpec NFS volumes on restricted clusters. "+
 			"Ask a cluster administrator to provision a PersistentVolumeClaim for this NFS export (or use an existing StorageClass) "+
 			"and mount it with --mount \"<pvc-name>;<dest>\" (or --mount \"<pvc-name>/<sub-path>;<dest>\")",
-		src, canICmd, detail)
+		src)
 }
 
 var gcsBucketNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
@@ -631,30 +624,46 @@ func (sm *StorageManager) CheckExistingGatewayPV(pvName, pvcName, ns, renderedYA
 		return nil
 	}
 
-	obj, err := kc.GetResource(PVGVR, "", pvName)
-	if err != nil {
-		if IsNotFoundOrNoMatchError(err) {
-			return nil
+	var nextObj *unstructured.Unstructured
+	for range maxGatewayPVRevalidateAttempts {
+		obj := nextObj
+		nextObj = nil
+		if obj == nil {
+			obj, err = kc.GetResource(PVGVR, "", pvName)
+			if err != nil {
+				if IsNotFoundOrNoMatchError(err) {
+					return nil
+				}
+				return fmt.Errorf("failed to inspect existing gateway PV %q (needs cluster-scoped `get pv`): %w", pvName, err)
+			}
 		}
-		return fmt.Errorf("failed to inspect existing gateway PV %q (needs cluster-scoped `get pv`): %w", pvName, err)
+		replacement, replaced, err := sm.reconcileExistingGatewayPV(pvName, pvcName, ns, renderedYAML, obj)
+		if err != nil || !replaced {
+			return err
+		}
+		nextObj = replacement
 	}
+	return fmt.Errorf("gateway PV %q was recreated concurrently with a new UID by another operation on all %d attempts; wait a moment and resubmit", pvName, maxGatewayPVRevalidateAttempts)
+}
+
+func (sm *StorageManager) reconcileExistingGatewayPV(pvName, pvcName, ns, renderedYAML string, obj *unstructured.Unstructured) (*unstructured.Unstructured, bool, error) {
 	existing, rendered, err := parseExistingAndRenderedGatewayPV(obj, pvName, renderedYAML)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	if existing.Metadata.DeletionTimestamp != "" {
-		return sm.waitForGatewayRelease(pvName, pvcName, ns)
+		return sm.waitForGatewayRelease(pvName, pvcName, ns, obj.GetUID())
 	}
 	if existing.Status.Phase == "Released" || existing.Status.Phase == "Failed" {
-		return sm.recreateStaleGatewayPV(pvName, existing)
+		return sm.recreateStaleGatewayPV(pvName, existing, obj.GetUID())
 	}
 	if err := checkGatewayPVClaimRef(pvName, pvcName, ns, obj, sm.c.KubeContext); err != nil {
-		return err
+		return nil, false, err
 	}
 	if !gatewayPVSpecsEqual(existing, rendered) {
-		return gatewayPVSpecMismatchError(sm.c.KubeContext, pvName, pvcName, ns, existing, rendered)
+		return nil, false, gatewayPVSpecMismatchError(sm.c.KubeContext, pvName, pvcName, ns, existing, rendered)
 	}
-	return nil
+	return nil, false, nil
 }
 
 // checkGatewayPVClaimRef verifies an active gateway PV is not bound to or reserved for a different PVC.
@@ -775,10 +784,54 @@ func storageQuantitiesEqual(a, b string) bool {
 	return strings.TrimSpace(a) == strings.TrimSpace(b)
 }
 
-func (sm *StorageManager) recreateStaleGatewayPV(pvName string, existing existingGatewayPV) error {
+func isTransientPVPollError(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout()) ||
+		apierrors.IsTimeout(err) ||
+		apierrors.IsServerTimeout(err) ||
+		apierrors.IsServiceUnavailable(err) ||
+		apierrors.IsTooManyRequests(err)
+}
+
+func (sm *StorageManager) waitForPVDeleted(kc KubeClient, pvName string, expectedUID k8stypes.UID, timeout time.Duration) (replacement *unstructured.Unstructured, timedOut bool, err error) {
+	nowFn := time.Now
+	if sm.Now != nil {
+		nowFn = sm.Now
+	}
+	var lastTransientErr error
+	deadline := nowFn().Add(timeout)
+	for {
+		obj, err := kc.GetResource(PVGVR, "", pvName)
+		if IsNotFoundOrNoMatchError(err) {
+			return nil, false, nil
+		}
+		if err != nil {
+			if !isTransientPVPollError(err) {
+				return nil, false, err
+			}
+			lastTransientErr = err
+		} else {
+			if expectedUID != "" && obj != nil && obj.GetUID() != expectedUID {
+				return obj, false, nil
+			}
+			lastTransientErr = nil
+		}
+		remaining := deadline.Sub(nowFn())
+		if remaining <= 0 {
+			if lastTransientErr != nil {
+				return nil, false, lastTransientErr
+			}
+			return nil, true, nil
+		}
+		sm.c.Sleep(min(gatewayPVPollInterval, remaining))
+	}
+}
+
+func (sm *StorageManager) recreateStaleGatewayPV(pvName string, existing existingGatewayPV, expectedUID k8stypes.UID) (*unstructured.Unstructured, bool, error) {
 	phase := existing.Status.Phase
 	if existing.Metadata.Labels[ManagedByLabel] != ManagedByValue {
-		return fmt.Errorf(
+		return nil, false, fmt.Errorf(
 			"gateway PV %q already exists in %s state (left behind after its PVC was deleted) and cannot rebind. "+
 				"It is not labelled %s=%s, so gcluster will not delete it. Delete it with `%s` and resubmit",
 			pvName, phase, ManagedByLabel, ManagedByValue,
@@ -786,12 +839,31 @@ func (sm *StorageManager) recreateStaleGatewayPV(pvName string, existing existin
 	}
 
 	logging.Info("Recreating stale gateway PV %q (%s)", pvName, phase)
-	res := sm.c.Kubectl("delete", "pv", pvName,
-		"--ignore-not-found", "--wait=true", "--timeout=60s")
-	if res.ExitCode != 0 {
-		return fmt.Errorf("failed to delete stale gateway PV %q: %s", pvName, KubectlFailureDetail(res))
+	kc, err := sm.c.RequireKubeClient()
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to delete stale gateway PV %q: %w", pvName, err)
 	}
-	return nil
+	var pre *metav1.Preconditions
+	if expectedUID != "" {
+		pre = &metav1.Preconditions{UID: &expectedUID}
+	}
+	if err := kc.DeleteResource(PVGVR, "", pvName, pre); err != nil {
+		if IsNotFoundOrNoMatchError(err) {
+			return nil, false, nil
+		}
+		if pre != nil && apierrors.IsConflict(err) {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("failed to delete stale gateway PV %q: %w", pvName, err)
+	}
+	replacement, timedOut, err := sm.waitForPVDeleted(kc, pvName, expectedUID, staleGatewayDeleteTimeout)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to verify deletion of stale gateway PV %q: %w", pvName, err)
+	}
+	if timedOut {
+		return nil, false, fmt.Errorf("timed out after %s waiting for stale gateway PV %q to finish deleting", staleGatewayDeleteTimeout, pvName)
+	}
+	return replacement, replacement != nil, nil
 }
 
 func (sm *StorageManager) claimedAt() string {
@@ -803,29 +875,21 @@ func (sm *StorageManager) claimedAt() string {
 }
 
 // waitForGatewayRelease waits out a gateway deleted by a recent cleanup, so an immediate resubmit recreates it.
-func (sm *StorageManager) waitForGatewayRelease(pvName, pvcName, ns string) error {
+func (sm *StorageManager) waitForGatewayRelease(pvName, pvcName, ns string, expectedUID k8stypes.UID) (*unstructured.Unstructured, bool, error) {
 	logging.Info("Waiting up to %s for storage gateway PV %q from a previous job to finish deleting...", gatewayReleaseTimeout, pvName)
-	res := sm.c.Kubectl("wait", "--for=delete", "pv/"+pvName,
-		"--timeout="+gatewayReleaseTimeout.String())
-	if res.ExitCode == 0 {
-		return nil
+	kc, err := sm.c.RequireKubeClient()
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to wait for gateway PV %q to finish deleting: %w", pvName, err)
 	}
-	gone := sm.c.Kubectl("get", "pv", pvName, "--ignore-not-found", KubectlReadTimeout, "-o", "name")
-	if gone.ExitCode != 0 {
-		return fmt.Errorf("failed to verify deletion of gateway PV %q after wait failed (%s): %s",
-			pvName, KubectlFailureDetail(res), KubectlFailureDetail(gone))
+	replacement, timedOut, err := sm.waitForPVDeleted(kc, pvName, expectedUID, gatewayReleaseTimeout)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to wait for gateway PV %q to finish deleting: %w", pvName, err)
 	}
-	if strings.TrimSpace(gone.Stdout) == "" {
-		return nil
-	}
-	waitDetail := KubectlFailureDetail(res)
-	lowerWait := strings.ToLower(waitDetail)
-	isTimeout := strings.Contains(lowerWait, "timed out") || strings.Contains(lowerWait, "deadline exceeded")
-	if !isTimeout || IsForbiddenError(errors.New(waitDetail)) || strings.Contains(lowerWait, "an error occurred while waiting") {
-		return fmt.Errorf("failed to wait for gateway PV %q to finish deleting: %s", pvName, waitDetail)
+	if !timedOut {
+		return replacement, replacement != nil, nil
 	}
 	kubeCtx := sm.c.KubeContext
-	return fmt.Errorf(
+	return nil, false, fmt.Errorf(
 		"gateway PV %q is being deleted and is waiting for PVC %s/%s to be released. "+
 			"Cancel the jobs that mount it (`%s` lists them under Used By), "+
 			"then run `%s` and resubmit",

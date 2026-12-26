@@ -346,7 +346,6 @@ func runK8sAddonMatrixCase(t *testing.T, tc k8sAddonMatrixCase) {
 	t.Cleanup(func() { shell.SetDefaultAirGapped(false) })
 	shell.SetDefaultAirGapped(false)
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl auth can-i":     slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "yes\n"}}, 12),
 		"kubectl apply":          slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "applied"}}, 8),
 		"kubectl rollout status": slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "rolled out"}}, 4),
 		"kubectl delete -f":      slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 4),
@@ -758,12 +757,10 @@ func newTypeK8sInspectMockExecutor() *k8stest.MockExecutor {
 	okPod := shell.CommandResult{ExitCode: 0, Stdout: "workload-container\n"}
 	okJobSet := shell.CommandResult{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 1\tworkload-container\n"}
 	return k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/kueue.x-k8s.io":  {{ExitCode: 0, Stdout: "{}"}},
-		"kubectl get --raw /apis/jobset.x-k8s.io": {{ExitCode: 0, Stdout: "{}"}},
-		"kubectl get nodes -o wide":               {{ExitCode: 0, Stdout: "NAME STATUS\n"}},
-		"kubectl get nodes -o json":               {{ExitCode: 0, Stdout: `{"items":[]}`}},
-		"kubectl get pods -n ml-ns":               {okPod, okPod, okPod},
-		"kubectl get jobsets -n ml-ns -o wide":    {{ExitCode: 0, Stdout: "NAME\n"}},
+		"kubectl get nodes -o wide":            {{ExitCode: 0, Stdout: "NAME STATUS\n"}},
+		"kubectl get nodes -o json":            {{ExitCode: 0, Stdout: `{"items":[]}`}},
+		"kubectl get pods -n ml-ns":            {okPod, okPod, okPod},
+		"kubectl get jobsets -n ml-ns -o wide": {{ExitCode: 0, Stdout: "NAME\n"}},
 		"kubectl get jobs -l gcluster.google.com/workload,!jobset.sigs.k8s.io/jobset-name": {{ExitCode: 0, Stdout: "NAME\n"}},
 		"kubectl get jobsets.jobset.x-k8s.io sample-job":                                   {okJobSet, okJobSet},
 		"kubectl describe ": {okDescribe, okDescribe, okDescribe, okDescribe, okDescribe},
@@ -775,7 +772,11 @@ func newTypeK8sInspectMockExecutor() *k8stest.MockExecutor {
 
 func TestTypeK8s_ZeroGCloudAcrossLifecycle(t *testing.T) {
 	var listHits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/apis/"+TPUSliceAPIGroupVersion {
+			http.NotFound(w, r)
+			return
+		}
 		listHits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSetList","items":[]}`))
@@ -815,7 +816,7 @@ func TestTypeK8s_ZeroGCloudAcrossLifecycle(t *testing.T) {
 	assertTypeK8sInspectClean(t, mockExec, outPath)
 	mockExec.AssertAllKubectlPinned(t, "k8s-ctx")
 
-	assertInspectSanitizesClusterFilename(t, orc)
+	assertInspectSanitizesClusterFilename(t, orc, srv.URL)
 }
 
 func assertTypeK8sListAndLogsZeroGCloud(t *testing.T, orc *Orchestrator, mockExec *k8stest.MockExecutor, listHits *atomic.Int32) {
@@ -856,13 +857,13 @@ func assertTypeK8sInspectClean(t *testing.T, mockExec *k8stest.MockExecutor, out
 	}
 }
 
-func assertInspectSanitizesClusterFilename(t *testing.T, orc *Orchestrator) {
+func assertInspectSanitizesClusterFilename(t *testing.T, orc *Orchestrator, serverURL string) {
 	t.Helper()
 	tmpDir := t.TempDir()
 	t.Chdir(tmpDir)
 	const eksARN = "arn:aws:eks:us-west-2:123456789012:cluster/prod-ml"
 	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters[eksARN] = &clientcmdapi.Cluster{Server: "https://10.128.0.68:6443"}
+	cfg.Clusters[eksARN] = &clientcmdapi.Cluster{Server: serverURL}
 	cfg.Contexts[eksARN] = &clientcmdapi.Context{Cluster: eksARN, Namespace: "ml-ns"}
 	orc.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
 	orc.client.KubeContext = eksARN
@@ -1659,10 +1660,7 @@ func TestRestConfig_PersistsRotatedOIDCTokensToKubeconfig(t *testing.T) {
 func makeTPUSliceK8sSubmitOrchestrator(t *testing.T, disableJobSet bool) (*Orchestrator, *k8stest.MockExecutor) {
 	t.Helper()
 	t.Cleanup(func() { shell.SetDefaultAirGapped(false) })
-	responses := map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion: {{ExitCode: 0, Stdout: "{}"}},
-	}
-	mockExec := k8stest.NewMockExecutor(responses)
+	mockExec := k8stest.NewMockExecutor(nil)
 	orc := newTestK8sOrchestrator(mockExec)
 	orc.client.KubeContext = "tpu-slice-ctx"
 	orc.client.KubeCluster = "tpu-slice-cluster"
@@ -1676,6 +1674,7 @@ func makeTPUSliceK8sSubmitOrchestrator(t *testing.T, disableJobSet bool) (*Orche
 	}
 	orc.client.KubeClient = &k8stest.MockKubeClient{
 		Namespace: "ml-ns",
+		APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
 		Objects: map[string][]unstructured.Unstructured{
 			"namespaces":                {k8stest.NamespaceObject("ml-ns")},
 			"customresourcedefinitions": {testCRDObject("jobsets.jobset.x-k8s.io")},
@@ -1919,14 +1918,13 @@ func assertTier3TPUPodLabelsAndPort(t *testing.T, job batchv1.Job) {
 func TestSubmitJob_TypeK8sExplicitModeRBACRequirements(t *testing.T) {
 	t.Cleanup(func() { shell.SetDefaultAirGapped(false) })
 	newExplicitOrc := func() (*Orchestrator, *k8stest.MockExecutor) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion: {{ExitCode: 0, Stdout: "{}"}},
-		})
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestK8sOrchestrator(mockExec)
 		orc.client.KubeContext = "explicit-ctx"
 		orc.client.KubeCluster = "explicit-cluster"
 		orc.client.KubeClient = &k8stest.MockKubeClient{
 			Namespace: "ml-ns",
+			APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
 			Objects: map[string][]unstructured.Unstructured{
 				"namespaces":                {k8stest.NamespaceObject("ml-ns")},
 				"customresourcedefinitions": {testCRDObject("jobsets.jobset.x-k8s.io")},
@@ -2088,6 +2086,7 @@ func TestListJobs_FallbackAnd403Propagation(t *testing.T) {
 		orc.client.DynClient = &k8stest.VersionTrackingDynamicClient{}
 		orc.client.KubeClient = &k8stest.MockKubeClient{
 			Namespace: "default",
+			APIGroups: map[string]bool{"jobset.x-k8s.io": true},
 			Err:       forbiddenErr,
 			Objects:   map[string][]unstructured.Unstructured{"jobs": {standaloneJob}},
 		}
@@ -2121,7 +2120,12 @@ func TestGetJobLogs_FallbackBatchJobAndMainOnlyRank0(t *testing.T) {
 			"kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=tier3-job": {{ExitCode: 0, Stdout: ""}},
 			"kubectl get jobsets.jobset.x-k8s.io tier3-job -n default":                {{ExitCode: 1, Stderr: `Error from server (Forbidden): jobsets.jobset.x-k8s.io "tier3-job" is forbidden`}},
 		})
-		orc := newTestK8sOrchestrator(mockExec)
+		orc := newTestK8sOrchestrator(mockExec, func(o *Orchestrator) {
+			o.client.KubeClient = &k8stest.MockKubeClient{
+				Namespace: "default",
+				APIGroups: map[string]bool{"jobset.x-k8s.io": true},
+			}
+		})
 		orc.client.KubeContext = "k8s-ctx"
 		_, err := orc.GetJobLogs("tier3-job", orchestrator.LogsOptions{GKENamespace: "default"})
 		if err == nil || !strings.Contains(err.Error(), "Forbidden") {
@@ -2446,15 +2450,14 @@ func TestInitializeK8sJobSubmission_ValidatesResolvedCustomTemplate(t *testing.T
 		t.Fatal(err)
 	}
 	// Simulate JobSet and Kueue absent at runtime (GCLUSTER_DISABLE_JOBSET unset).
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion: {{ExitCode: 0, Stdout: "{}"}},
-	})
+	mockExec := k8stest.NewMockExecutor(nil)
 	orc := newTestK8sOrchestrator(mockExec)
 	orc.client.KubeContext = "tier3-tpl-ctx"
 	orc.client.KubeCluster = "tpu-slice-cluster"
 	orc.client.CustomTemplatesPath = tplDir
 	orc.client.KubeClient = &k8stest.MockKubeClient{
 		Namespace: "ml-ns",
+		APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
 		Objects:   map[string][]unstructured.Unstructured{"namespaces": {k8stest.NamespaceObject("ml-ns")}},
 	}
 	job := orchestrator.JobDefinition{
@@ -2663,18 +2666,18 @@ func TestDiscoverK8sInventory_TPUSliceExplicitModeAndCacheInvalidation(t *testin
 	t.Setenv(LabelSchemeEnvVar, "")
 
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "", errors.New("forbidden"))
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/slice.tpu.google.com --request-timeout=10s": {{ExitCode: 0, Stdout: "{}"}},
-	})
+	mockExec := k8stest.NewMockExecutor(nil)
 	orc := newTestK8sOrchestrator(mockExec)
 	orc.client.KubeContext = "tpu-slice-ctx"
-	orc.client.KubeClient = &k8stest.MockKubeClient{
+	mk := &k8stest.MockKubeClient{
+		APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
 		ListErrs: map[string]error{
 			"nodes":          forbidden,
 			"slices":         forbidden,
 			"partitiontrees": forbidden,
 		},
 	}
+	orc.client.KubeClient = mk
 
 	inv, err := orc.client.discoverK8sInventory()
 	if err != nil {
@@ -2683,7 +2686,12 @@ func TestDiscoverK8sInventory_TPUSliceExplicitModeAndCacheInvalidation(t *testin
 	if !inv.ExplicitMode || inv.LabelScheme != SchemeTPUSlice || orc.client.Inventory != inv {
 		t.Fatalf("got ExplicitMode=%v LabelScheme=%q cached=%v, want (true, tpu-slice, true)", inv.ExplicitMode, inv.LabelScheme, orc.client.Inventory == inv)
 	}
-	mockExec.AssertAllKubectlPinned(t, "tpu-slice-ctx")
+	if len(mockExec.Calls) != 0 {
+		t.Errorf("discoverK8sInventory spawned unexpected kubectl calls: %v", mockExec.Calls)
+	}
+	if !slices.Equal(mk.APIGroupCalls, []string{TPUSliceAPIGroupVersion}) {
+		t.Errorf("APIGroupCalls = %v, want [%s]", mk.APIGroupCalls, TPUSliceAPIGroupVersion)
+	}
 	if err := orc.SubmitJob(orchestrator.JobDefinition{GKEMTCEnabled: true}); err == nil || !strings.Contains(err.Error(), "not supported in Kubernetes (k8s) mode") {
 		t.Fatalf("SubmitJob(TypeK8s MTC) err = %v, want TypeK8s unsupported error", err)
 	}
@@ -2760,14 +2768,13 @@ func TestDiscoverK8sInventory_NodeConstraintInvariant(t *testing.T) {
 	t.Setenv(LabelSchemeEnvVar, "")
 
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "", errors.New("forbidden"))
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/slice.tpu.google.com --request-timeout=10s": {{ExitCode: 1, Stderr: "Error from server (NotFound): 404 page not found"}},
-	})
+	mockExec := k8stest.NewMockExecutor(nil)
 	orc := newTestK8sOrchestrator(mockExec)
 	orc.client.KubeContext = "generic-ctx"
-	orc.client.KubeClient = &k8stest.MockKubeClient{
+	mk := &k8stest.MockKubeClient{
 		ListErrs: map[string]error{"nodes": forbidden},
 	}
+	orc.client.KubeClient = mk
 
 	job := orchestrator.JobDefinition{
 		ComputeType:    "tpu7x",
@@ -2787,9 +2794,11 @@ func TestDiscoverK8sInventory_NodeConstraintInvariant(t *testing.T) {
 	if orc.client.Inventory != inv {
 		t.Errorf("orc.inventory did not cache discovered inventory")
 	}
-	mockExec.AssertAllKubectlPinned(t, "generic-ctx")
-	if len(mockExec.Timeouts) != 1 {
-		t.Errorf("timeouts = %v, want the single bounded API group probe", mockExec.Timeouts)
+	if len(mockExec.Calls) != 0 {
+		t.Errorf("discoverK8sInventory spawned unexpected kubectl calls: %v", mockExec.Calls)
+	}
+	if !slices.Equal(mk.APIGroupCalls, []string{TPUSliceAPIGroupVersion}) {
+		t.Errorf("APIGroupCalls = %v, want [%s]", mk.APIGroupCalls, TPUSliceAPIGroupVersion)
 	}
 }
 
@@ -2957,9 +2966,7 @@ func newLiveSubmitTestOrc(withJobSet bool, dyn *k8stest.VersionTrackingDynamicCl
 		Objects:      objs,
 		FilterLabels: true,
 	}
-	cmds := map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/slice.tpu.google.com": {{ExitCode: 1, Stderr: "NotFound"}},
-	}
+	cmds := map[string][]shell.CommandResult{}
 	maps.Copy(cmds, extraCmds)
 	mockExec := k8stest.NewMockExecutor(cmds)
 	orc := newTestK8sOrchestrator(mockExec, func(o *Orchestrator) {

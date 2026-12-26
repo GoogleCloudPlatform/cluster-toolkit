@@ -16,8 +16,10 @@ package k8s
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"io"
@@ -29,7 +31,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -1349,4 +1353,371 @@ func TestParseJobStatus_CompletionTime(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newAPIGroupTestServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apis/kueue.x-k8s.io":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"kind":"APIGroup","apiVersion":"v1","name":"kueue.x-k8s.io"}`))
+		case "/apis/slice.tpu.google.com/v1alpha1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"kind":"APIResourceList","groupVersion":"slice.tpu.google.com/v1alpha1","resources":[]}`))
+		case "/apis/html.example.com":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html>login</html>`))
+		case "/apis/missing-status.example.com":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+		case "/apis/missing-plain.example.com":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("404 page not found\n"))
+		case "/apis/forbidden.example.com":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`))
+		case "/apis/slow.example.com":
+			<-r.Context().Done()
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newAPIGroupTestClient(t *testing.T) (KubeClient, *atomic.Int32) {
+	t.Helper()
+	var kubeconfigLoads atomic.Int32
+	srv := newAPIGroupTestServer(t)
+	orc := newTestClient()
+	orc.KubeContext = k8stest.TestContext
+	cfg := k8stest.KubeconfigWith(srv.URL, nil, nil, k8stest.TestContext)
+	orc.KubeconfigLoader = func() (*clientcmdapi.Config, error) {
+		kubeconfigLoads.Add(1)
+		return cfg, nil
+	}
+	kc, err := orc.RequireKubeClient()
+	if err != nil {
+		t.Fatalf("RequireKubeClient() err = %v", err)
+	}
+	return kc, &kubeconfigLoads
+}
+
+func TestDefaultKubeClient_HasAPIGroupVersion(t *testing.T) {
+	t.Parallel()
+	kc, kubeconfigLoads := newAPIGroupTestClient(t)
+	loadsAfterInit := kubeconfigLoads.Load()
+
+	for _, gv := range []string{"kueue.x-k8s.io", "/kueue.x-k8s.io/", "slice.tpu.google.com/v1alpha1"} {
+		ok, err := kc.HasAPIGroupVersion(context.Background(), gv)
+		if err != nil || !ok {
+			t.Errorf("HasAPIGroupVersion(%q) = (%v, %v), want (true, nil)", gv, ok, err)
+		}
+	}
+	for _, gv := range []string{"missing-status.example.com", "missing-plain.example.com", "  ", "///"} {
+		ok, err := kc.HasAPIGroupVersion(context.Background(), gv)
+		if err != nil || ok {
+			t.Errorf("HasAPIGroupVersion(%q) = (%v, %v), want (false, nil)", gv, ok, err)
+		}
+	}
+	if got := kubeconfigLoads.Load(); got != loadsAfterInit {
+		t.Errorf("HasAPIGroupVersion reloaded kubeconfig: loads = %d, want %d", got, loadsAfterInit)
+	}
+}
+
+func TestDefaultKubeClient_HasAPIGroupVersion_Errors(t *testing.T) {
+	t.Parallel()
+	kc, _ := newAPIGroupTestClient(t)
+
+	for _, tc := range []struct {
+		name  string
+		gv    string
+		check func(error) bool
+	}{
+		{name: "non-JSON 200", gv: "html.example.com", check: func(err error) bool { return strings.Contains(err.Error(), "non-JSON") }},
+		{name: "403", gv: "forbidden.example.com", check: apierrors.IsForbidden},
+		{name: "503", gv: "unavailable.example.com", check: func(err error) bool { return err != nil }},
+	} {
+		ok, err := kc.HasAPIGroupVersion(context.Background(), tc.gv)
+		if err == nil || ok || !tc.check(err) {
+			t.Errorf("HasAPIGroupVersion(%s) = (%v, %v), want matching error", tc.name, ok, err)
+		}
+	}
+
+	timeoutCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if ok, err := kc.HasAPIGroupVersion(timeoutCtx, "slow.example.com"); !errors.Is(err, context.DeadlineExceeded) || ok {
+		t.Errorf("HasAPIGroupVersion(timeout) = (%v, %v), want DeadlineExceeded", ok, err)
+	}
+	if ok, err := (&DefaultKubeClient{}).HasAPIGroupVersion(context.Background(), "kueue.x-k8s.io"); !errors.Is(err, errDiscClientUninitialized) || ok {
+		t.Errorf("HasAPIGroupVersion(nil discClient) = (%v, %v), want errDiscClientUninitialized", ok, err)
+	}
+}
+
+func TestRestGVRDiscoverer_HasAPIGroupVersion_ContextGuard(t *testing.T) {
+	t.Parallel()
+	var gotDeadline time.Time
+	var hasDeadline bool
+	rc, err := newUnversionedRESTClient(&rest.Config{Host: "https://example.invalid"}, &http.Client{
+		Transport: k8stest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotDeadline, hasDeadline = r.Context().Deadline()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("newUnversionedRESTClient() err = %v", err)
+	}
+	disc := &restGVRDiscoverer{restClient: rc}
+
+	for _, tc := range []struct {
+		name  string
+		ctxFn func() context.Context
+	}{
+		{name: "nil context", ctxFn: func() context.Context { return nil }},
+		{name: "unbounded context", ctxFn: context.Background},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hasDeadline = false
+			ok, err := disc.HasAPIGroupVersion(tc.ctxFn(), "kueue.x-k8s.io")
+			if err != nil || !ok {
+				t.Fatalf("HasAPIGroupVersion() = (%v, %v), want (true, nil)", ok, err)
+			}
+			if rem := time.Until(gotDeadline); !hasDeadline || rem <= 0 || rem > defaultKubeClientTimeout+time.Second {
+				t.Errorf("deadline = (%v, ok=%v), want within (0, %v]", gotDeadline, hasDeadline, defaultKubeClientTimeout)
+			}
+		})
+	}
+}
+
+func TestHasAPIGroupVersion(t *testing.T) {
+	const testGroupVersion = "kueue.x-k8s.io"
+
+	t.Run("present API group returns true with zero kubectl calls", func(t *testing.T) {
+		mockExec := k8stest.NewMockExecutor(nil)
+		var gotGV string
+		kc := &k8stest.MockKubeClient{
+			HasAPIGroupVersionFunc: func(_ context.Context, gv string) (bool, error) {
+				gotGV = gv
+				return true, nil
+			},
+		}
+		orc := newMockedTestClient(mockExec)
+		orc.KubeContext = "k8s-ctx"
+		orc.SetKubeClient(kc)
+
+		ok, err := orc.hasAPIGroupVersion("/" + testGroupVersion + "/")
+		if err != nil || !ok {
+			t.Fatalf("hasAPIGroupVersion = (%v, %v), want (true, nil)", ok, err)
+		}
+		if gotGV != testGroupVersion {
+			t.Errorf("probed GV = %q, want %q", gotGV, testGroupVersion)
+		}
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("expected 0 kubectl calls, got %v", mockExec.Calls)
+		}
+	})
+
+	t.Run("404 NotFound returns false without error", func(t *testing.T) {
+		mockExec := k8stest.NewMockExecutor(nil)
+		kc := &k8stest.MockKubeClient{APIGroups: map[string]bool{}}
+		orc := newMockedTestClient(mockExec)
+		orc.KubeContext = "generic-ctx"
+		orc.SetKubeClient(kc)
+
+		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
+		if err != nil || ok {
+			t.Errorf("hasAPIGroupVersion = (%v, %v), want (false, nil)", ok, err)
+		}
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("expected 0 kubectl calls, got %v", mockExec.Calls)
+		}
+	})
+}
+
+func TestHasAPIGroupVersion_ErrorsAndBlankInputs(t *testing.T) {
+	t.Parallel()
+	const testGroupVersion = "kueue.x-k8s.io"
+	errForbidden := apierrors.NewForbidden(schema.GroupResource{Group: testGroupVersion}, "", errors.New("denied"))
+
+	for _, tc := range []struct {
+		name          string
+		probeErr      error
+		wantErrSubstr string
+		wantWrapped   error
+	}{
+		{name: "deadline exceeded", probeErr: fmt.Errorf("failed to query Kubernetes API group %q: timed out: %w", testGroupVersion, context.DeadlineExceeded), wantErrSubstr: "timed out", wantWrapped: context.DeadlineExceeded},
+		{name: "forbidden error", probeErr: errForbidden, wantErrSubstr: "denied", wantWrapped: errForbidden},
+		{name: "connection refused", probeErr: errors.New("dial tcp 127.0.0.1:4040: connect: connection refused"), wantErrSubstr: "connection refused"},
+	} {
+		mockExec := k8stest.NewMockExecutor(nil)
+		orc := newMockedTestClient(mockExec)
+		orc.KubeContext = "err-ctx"
+		orc.SetKubeClient(&k8stest.MockKubeClient{
+			APIGroupErrs: map[string]error{testGroupVersion: tc.probeErr},
+		})
+		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
+		if err == nil || ok {
+			t.Errorf("%s: expected error from hasAPIGroupVersion, got (%v, %v)", tc.name, ok, err)
+			continue
+		}
+		if tc.wantWrapped != nil && !errors.Is(err, tc.wantWrapped) {
+			t.Errorf("%s: expected wrapped %v, got %v", tc.name, tc.wantWrapped, err)
+		}
+		if !strings.Contains(err.Error(), tc.wantErrSubstr) {
+			t.Errorf("%s: err = %q, want substring %q", tc.name, err.Error(), tc.wantErrSubstr)
+		}
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("%s: expected 0 kubectl calls, got %v", tc.name, mockExec.Calls)
+		}
+	}
+	orcInitErr := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	orcInitErr.SetKubeClient(nil)
+	orcInitErr.KubeContext = "missing-ctx"
+	if ok, err := orcInitErr.hasAPIGroupVersion(testGroupVersion); err == nil || ok || !strings.Contains(err.Error(), `failed to query Kubernetes API group "kueue.x-k8s.io"`) {
+		t.Errorf("init-error hasAPIGroupVersion = (%v, %v), want wrapped client init error", ok, err)
+	}
+	assertHasAPIGroupVersionBlankGuards(t, testGroupVersion)
+	assertHasAPIGroupVersionClearsStaleClients(t, testGroupVersion)
+}
+
+func assertHasAPIGroupVersionBlankGuards(t *testing.T, nonBlankGV string) {
+	t.Helper()
+	blankExec := k8stest.NewMockExecutor(nil)
+	orcBlank := newMockedTestClient(blankExec)
+	orcBlank.KubeClient = nil
+	for _, blank := range []string{"  ", "/ /", "/ / /", "///"} {
+		if ok, err := orcBlank.hasAPIGroupVersion(blank); err != nil || ok {
+			t.Fatalf("hasAPIGroupVersion(%q) = (%v, %v), want (false, nil)", blank, ok, err)
+		}
+	}
+	if ok, err := orcBlank.hasAPIGroupVersion(nonBlankGV); err == nil || ok || !strings.Contains(err.Error(), "--context") {
+		t.Fatalf("blank kubeContext hasAPIGroupVersion(%q) = (%v, %v), want explicit --context error", nonBlankGV, ok, err)
+	}
+	if len(blankExec.Calls) != 0 {
+		t.Fatalf("expected 0 kubectl calls on blank kubeContext, got %v", blankExec.Calls)
+	}
+}
+
+func assertHasAPIGroupVersionClearsStaleClients(t *testing.T, nonBlankGV string) {
+	t.Helper()
+	srv := newAPIGroupTestServer(t)
+	orc := newTestClient()
+	orc.KubeContext = k8stest.TestContext
+	cfg := k8stest.KubeconfigWith(srv.URL, nil, nil, k8stest.TestContext)
+	orc.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return cfg, nil }
+	if _, err := orc.RequireKubeClient(); err != nil {
+		t.Fatalf("RequireKubeClient() err = %v", err)
+	}
+	orc.cacheProbedClient(k8stest.TestContext, &rest.Config{Host: srv.URL}, &http.Client{})
+	orc.KubeContext = ""
+
+	if ok, err := orc.hasAPIGroupVersion(nonBlankGV); err == nil || ok || !strings.Contains(err.Error(), "--context") {
+		t.Fatalf("cleared KubeContext hasAPIGroupVersion(%q) = (%v, %v), want explicit --context error", nonBlankGV, ok, err)
+	}
+	if orc.DynClient != nil || orc.discClient != nil || orc.dynClientManaged || orc.probedContext != "" {
+		t.Errorf("stale clients not cleared: dyn=%v disc=%v managed=%v probed=%q", orc.DynClient != nil, orc.discClient != nil, orc.dynClientManaged, orc.probedContext)
+	}
+}
+
+func newSSARTestClient(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, req authorizationv1.SelfSubjectAccessReview)) KubeClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
+			t.Errorf("unexpected SSAR request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var req authorizationv1.SelfSubjectAccessReview
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode SSAR request err = %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		handler(w, r, req)
+	}))
+	t.Cleanup(srv.Close)
+	_, kc := newTestKubeServerClient(t, srv.URL)
+	return kc
+}
+
+func TestDefaultKubeClient_CheckAccess(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cluster-wide allowed", func(t *testing.T) {
+		var gotAttrs authorizationv1.ResourceAttributes
+		kc := newSSARTestClient(t, func(w http.ResponseWriter, _ *http.Request, req authorizationv1.SelfSubjectAccessReview) {
+			if req.Spec.ResourceAttributes != nil {
+				gotAttrs = *req.Spec.ResourceAttributes
+			}
+			req.Status.Allowed = true
+			_ = json.NewEncoder(w).Encode(req)
+		})
+		allowed, err := kc.CheckAccess(context.Background(), "create", "apiextensions.k8s.io", "customresourcedefinitions", "")
+		if err != nil || !allowed {
+			t.Fatalf("CheckAccess() = (%v, %v), want (true, nil)", allowed, err)
+		}
+		wantAttrs := authorizationv1.ResourceAttributes{
+			Verb:     "create",
+			Group:    "apiextensions.k8s.io",
+			Resource: "customresourcedefinitions",
+		}
+		if gotAttrs != wantAttrs {
+			t.Errorf("SSAR attrs = %+v, want %+v", gotAttrs, wantAttrs)
+		}
+	})
+
+	t.Run("namespaced denied", func(t *testing.T) {
+		var gotNS string
+		kc := newSSARTestClient(t, func(w http.ResponseWriter, _ *http.Request, req authorizationv1.SelfSubjectAccessReview) {
+			if req.Spec.ResourceAttributes != nil {
+				gotNS = req.Spec.ResourceAttributes.Namespace
+			}
+			req.Status.Allowed = false
+			_ = json.NewEncoder(w).Encode(req)
+		})
+		allowed, err := kc.CheckAccess(context.Background(), "create", "", "pods", "ml-team")
+		if err != nil || allowed {
+			t.Fatalf("CheckAccess() = (%v, %v), want (false, nil)", allowed, err)
+		}
+		if gotNS != "ml-team" {
+			t.Errorf("SSAR namespace = %q, want %q", gotNS, "ml-team")
+		}
+	})
+}
+
+func TestDefaultKubeClient_CheckAccess_Errors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("evaluation error returns error", func(t *testing.T) {
+		kc := newSSARTestClient(t, func(w http.ResponseWriter, _ *http.Request, req authorizationv1.SelfSubjectAccessReview) {
+			req.Status.Allowed = false
+			req.Status.EvaluationError = "webhook unavailable"
+			_ = json.NewEncoder(w).Encode(req)
+		})
+		if allowed, err := kc.CheckAccess(context.Background(), "create", "", "persistentvolumes", ""); err == nil || allowed || !strings.Contains(err.Error(), "webhook unavailable") {
+			t.Errorf("CheckAccess(evalErr) = (%v, %v), want evaluation error", allowed, err)
+		}
+	})
+
+	t.Run("API error and nil dynClient propagate error", func(t *testing.T) {
+		kc := newSSARTestClient(t, func(w http.ResponseWriter, _ *http.Request, _ authorizationv1.SelfSubjectAccessReview) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"ServiceUnavailable","code":503}`))
+		})
+		if allowed, err := kc.CheckAccess(context.Background(), "create", "", "namespaces", ""); !apierrors.IsServiceUnavailable(err) || allowed {
+			t.Errorf("CheckAccess(apiErr) = (%v, %v), want ServiceUnavailable", allowed, err)
+		}
+		if allowed, err := (&DefaultKubeClient{}).CheckAccess(context.Background(), "create", "", "namespaces", ""); !errors.Is(err, errDynClientUninitialized) || allowed {
+			t.Errorf("CheckAccess(nil dynClient) = (%v, %v), want errDynClientUninitialized", allowed, err)
+		}
+	})
 }

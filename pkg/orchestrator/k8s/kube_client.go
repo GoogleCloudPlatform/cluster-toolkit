@@ -17,6 +17,7 @@ package k8s
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/logging"
@@ -25,7 +26,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -229,6 +232,42 @@ func (r *restGVRDiscoverer) discoverGroupVersionResources(ctx context.Context, g
 		return nil, err
 	}
 	return &list, nil
+}
+
+func withDefaultKubeTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, defaultKubeClientTimeout)
+}
+
+func (r *restGVRDiscoverer) HasAPIGroupVersion(ctx context.Context, groupVersion string) (bool, error) {
+	if r == nil || r.restClient == nil {
+		return false, errDiscClientUninitialized
+	}
+	gv := trimAPIGroupVersion(groupVersion)
+	if gv == "" {
+		return false, nil
+	}
+	ctx, cancel := withDefaultKubeTimeout(ctx)
+	defer cancel()
+	raw, err := r.restClient.Get().AbsPath("/apis/" + gv).Do(ctx).Raw()
+	if err == nil {
+		if isJSONObject(string(raw)) {
+			return true, nil
+		}
+		return false, fmt.Errorf("failed to query Kubernetes API group %q: unexpected non-JSON response", gv)
+	}
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false, fmt.Errorf("failed to query Kubernetes API group %q: timed out: %w", gv, err)
+	}
+	return false, fmt.Errorf("failed to query Kubernetes API group %q: %w", gv, err)
 }
 
 // SetDynamicClient injects a dynamic.Interface, marks it unmanaged so context switches preserve test
@@ -647,6 +686,78 @@ func (d *DefaultKubeClient) ResolveGVR(gvk schema.GroupVersionKind) (schema.Grou
 		GroupKind:        gvk.GroupKind(),
 		SearchedVersions: []string{gvk.Version},
 	}
+}
+
+func trimAPIGroupVersion(groupVersion string) string {
+	return strings.TrimFunc(groupVersion, func(r rune) bool {
+		return r == '/' || unicode.IsSpace(r)
+	})
+}
+
+func isJSONObject(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed))
+}
+
+// hasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
+// via the non-privileged API discovery endpoint (implements k8s.apiGroupChecker).
+func (c *Client) hasAPIGroupVersion(groupVersion string) (bool, error) {
+	gv := trimAPIGroupVersion(groupVersion)
+	if gv == "" {
+		return false, nil
+	}
+	kc, err := c.RequireKubeClient()
+	if err != nil {
+		if errors.Is(err, errKubeClientUninitialized) {
+			return false, fmt.Errorf("internal error: refusing to query Kubernetes API group %q without an explicit --context", gv)
+		}
+		return false, fmt.Errorf("failed to query Kubernetes API group %q: %w", gv, err)
+	}
+	return kc.HasAPIGroupVersion(context.Background(), gv)
+}
+
+// HasAPIGroupVersion probes /apis/<groupVersion> using discClient's shared *rest.RESTClient.
+func (d *DefaultKubeClient) HasAPIGroupVersion(ctx context.Context, groupVersion string) (bool, error) {
+	if d.discClient == nil {
+		return false, errDiscClientUninitialized
+	}
+	return d.discClient.HasAPIGroupVersion(ctx, groupVersion)
+}
+
+// CheckAccess checks whether the current identity can perform verb on (group, resource)
+// in namespace ("" checks cluster-wide permissions, matching kubectl auth can-i --all-namespaces).
+func (d *DefaultKubeClient) CheckAccess(ctx context.Context, verb, group, resource, namespace string) (bool, error) {
+	if d.dynClient == nil {
+		return false, errDynClientUninitialized
+	}
+	ctx, cancel := withDefaultKubeTimeout(ctx)
+	defer cancel()
+	req := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "authorization.k8s.io/v1",
+			"kind":       "SelfSubjectAccessReview",
+			"spec": map[string]any{
+				"resourceAttributes": map[string]any{
+					"verb":      verb,
+					"group":     group,
+					"resource":  resource,
+					"namespace": namespace,
+				},
+			},
+		},
+	}
+	resp, err := d.dynClient.Resource(ssarGVR).Create(ctx, req, metav1.CreateOptions{})
+	if err != nil {
+		return false, err
+	}
+	ssar, err := DecodeUnstructured[authorizationv1.SelfSubjectAccessReview](resp)
+	if err != nil {
+		return false, fmt.Errorf("failed to decode SelfSubjectAccessReview response: %w", err)
+	}
+	if !ssar.Status.Allowed && strings.TrimSpace(ssar.Status.EvaluationError) != "" {
+		return false, fmt.Errorf("access review evaluation error for %s %s: %s", verb, resource, ssar.Status.EvaluationError)
+	}
+	return ssar.Status.Allowed, nil
 }
 
 func lookupOrStoreGVResources(cache *gvrDiscoveryCache, gv schema.GroupVersion, target schema.GroupVersionKind, resources []metav1.APIResource) (staticGVREntry, bool) {
