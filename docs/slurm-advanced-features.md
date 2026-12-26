@@ -65,7 +65,9 @@ When enabled, the `slurmd` daemon ensures your script executes once during the n
 
 The Slurm controller (`slurmctld`) typically processes network socket connections sequentially in user-space. In large clusters, if clients are extremely slow to read (e.g., due to network lag or a TCP Window stall), the controller's worker threads can get trapped endlessly retrying connections. This consumes CPU cycles, exhausts the thread pool, and can make the entire cluster unresponsive.
 
-For Slurm 25.11+ clusters, the Toolkit supports `enable_async_reply`. This experimental mode allows the controller to instantly disengage and offload RPC responses directly to the Linux kernel network stack for further processing, freeing individual worker threads for new traffic. Because worker threads are instantly freed up, the controller stays heavily responsive even during massive node scale-up events or network latency spikes.
+For Slurm 25.11 and 26.05 clusters, the Toolkit supports `enable_async_reply`. This experimental mode allows the controller to instantly disengage and offload RPC responses directly to the Linux kernel network stack for further processing, freeing individual worker threads for new traffic. Because worker threads are instantly freed up, the controller stays heavily responsive even during massive node scale-up events or network latency spikes.
+
+Slurm 26.11 removed this option and made `slurmctld` replies always asynchronous, so the setting has no effect on Slurm 26.11 and later.
 
 **How to enable:**
 To enable this feature, place it under the `experimental` block in your controller settings:

@@ -637,6 +637,7 @@ variable "cloud_parameters" {
   }
 }
 
+# TODO: Remove experimental.enable_async_reply once Slurm 26.11 is the minimum supported version.
 variable "experimental" {
   description = "Experimental Slurm settings. These features are subject to change and may be modified in future releases."
   type = object({
