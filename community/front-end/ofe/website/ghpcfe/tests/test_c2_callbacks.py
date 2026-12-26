@@ -759,11 +759,11 @@ class C2BuiltinHandlersTests(unittest.TestCase):
                 "compiler": "",
                 "mpi": "",
             },
-            {"pk": 11, "cluster_id": 9, "status": "p"},
+            {"pk": 12, "cluster_id": 9, "status": "p"},
         ]
         spack_rows = [
-            {"pk": 11, "cluster_id": 2, "spack_hash": ""},
-            {"pk": 11, "cluster_id": 9, "spack_hash": "keep"},
+            {"pk": 11, "spack_hash": ""},
+            {"pk": 12, "spack_hash": "keep"},
         ]
         self.fake_models.Application = _make_in_memory_model(
             "Application", app_rows
@@ -773,14 +773,20 @@ class C2BuiltinHandlersTests(unittest.TestCase):
         )
 
         with mock.patch.dict(sys.modules, self.stubs):
-            # Mismatched app_id and missing status ignored
+            # Mismatched app_id, wrong cluster_id, and missing status ignored
             self.cb_mod.spack_install(
                 {"app_id": 99, "status": "r"}, {"app_id": 11, "cluster_id": 2}
+            )
+            self.cb_mod.spack_install(
+                {"app_id": 12, "status": "r", "spack_hash": "overwrite"},
+                {"app_id": 12, "cluster_id": 2},
             )
             self.cb_mod.spack_install(
                 {"app_id": 11}, {"app_id": 11, "cluster_id": 2}
             )
             self.assertEqual(app_rows[0]["status"], "p")
+            self.assertEqual(app_rows[1]["status"], "p")
+            self.assertEqual(spack_rows[1]["spack_hash"], "keep")
 
             # Non-terminal update
             self.cb_mod.spack_install(

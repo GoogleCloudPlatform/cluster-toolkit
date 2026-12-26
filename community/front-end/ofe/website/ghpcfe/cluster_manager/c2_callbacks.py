@@ -125,17 +125,20 @@ def spack_install(message, data):
     # update clobbering a completed install using atomic database-level updates.
     app_qs = Application.objects.filter(pk=app_id, cluster_id=cluster_id)
     if new_status == "r":
-        app_qs.update(
+        updated = app_qs.update(
             status="r",
             load_command=_coerce_str(message.get("load_command", "")),
             installed_architecture=_coerce_str(message.get("spack_arch", "")),
             compiler=_coerce_str(message.get("compiler", "")),
             mpi=_coerce_str(message.get("mpi", "")),
         )
-        # spack_hash lives on the SpackApplication subclass table.
-        SpackApplication.objects.filter(
-            pk=app_id, cluster_id=cluster_id
-        ).update(spack_hash=_coerce_str(message.get("spack_hash", "")))
+        if updated:
+            # spack_hash lives on the SpackApplication subclass table; gate on
+            # the cluster-scoped parent update and filter by pk only to avoid a
+            # multi-table filter in update().
+            SpackApplication.objects.filter(pk=app_id).update(
+                spack_hash=_coerce_str(message.get("spack_hash", ""))
+            )
     elif new_status == "e":
         app_qs.update(status="e")
     else:
