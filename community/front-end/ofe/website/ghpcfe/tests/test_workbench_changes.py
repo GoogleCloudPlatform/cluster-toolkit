@@ -88,7 +88,18 @@ def _load_workbenchinfo():
     pkg.utils = types.ModuleType("wb_stub.utils")
     retry_mod = types.ModuleType("retry")
     retry_mod.retry = lambda *args, **kwargs: (lambda func: func)
-    stubs = {"wb_stub": pkg, "wb_stub.utils": pkg.utils, "retry": retry_mod}
+    django_mod = types.ModuleType("django")
+    django_core = types.ModuleType("django.core")
+    django_exc = types.ModuleType("django.core.exceptions")
+    django_exc.ValidationError = type("ValidationError", (Exception,), {})
+    stubs = {
+        "wb_stub": pkg,
+        "wb_stub.utils": pkg.utils,
+        "retry": retry_mod,
+        "django": django_mod,
+        "django.core": django_core,
+        "django.core.exceptions": django_exc,
+    }
     with mock.patch.dict(sys.modules, stubs):
         spec = importlib.util.spec_from_file_location(
             "wb_stub.workbenchinfo", GHPCFE / "cluster_manager" / "workbenchinfo.py"
