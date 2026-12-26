@@ -494,6 +494,29 @@ func (s *zeroSuite) TestOutputNamesByGroup(c *C) {
 	}
 }
 
+// Outputs added for intergroup references end up in outputs.tf and in the
+// expanded blueprint, so their order must not depend on map iteration.
+func (s *zeroSuite) TestPopulateOutputsOrder(c *C) {
+	want := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	settings := map[string]cty.Value{}
+	for _, n := range want {
+		settings["in_"+n] = ModuleRef("src", n).AsValue()
+	}
+	for range 20 {
+		bp := Blueprint{Groups: []Group{
+			{Name: "first", Modules: []Module{{ID: "src", Kind: TerraformKind}}},
+			{Name: "second", Modules: []Module{{ID: "dst", Kind: TerraformKind, Settings: NewDict(settings)}}},
+		}}
+		bp.populateOutputs()
+
+		got := []string{}
+		for _, o := range bp.Groups[0].Modules[0].Outputs {
+			got = append(got, o.Name)
+		}
+		c.Assert(got, DeepEquals, want)
+	}
+}
+
 func (s *zeroSuite) TestExpandGlobalLabels(c *C) {
 	{ // AddCreatorLabel false
 		bp := Blueprint{
