@@ -110,11 +110,40 @@ def wheel_name_part(name):
     return re.sub(r"[-_.]+", "_", name).lower()
 
 
+# Repository-local git variables (git rev-parse --local-env-vars) that override
+# `git -C <repo_root>` when inherited from an outer git hook or worktree.
+_GIT_LOCAL_ENV_VARS = frozenset({
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+})
+
+
+def _clean_git_env(extra=None):
+    """Returns os.environ without repo-local GIT_* overrides."""
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCAL_ENV_VARS}
+    if extra:
+        env.update(extra)
+    return env
+
+
 def _git(repo_root, *args):
     """Runs git in repo_root and returns stdout, or None if git fails."""
     try:
         return subprocess.run(["git", "-C", repo_root, *args], capture_output=True,
-                              check=True).stdout
+                              check=True, env=_clean_git_env()).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
 
