@@ -595,7 +595,6 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
         job.status = "p"
         job.save()
         cluster_id = job.cluster.id
-        job_id = job.id
 
         try:
             user_uid = job.user.socialaccount_set.first().uid
@@ -614,52 +613,6 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                 return HttpResponseRedirect(
                     reverse("job-detail", kwargs={"pk": pk})
                 )
-
-        def response(message):
-            if message.get("cluster_id") != cluster_id:
-                logger.error(
-                    "Cluster ID mismatch versus callback: expected %s, "
-                    "received %s",
-                    cluster_id,
-                    message.get("cluster_id"),
-                )
-                return
-            if message.get("job_id") != job_id:
-                logger.error(
-                    "Job ID mismatch versus callback:  expected %s, "
-                    "received %s",
-                    job_id,
-                    message.get("job_id"),
-                )
-                return
-
-            job = Job.objects.get(pk=pk)
-            job.status = message["status"]
-            logger.info(
-                "Processing job message, id %d, status %s", job_id, job.status
-            )
-
-            if "slurm_job_id" in message and not job.slurm_jobid:
-                job.slurm_jobid = message["slurm_job_id"]
-
-            if job.status in ["c", "e"]:
-                job.runtime = message.get("job_runtime", 0)  # Default to 0 if not provided
-                job.result_unit = message.get("result_unit", "")
-                job.result_value = message.get("result_value", None)
-
-                # Safely compute job_cost, handling None or zero values
-                try:
-                    job_runtime_hours = Decimal(job.runtime) / Decimal(3600)
-                    job.job_cost = (
-                        job.number_of_nodes
-                        * job_runtime_hours
-                        * job.node_price
-                    )
-                except Exception as e:
-                    logger.error(f"Error calculating job cost: {e}")
-                    job.job_cost = Decimal(0)
-
-            job.save()
 
         # N.B not base64 encoding the job script because the pubsub library uses
         # protobuf anyway
@@ -698,7 +651,11 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
         logger.debug("Final message_data for RUN_JOB: %s", message_data)
 
         c2.send_command(
-            cluster_id, "RUN_JOB", on_response=response, data=message_data
+            cluster_id,
+            "RUN_JOB",
+            callback_name="job_run",
+            callback_data={"job_id": job.id},
+            data=message_data,
         )
         messages.success(request, "Job sent to Cluster")
         return HttpResponseRedirect(reverse("job-detail", kwargs={"pk": pk}))

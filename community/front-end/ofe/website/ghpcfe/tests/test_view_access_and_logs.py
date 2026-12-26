@@ -1060,11 +1060,6 @@ class ClusterViewsAccessTests(unittest.TestCase):
                     )
                 ),
                 VirtualSubnet=type("VirtualSubnet", (), {}),
-                Task=type(
-                    "Task",
-                    (),
-                    {"objects": types.SimpleNamespace(all=lambda: _StubQuerySet())},
-                ),
                 User=type("User", (), {}),
                 ContainerRegistry=type("ContainerRegistry", (), {}),
             ),
@@ -1092,10 +1087,7 @@ class ClusterViewsAccessTests(unittest.TestCase):
                     get_region_zone_info=lambda *a: {},
                     get_instance_pricing=lambda *a: 1.0,
                 ),
-                c2=_module(
-                    f"{pkg}.cluster_manager.c2",
-                    send_update=lambda *a, **kw: None,
-                ),
+                c2=_module(f"{pkg}.cluster_manager.c2"),
                 utils=_module(
                     f"{pkg}.cluster_manager.utils",
                     load_config=lambda: {"server": {"gcs_bucket": "bkt"}},
@@ -1284,7 +1276,6 @@ class ClusterViewsAccessTests(unittest.TestCase):
         )
         self.assertEqual(start_resp.status_code, 501)
         self.assertEqual(auth_post.created_tasks, [])
-
 
 class StreamingFileAndLogTemplatesTests(unittest.TestCase):
     """Verify StreamingFileView response headers and log viewer templates."""

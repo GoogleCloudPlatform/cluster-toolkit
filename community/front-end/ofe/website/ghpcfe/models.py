@@ -13,16 +13,13 @@
 # limitations under the License.
 """ models.py """
 
-import base64
 import json
-import logging
 import re
 import ipaddress
 import uuid
 from decimal import Decimal
 from urllib.parse import urlsplit
 
-import dill
 from allauth.socialaccount.models import SocialAccount
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
@@ -37,9 +34,6 @@ from django import template
 from .cluster_manager.utils import new_state_namespace, validate_spack_dir
 
 register = template.Library()
-
-logger = logging.getLogger(__name__)
-
 
 def validate_grafana_dashboard_url(value):
     """Validate that a Grafana dashboard URL is relative or http(s)."""
@@ -1797,50 +1791,15 @@ class Task(models.Model):
 
 
 class CallbackField(models.TextField):
-    """Serializable Python callbacks for cluster management operations"""
-
-    empty_strings_allowed = False
-    description = "Serializable Python Callback"
-
-    # N.B the following pickling operations should realistically only fail either
-    # during development or as the result of package upgrades.  In any case
-    # there is nothing that can be done at runtime to fix the issue so no sense
-    # in trying to carefully pick through exception types
-
-    def to_python(self, value):
-        if isinstance(value, str):
-            try:
-                return dill.loads(base64.decodebytes(bytes(value, "utf-8")))
-            except Exception as err:  # pylint: disable=broad-except
-                logger.exception("Failed to deserialize callback: %s", err)
-                return None
-
-        return value
-
-    def from_db_value(self, value, unused_expression, unused_connection):
-        try:
-            return dill.loads(base64.decodebytes(bytes(value, "utf-8")))
-        except Exception as err:  # pylint: disable=broad-except
-            logger.exception("Failed to deserialize callback: %s", err)
-            return None
-
-    def get_prep_value(self, value):
-        value = super().get_prep_value(value)
-        if value is None:
-            return None
-
-        try:
-            return base64.encodebytes(dill.dumps(value)).decode("utf-8")
-        except Exception as err:  # pylint: disable=broad-except
-            logger.exception("Failed to serialize callback: %s", err)
-            return None
+    """Unused compatibility field retained so previously generated migrations load."""
 
 
 class C2Callback(models.Model):
     ackid = models.UUIDField(
         primary_key=True, default=uuid.uuid4, editable=False
     )
-    callback = CallbackField()
+    callback_name = models.CharField(max_length=64, default="", blank=True)
+    callback_data = models.JSONField(default=dict, blank=True)
 
 
 class GCPFilestoreFilesystem(Filesystem):

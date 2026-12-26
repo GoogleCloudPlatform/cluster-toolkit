@@ -503,49 +503,12 @@ class BackendCustomAppInstall(ClusterAdminRequiredMixin, generic.View):
         app.status = "p"
         app.save()
         cluster_id = app.cluster.id
-        app_id = app.id
-
-        def response(message):
-            if message.get("cluster_id") != cluster_id:
-                logger.error(
-                    "Cluster ID mismatch to callback: expected %s, received %s",
-                    cluster_id,
-                    message.get("cluster_id"),
-                )
-                return
-            if message.get("app_id") != app_id:
-                logger.error(
-                    "Application ID mismatch to callback:  expected %s, "
-                    "received %s",
-                    app_id,
-                    message.get("app_id"),
-                )
-                return
-
-            if "log_message" in message:
-                logger.info("Install log message:  %s", message["log_message"])
-
-            new_status = message.get("status")
-            if not new_status:
-                return
-            # Pub/Sub delivers at-least-once and unordered, and the subscriber
-            # dispatches messages concurrently, so a delayed or redelivered
-            # non-terminal update (p/q/i) can be applied after the terminal one
-            # and must not revert a finished install back to "installing".
-            # Apply terminal states unconditionally; apply non-terminal states
-            # only while not already terminal, atomically at the database level
-            # so concurrent callbacks cannot lose the terminal write.
-            if new_status in ("r", "e"):
-                Application.objects.filter(pk=pk).update(status=new_status)
-            else:
-                Application.objects.filter(pk=pk).exclude(
-                    status__in=("r", "e")
-                ).update(status=new_status)
 
         c2.send_command(
             cluster_id,
             "INSTALL_APPLICATION",
-            on_response=response,
+            callback_name="app_install",
+            callback_data={"app_id": app.id},
             data={
                 "app_id": app.id,
                 "name": app.name,
@@ -576,59 +539,12 @@ class BackendSpackInstall(ClusterAdminRequiredMixin, generic.View):
         app.status = "p"
         app.save()
         cluster_id = app.cluster.id
-        app_id = app.id
-
-        def response(message):
-            if message.get("cluster_id") != cluster_id:
-                logger.error(
-                    "Cluster ID mismatch versus callback: expected %s, "
-                    "received %s",
-                    cluster_id,
-                    message.get("cluster_id"),
-                )
-                return
-            if message.get("app_id") != app_id:
-                logger.error(
-                    "Application ID mismatch versus callback: expected %s, "
-                    "received %s",
-                    app_id,
-                    message.get("app_id"),
-                )
-                return
-
-            if "log_message" in message:
-                logger.info("Install log message: %s", message["log_message"])
-
-            new_status = message.get("status")
-            if not new_status:
-                return
-            # See the custom-install callback: guard against a concurrent or
-            # out-of-order non-terminal update clobbering a completed install,
-            # using atomic database-level updates rather than a read-modify-write
-            # save (which races the Pub/Sub subscriber's concurrent dispatch).
-            if new_status == "r":
-                Application.objects.filter(pk=pk).update(
-                    status="r",
-                    load_command=message.get("load_command", ""),
-                    installed_architecture=message.get("spack_arch", ""),
-                    compiler=message.get("compiler", ""),
-                    mpi=message.get("mpi", ""),
-                )
-                # spack_hash lives on the SpackApplication subclass table.
-                SpackApplication.objects.filter(pk=pk).update(
-                    spack_hash=message.get("spack_hash", "")
-                )
-            elif new_status == "e":
-                Application.objects.filter(pk=pk).update(status="e")
-            else:
-                Application.objects.filter(pk=pk).exclude(
-                    status__in=("r", "e")
-                ).update(status=new_status)
 
         c2.send_command(
             cluster_id,
             "SPACK_INSTALL",
-            on_response=response,
+            callback_name="spack_install",
+            callback_data={"app_id": app.id},
             data={
                 "app_id": app.id,
                 "name": app.spack_name,

@@ -243,11 +243,11 @@ ln -sf /mnt/slurm_configs/slurm.conf /etc/slurm/slurm.conf
         with startup_script.open("w") as f:
             f.write(
                 f"""#!/bin/bash
-echo "starting startup script at `date`" | tee -a /tmp/startup.log
+echo "starting startup script at `date`" | tee -a /var/log/ofe-startup.log
 {startup_script_vars}
-echo "oslogin user resolved to: ${{OSLOGIN_USER}}" | tee -a /tmp/startup.log
+echo "oslogin user resolved to: ${{OSLOGIN_USER}}" | tee -a /var/log/ofe-startup.log
 
-echo "Setting up storage" | tee -a /tmp/startup.log
+echo "Setting up storage" | tee -a /var/log/ofe-startup.log
 apt-get -y update && apt-get install -y nfs-common
 
 {slurm_config_segment}
