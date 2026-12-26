@@ -128,7 +128,7 @@ def git(root, *args, **env):
     return subprocess.run(
         ["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com",
          "-c", "commit.gpgsign=false", *args],
-        check=True, capture_output=True, text=True, env={**os.environ, **env}).stdout.strip()
+        check=True, capture_output=True, text=True, env=bw._clean_git_env(env)).stdout.strip()
 
 
 class _FakeRepo(unittest.TestCase):
@@ -495,6 +495,44 @@ class TestBuildWheel(_FakeRepo):
             times = {i.date_time for i in z.infolist()}
         self.assertEqual(len(names), 10)
         self.assertEqual(times, {bw.DEFAULT_DATE_TIME})  # not the outer repo's commit time
+
+    def test_inherited_git_env_vars_do_not_leak_or_corrupt_caller_index(self):
+        if not _git_available():
+            self.skipTest("git not available")
+        caller = os.path.join(self._tmp.name, "caller")
+        _write(os.path.join(caller, "caller.txt"), "caller\n")
+        git(caller, "init", "-q")
+        git(caller, "add", "caller.txt")
+        git(caller, "commit", "-q", "-m", "caller", GIT_COMMITTER_DATE="2024-01-01T00:00:00Z")
+        caller_git_dir = os.path.join(caller, ".git")
+        caller_index = os.path.join(caller_git_dir, "index")
+        caller_head = git(caller, "rev-parse", "HEAD")
+        with open(caller_index, "rb") as f:
+            before_index = f.read()
+
+        leaked_env = {
+            "GIT_DIR": caller_git_dir,
+            "GIT_WORK_TREE": caller,
+            "GIT_INDEX_FILE": caller_index,
+            "GIT_COMMON_DIR": caller_git_dir,
+            "GIT_PREFIX": "sub/",
+        }
+        with self.no_source_date_epoch(), mock.patch.dict(os.environ, leaked_env):
+            head = self.init_git()
+            self.assertNotEqual(head, caller_head)
+            self.assertTrue(bw.is_git_root(self.root))
+            with zipfile.ZipFile(self.build()) as z:
+                names = [n.split("/share/cluster-toolkit/", 1)[1] for n in z.namelist()
+                         if "/share/cluster-toolkit/" in n]
+                times = {i.date_time for i in z.infolist()}
+
+        self.assertIn("examples/hpc-slurm.yaml", names)
+        self.assertNotIn("caller.txt", names)
+        self.assertEqual(times, {(2025, 3, 4, 5, 6, 8)})
+        with open(caller_index, "rb") as f:
+            self.assertEqual(f.read(), before_index)
+        self.assertEqual(git(caller, "rev-parse", "HEAD"), caller_head)
+        self.assertEqual(git(caller, "status", "--porcelain"), "")
 
     def test_symlinked_example_is_an_error(self):
         link = os.path.join(self.root, "examples", "link.yaml")

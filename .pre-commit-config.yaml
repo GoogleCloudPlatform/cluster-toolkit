@@ -129,7 +129,7 @@ repos:
     require_serial: true
   - id: pytest-check
     name: pytest-check
-    entry: pytest
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && exec pytest'
     language: python
     additional_dependencies:
     - pytest==8.0.0
