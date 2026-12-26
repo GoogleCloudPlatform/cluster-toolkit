@@ -12,6 +12,9 @@ the latest VM families from Google Cloud
 - [TPU v5e, v5p, v6e](tpu-v5e-v5p-v6e)
 - [TPU7x](tpu7x-standard-4t)
 
+For clusters with thousands of nodes or nodesets, see
+[Deploying Large-Scale Slurm Clusters](slurm-large-scale/README.md).
+
 Further documentation for A3 High, A3 Mega, A3 Ultra, A4 and A4X solutions are available at
 [Create a self-managed Slurm cluster for AI workloads][aihc-slurm].
 
