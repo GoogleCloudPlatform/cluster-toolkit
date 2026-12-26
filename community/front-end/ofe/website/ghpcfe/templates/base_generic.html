@@ -44,16 +44,16 @@
   {% block extrameta %}{% endblock %}
   <script nonce="{{ csp_nonce }}">
 document.addEventListener("click", function(event) {
-    var target = event.target instanceof Element ? event.target : null;
-    if (target && target.closest("[data-history-back]")) {
+    var target = event.target;
+    if (target && typeof target.closest === "function" && target.closest("[data-history-back]")) {
         event.preventDefault();
         window.history.back();
     }
 }, true);
 
 document.addEventListener("submit", function(event) {
-    var target = event.target instanceof Element ? event.target : null;
-    var form = target ? target.closest("form[data-confirm]") : null;
+    var target = event.target;
+    var form = (target && typeof target.closest === "function") ? target.closest("form[data-confirm]") : null;
     if (form && form.dataset.confirm && !window.confirm(form.dataset.confirm)) {
         event.preventDefault();
     }
