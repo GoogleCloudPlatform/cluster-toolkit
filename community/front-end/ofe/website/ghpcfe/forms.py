@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 def _apply_bootstrap_widget_classes(fields):
     """Apply Bootstrap 5 control classes matching each field's widget type."""
     for field in fields.values():
+        if getattr(field.widget, "is_hidden", False):
+            continue
         if isinstance(field.widget, forms.Select):
             css = "form-select"
         elif isinstance(field.widget, forms.CheckboxInput):

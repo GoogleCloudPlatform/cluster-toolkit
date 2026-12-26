@@ -506,6 +506,9 @@ class FrontendAssetsAndBootstrapTests(unittest.TestCase):
         class _TextInput(_Widget):
             pass
 
+        class _HiddenInput(_Widget):
+            is_hidden = True
+
         ns = {
             "forms": types.SimpleNamespace(
                 Select=_Select, CheckboxInput=_CheckboxInput
@@ -527,6 +530,7 @@ class FrontendAssetsAndBootstrapTests(unittest.TestCase):
             ),
             "radio": types.SimpleNamespace(widget=_RadioSelect()),
             "txt": types.SimpleNamespace(widget=_TextInput()),
+            "hid": types.SimpleNamespace(widget=_HiddenInput()),
         }
         helper(fields)
         self.assertEqual(fields["sel"].widget.attrs["class"], "form-select")
@@ -542,6 +546,7 @@ class FrontendAssetsAndBootstrapTests(unittest.TestCase):
         )
         self.assertEqual(fields["radio"].widget.attrs["class"], "form-control")
         self.assertEqual(fields["txt"].widget.attrs["class"], "form-control")
+        self.assertNotIn("class", fields["hid"].widget.attrs)
 
         checked_classes = set()
         for node in tree.body:
@@ -658,7 +663,7 @@ class ContentSecurityPolicyTests(unittest.TestCase):
         self.assertLess(submit_pos, dom_pos)
         self.assertEqual(script.count("}, true);"), 2)
         for token in (
-            "instanceof Element",
+            'typeof target.closest === "function"',
             'closest("[data-history-back]")',
             "window.history.back()",
             'closest("form[data-confirm]")',

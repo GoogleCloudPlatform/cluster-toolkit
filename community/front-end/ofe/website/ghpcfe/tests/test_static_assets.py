@@ -75,7 +75,7 @@ class StaticAssetTemplateTests(unittest.TestCase):
             with self.subTest(ref=ref):
                 self.assertRegex(ref, _FORBIDDEN_REF_RE)
         cdn = (
-            "https://cdn.jsdelivr.net/npm/bootstrap@4.6.0/dist/js/"
+            "https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/js/"
             "bootstrap.bundle.min.js"
         )
         self.assertNotRegex(cdn, _FORBIDDEN_REF_RE)
