@@ -113,6 +113,37 @@ information, see the SchedMD documentation:
 [slurm-gcp]: https://github.com/GoogleCloudPlatform/slurm-gcp
 [cloud_parameters]: https://github.com/GoogleCloudPlatform/hpc-toolkit/tree/main/community/modules/scheduler/schedmd-slurm-gcp-v6-controller#input_cloud_parameters
 
+## Non-root GPU Profiling
+
+Dedicated-GPU Packer blueprints configure
+`/etc/modprobe.d/zz-nvidia-profiling.conf` with
+`options nvidia NVreg_RestrictProfilingToAdminUsers=0` so non-root users can
+access GPU hardware performance counters with tools such as Nsight Systems
+(`nsys`) and Nsight Compute (`ncu`).
+
+* **Security tradeoff ([CVE-2018-6260](https://github.com/advisories/GHSA-ppf8-x3x5-v226)):**
+  This relaxes NVIDIA's default admin-only restriction. While `a3high` and
+  `a3mega` already set `partition_conf: { OverSubscribe: EXCLUSIVE }` (despite
+  `exclusive: false`), `a4xmax-bm`, `ml-slurm-g4`, and `af3-slurm` do not,
+  allowing multiple users to share a GPU node. To opt out directly, set
+  `NVreg_RestrictProfilingToAdminUsers=1` in
+  `/etc/modprobe.d/zz-nvidia-profiling.conf` (or remove the file), rebuild
+  `initramfs` (`update-initramfs -u -k all` on Ubuntu or
+  `dracut -f --regenerate-all` on Rocky Linux), and rebuild the Packer image
+  (or reboot running GPU nodes) so `nvidia` reloads. For single-job-per-node
+  scheduling without tearing down dynamic nodes after every job, set
+  `partition_conf: { OverSubscribe: EXCLUSIVE }` (note that `exclusive: true`
+  also enables `PowerDownOnIdle=YES` and duplicates `Oversubscribe` when
+  `partition_conf.OverSubscribe` is set).
+* **Existing clusters:** Clusters that pass `--skip` on the Packer image
+  group will not pick up this setting automatically; rebuild the Packer image
+  to apply it. On Slurm clusters, static GPU nodes stay on their old boot
+  image until recycled (see [slurm-image-upgrade.md](slurm-image-upgrade.md)).
+  On `a4x-vm.yaml`, updating the boot image replaces running VMs.
+* **Fractional vGPUs:** Guest-side configuration alone does not enable
+  performance counter profiling on fractional vGPUs (such as
+  `ml-slurm-g4-vgpu.yaml`), which require host-side enablement.
+
 ## Further Reading
 
 * [Cloud GPU Documentation](https://cloud.google.com/compute/docs/gpus/)
