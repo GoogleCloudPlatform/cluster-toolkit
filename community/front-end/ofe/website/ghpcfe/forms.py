@@ -48,7 +48,12 @@ def _apply_bootstrap_widget_classes(fields):
             css = "form-check-input"
         else:
             css = "form-control"
-        field.widget.attrs.update({"class": css})
+        classes = field.widget.attrs.get("class", "").split()
+        if css in ("form-select", "form-check-input") and "form-control" in classes:
+            classes.remove("form-control")
+        if css not in classes:
+            classes.append(css)
+        field.widget.attrs["class"] = " ".join(classes)
 
 
 class UserCreationForm(BaseUserCreationForm):

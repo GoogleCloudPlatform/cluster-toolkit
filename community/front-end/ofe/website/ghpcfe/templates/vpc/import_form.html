@@ -83,7 +83,9 @@
 </form>
 <script nonce="{{ csp_nonce }}">
   var vpcSelect = document.getElementById('id_vpc');
-  vpcSelect.addEventListener('change', vpcSelected);
+  if (vpcSelect) {
+    vpcSelect.addEventListener('change', vpcSelected);
+  }
   // Wait for the document to be fully loaded before running the script
   document.addEventListener('DOMContentLoaded', function () {
     vpcSelected();

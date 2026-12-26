@@ -488,8 +488,8 @@ class FrontendAssetsAndBootstrapTests(unittest.TestCase):
         self.assertIsNotNone(helper_node)
 
         class _Widget:
-            def __init__(self):
-                self.attrs = {}
+            def __init__(self, attrs=None):
+                self.attrs = dict(attrs or {})
 
         class _Select(_Widget):
             pass
@@ -517,15 +517,29 @@ class FrontendAssetsAndBootstrapTests(unittest.TestCase):
 
         fields = {
             "sel": types.SimpleNamespace(widget=_Select()),
+            "sel_custom": types.SimpleNamespace(
+                widget=_Select({"class": "form-control machine_type_select"})
+            ),
             "multi": types.SimpleNamespace(widget=_SelectMultiple()),
             "chk": types.SimpleNamespace(widget=_CheckboxInput()),
+            "chk_custom": types.SimpleNamespace(
+                widget=_CheckboxInput({"class": "form-control required"})
+            ),
             "radio": types.SimpleNamespace(widget=_RadioSelect()),
             "txt": types.SimpleNamespace(widget=_TextInput()),
         }
         helper(fields)
         self.assertEqual(fields["sel"].widget.attrs["class"], "form-select")
+        self.assertEqual(
+            fields["sel_custom"].widget.attrs["class"],
+            "machine_type_select form-select",
+        )
         self.assertEqual(fields["multi"].widget.attrs["class"], "form-select")
         self.assertEqual(fields["chk"].widget.attrs["class"], "form-check-input")
+        self.assertEqual(
+            fields["chk_custom"].widget.attrs["class"],
+            "required form-check-input",
+        )
         self.assertEqual(fields["radio"].widget.attrs["class"], "form-control")
         self.assertEqual(fields["txt"].widget.attrs["class"], "form-control")
 
