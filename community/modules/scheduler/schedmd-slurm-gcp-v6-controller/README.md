@@ -351,6 +351,41 @@ Things to check:
   mount always remain `ro,no_root_squash`). After changing this on a running
   cluster, re-deploy and run `--refresh-exports` on the controller.
 
+## Controller Script Runtime Paths
+
+The controller helper scripts under `/slurm/scripts` keep runtime state in
+per-user or script-local paths rather than under `/tmp`:
+
+* **Template cache (`file_cache.py`)**: stores entries as JSON files (mode
+  `0600`) inside `0700` `slurm_gcp_cache/<name>` directories under `/run` for
+  `root` and `/var/lib/slurm` for the `slurm` user. Other users fall back to
+  `.cache/slurm_gcp_cache/<name>` under `$HOME` or the user's passwd home
+  directory when the home path is absolute and both directories are user-owned
+  and not group- or world-writable (preserving existing `.cache` permissions),
+  or to `NoCache` (logged at `DEBUG`) if none is available. Legacy
+  `/tmp/slurm_gcp_cache` files are unused; entries rebuild automatically on
+  lookup.
+* **Sync PID lock file (`slurmsync.py`)**: stored alongside the resolved script
+  path (typically `/slurm/scripts/slurmsync.pid`, mode `0600`) instead of
+  `/tmp/slurmsync.pid`. When opened as `root` (and root-owned with a single
+  link), ownership is aligned to the parent directory owner so subsequent runs
+  as `slurm` continue to work.
+* **Resume wrapper (`resume_wrapper.sh`)**: keeps `SLURM_RESUME_FILE` open on
+  file descriptor `3` and exports `/dev/fd/3` to `resume.py` instead of copying
+  files into `/tmp/slurm_resume_data`. It waits for the detached `setsid`
+  handoff before exiting and redirects detached standard I/O to `/dev/null`
+  (`resume.py` continues writing to `/var/log/slurm/resume.log`).
+* **Local message queue (`local_pubsub.py`)**: requires topic names (excluding
+  `.staging`) and entry names to be single path components. Unreadable,
+  non-regular, or ID-mismatched entries are removed on read; unexpected
+  subdirectories are skipped with a warning.
+* **Existing clusters**: regenerate the deployment directory
+  (`gcluster create <blueprint> -w`) and run `gcluster deploy` (or
+  `gcluster deploy <blueprint> -w`) to update the script archives in GCS in
+  place without recreating controller VMs. Reboot the controller (both primary
+  and backup controllers on HA clusters) to refresh `/slurm/scripts` before the
+  first-boot setup marker check.
+
 ## Custom Images
 
 For more information on creating valid custom images for the controller VM
