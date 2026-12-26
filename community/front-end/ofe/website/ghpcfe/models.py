@@ -20,6 +20,7 @@ import re
 import ipaddress
 import uuid
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 import dill
 from allauth.socialaccount.models import SocialAccount
@@ -38,6 +39,40 @@ from .cluster_manager.utils import new_state_namespace, validate_spack_dir
 register = template.Library()
 
 logger = logging.getLogger(__name__)
+
+
+def validate_grafana_dashboard_url(value):
+    """Validate that a Grafana dashboard URL is relative or http(s)."""
+    if not value:
+        return
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value) or "\\" in value:
+        raise ValidationError("Invalid Grafana dashboard URL.")
+    if value.startswith("/"):
+        if value.startswith("//"):
+            raise ValidationError("Invalid relative Grafana dashboard URL.")
+        return
+    parsed = urlsplit(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValidationError(
+            "Grafana dashboard URL must use http://, https://, or a relative path."
+        )
+
+
+machine_type_validator = RegexValidator(
+    regex=r"^[a-z][a-z0-9-]{0,39}\Z",
+    message=(
+        "Machine type must start with a lowercase letter and contain only "
+        "lowercase letters, digits, and hyphens."
+    ),
+)
+
+proxy_uri_validator = RegexValidator(
+    regex=(
+        r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+        r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\Z"
+    ),
+    message="Invalid workbench proxy hostname.",
+)
 
 CLOUD_RESOURCE_MGMT_STATUS = (
     ("i", "Imported"),  # Use an existing resource created outside this system
@@ -802,6 +837,7 @@ class Cluster(CloudResource):
         max_length=512,
         null=True,
         blank=True,
+        validators=[validate_grafana_dashboard_url],
     )
     login_node_image = models.ForeignKey(
         Image,
@@ -931,6 +967,7 @@ class ClusterPartition(models.Model):
     )
     machine_type = models.CharField(
         max_length=40,
+        validators=[machine_type_validator],
         help_text="GCP Instance Type name",
     )
     image = models.ForeignKey(
@@ -1951,7 +1988,12 @@ class Workbench(CloudResource):
         help_text="Capacity (in GB) of the filesystem (min of 1024)",
         default=120,
     )
-    proxy_uri = models.CharField(max_length=150, blank=True, null=True)
+    proxy_uri = models.CharField(
+        max_length=150,
+        blank=True,
+        null=True,
+        validators=[proxy_uri_validator],
+    )
     trusted_user = models.ForeignKey(
         User,
         help_text="Select primary user authorised to use this workbench",

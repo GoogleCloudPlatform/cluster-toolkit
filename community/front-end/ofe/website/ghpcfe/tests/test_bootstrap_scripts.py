@@ -83,6 +83,11 @@ def _load_clusterinfo():
         "ofe_bootstrap.grafana": mock.MagicMock(),
         "ofe_bootstrap.models": mock.MagicMock(),
         "django": _package("django"),
+        "django.core": _package("django.core"),
+        "django.core.exceptions": _module(
+            "django.core.exceptions",
+            ValidationError=type("ValidationError", (Exception,), {}),
+        ),
         "django.template": _module("django.template", engines={}),
         "django.utils": _module("django.utils", timezone=mock.MagicMock()),
         "google": _package("google"),

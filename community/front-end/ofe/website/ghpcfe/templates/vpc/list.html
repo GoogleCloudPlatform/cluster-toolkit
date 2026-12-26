@@ -69,7 +69,10 @@
               {% endif %}
               {% if "d" not in vpc.cloud_state and "x" not in vpc.cloud_state %}
               {% if "n" in vpc.cloud_state %}
-              <a class="dropdown-item" href="{% url 'backend-start-vpc' vpc.id %}" class="btn btn-sm btn-secondary">Start</a>
+              <form method="post" action="{% url 'backend-start-vpc' vpc.id %}">
+                {% csrf_token %}
+                <button type="submit" class="dropdown-item">Start</button>
+              </form>
               {% endif %}
               
               {% if "c" not in vpc.cloud_state %}

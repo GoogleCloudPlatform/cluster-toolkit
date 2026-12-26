@@ -40,7 +40,7 @@
         {{ form.subnet.errors }}
         {{ form.subnet.label_tag }}
         {{ form.subnet }}
-          <small class="form-text text-muted">{{ form.subnet.help_text }} - Please note user-managed workbenches are not available in all regions, see <a href="https://cloud.google.com/vertex-ai/docs/general/locations#vertex-ai-workbench-locations" target="_blank"> Workbench Documentation</a> for more detail on currently available regions</small>
+          <small class="form-text text-muted">{{ form.subnet.help_text }} - Please note user-managed workbenches are not available in all regions, see <a href="https://cloud.google.com/vertex-ai/docs/general/locations#vertex-ai-workbench-locations" target="_blank" rel="noopener noreferrer"> Workbench Documentation</a> for more detail on currently available regions</small>
       </div>
       <div class="form-group">
         {{ form.trusted_user.errors }}
@@ -112,7 +112,7 @@
       <a href="{% url 'workbench-delete' object.id %}" class="btn btn-primary">Delete</a>
       <input type="submit" value="Save" class="btn btn-primary"/>
       {% else %}
-      <button class="btn btn-primary" onclick="javascript:history.back();"/>Back</button>
+      <button type="button" class="btn btn-primary" onclick="history.back();">Back</button>
       {% endif %}
     </form>
 

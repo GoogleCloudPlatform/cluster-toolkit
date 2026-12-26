@@ -18,6 +18,7 @@ from decimal import Decimal
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.views import redirect_to_login
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpResponseRedirect
@@ -47,6 +48,25 @@ def _clusters_for_app_and_user(app, user):
     else:
         qs = Cluster.objects.filter(id=app.cluster_id)
     return filter_clusters_for_user(qs, user)
+
+
+def _build_job_form_data(user, cluster, **extra):
+    """Build JSON-serializable partition limit and quota data for job forms."""
+    partition_limits = {
+        str(partition.id): {
+            "vcpu": partition.vCPU_per_node,
+            "nodes": partition.dynamic_node_count
+            + partition.static_node_count,
+        }
+        for partition in cluster.partitions.all()
+    }
+    data = {
+        "partition_limits": partition_limits,
+        "user_quota_type": user.quota_type,
+        "user_quota_remaining": str(user.quota_remaining()),
+    }
+    data.update(extra)
+    return data
 
 
 class JobListView(LoginRequiredMixin, generic.ListView):
@@ -238,7 +258,7 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
                 return self.form_invalid(form)
 
         self.object.save()
-        return HttpResponseRedirect(self.get_success_url())
+        return BackendJobRun().post(self.request, pk=self.object.pk)
 
     def get_initial(self):
         application, cluster = self._get_authorized_app_and_cluster()
@@ -274,8 +294,9 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
         context.update(
             {
                 "user_quota_type": self.request.user.quota_type,
-                "user_quota_remaining": self.request.user.quota_amount
-                - self.request.user.total_spend(),
+                "job_form_data": _build_job_form_data(
+                    self.request.user, cluster
+                ),
                 "application": application,
                 "cluster": cluster,
                 "navtab": "job",
@@ -285,9 +306,8 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
 
         return context
 
-
     def get_success_url(self):
-        return reverse("backend-job-run", kwargs={"pk": self.object.pk})
+        return reverse("job-detail", kwargs={"pk": self.object.pk})
 
 
 class JobRerunView(LoginRequiredMixin, generic.CreateView):
@@ -393,7 +413,7 @@ class JobRerunView(LoginRequiredMixin, generic.CreateView):
                 return self.form_invalid(form)
 
         self.object.save()
-        return HttpResponseRedirect(self.get_success_url())
+        return BackendJobRun().post(self.request, pk=self.object.pk)
 
     def get_initial(self):
         initial = super().get_initial().copy()
@@ -436,23 +456,20 @@ class JobRerunView(LoginRequiredMixin, generic.CreateView):
         application = job.application
         cluster = application.cluster
         run_script = job.run_script
-        if run_script.startswith("#!"):
-            run_script_type = "raw"
-        else:
-            run_script_type = "url"
+        run_script_type = "raw" if run_script.startswith("#!") else "url"
 
         context["user_quota_type"] = self.request.user.quota_type
-        context["user_quota_remaining"] = self.request.user.quota_remaining()
-
+        context["job_form_data"] = _build_job_form_data(
+            self.request.user, cluster, run_script_type=run_script_type
+        )
         context["application"] = application
         context["cluster"] = cluster
         context["navtab"] = "job"
-        context["run_script_type"] = run_script_type
         context["run_script"] = run_script
         return context
 
     def get_success_url(self):
-        return reverse("backend-job-run", kwargs={"pk": self.object.pk})
+        return reverse("job-detail", kwargs={"pk": self.object.pk})
 
 
 class JobDeleteView(SuperUserRequiredMixin, generic.DeleteView):
@@ -544,7 +561,14 @@ class JobViewSet(viewsets.ReadOnlyModelViewSet):
 class BackendJobRun(LoginRequiredMixin, generic.View):
     """Backend handler to push job info to c2daemon on the cluster"""
 
-    def get(self, request, pk):
+    def handle_no_permission(self):
+        if not self.request.user.is_authenticated:
+            return redirect_to_login(
+                reverse("job-detail", kwargs={"pk": self.kwargs["pk"]})
+            )
+        return super().handle_no_permission()
+
+    def post(self, request, pk):
         job = get_object_or_404(
             Job.objects.select_related("containerjob").filter(
                 user=request.user
@@ -586,6 +610,7 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                     "required for job submission.",
                 )
                 job.status = "n"
+                job.save()
                 return HttpResponseRedirect(
                     reverse("job-detail", kwargs={"pk": pk})
                 )

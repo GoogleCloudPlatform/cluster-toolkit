@@ -59,7 +59,7 @@
 
     async function populateImages(registryId) {
         try {
-            const response = await fetch(`/registry/${registryId}/containers/images/`);
+            const response = await fetch(`/registry/${encodeURIComponent(registryId)}/containers/images/`);
             if (!response.ok) throw new Error("Failed to fetch images");
             const data = await response.json();
             imageSelect.innerHTML = `<option value="">--- Select Image ---</option>`;

@@ -37,7 +37,6 @@ from django.http import (
     HttpResponse,
     HttpResponseRedirect,
     JsonResponse,
-    HttpResponseNotFound,
 )
 from django.urls import reverse
 from django.forms import inlineformset_factory
@@ -1343,130 +1342,23 @@ class BackendAuthUserGCP(BackendAsyncView):
         # auth_user_gcloud(cluster, token, username, task_id)
         raise NotImplementedError()
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("user-gcp-auth", kwargs={"pk": pk})
+            )
         await self.test_user_access_to_cluster(request.user, pk)
+
+        if "verify_key" in request.POST:
+            return JsonResponse({"error": "Not implemented"}, status=501)
 
         cluster = await self.get_orm(pk)
         record = await self.create_task(
             "Auth User GCP", cluster, request.user.username
         )
         return JsonResponse({"taskid": record.id})
-
-
-class BackendAuthUserGCP2(LoginRequiredMixin, generic.View):
-    """Handler for stage 2 of the GCP user auth process"""
-
-    # Process - A "GET" to get started from user's browser
-    #     This will send a C2 command to cluster to start the process
-    #     Cluster will then respond with a URL for user to visit
-    #     We use the 'Task' DB entry to inform client browser of new URL
-    #     Client POSTs back to this class the verify key
-    #     We use C2 to UPDATE to send to cluster
-    #     We get an ACK back from cluster, and delete the Task
-    #     Google side should update browser message to show completion
-
-    def get(self, request, pk):
-        cluster = get_object_or_404(
-            _clusters_for_user(Cluster.objects.all(), request.user), pk=pk
-        )
-        user = request.user
-
-        try:
-            user_uid = user.socialaccount_set.first().uid
-        except AttributeError:
-            # User doesn't have a Google SocialAccount.
-            messages.error(
-                request,
-                "You are not signed in with a Google Account. This is required",
-            )
-            return HttpResponseRedirect(
-                reverse("user-gcp-auth", kwargs={"pk": pk})
-            )
-
-        logger.info(
-            "Beginning User GCS authorization process for %s on %s",
-            user,
-            cluster.name,
-        )
-        task = Task.objects.create(
-            owner=user,
-            title="Auth User GCP",
-            data={"status": "Contacting Cluster"},
-        )
-        task.save()
-
-        cluster_id = cluster.id
-        cluster_name = cluster.name
-        task_id = task.id
-
-        def callback(message):
-            logger.info(
-                "GCS Auth Status message received from cluster %s: %s",
-                cluster_name,
-                message["status"],
-            )
-            task = Task.objects.get(pk=task_id)
-            task.data.update(message)
-            task.save()
-            if "exit_status" in message:
-                logger.info(
-                    "Final result from cluster %s for user auth to GCS was "
-                    "status code %s",
-                    cluster_name,
-                    message["exit_status"],
-                )
-                task.delete()
-
-        message_data = {
-            "login_uid": user_uid,
-        }
-        comm_id = c2.send_command(
-            cluster_id,
-            "REGISTER_USER_GCS",
-            on_response=callback,
-            data=message_data,
-        )
-        task.data["comm_id"] = comm_id
-        task.save()
-
-        return JsonResponse({"taskid": task_id})
-
-    def post(self, request, pk):
-        cluster = get_object_or_404(
-            _clusters_for_user(Cluster.objects.all(), request.user), pk=pk
-        )
-
-        try:
-            logger.debug("Received POST from browser for GCS Auth.")
-            try:
-                task_id = int(request.POST["task_id"])
-            except (TypeError, ValueError):
-                return HttpResponseNotFound()
-            task = get_object_or_404(
-                Task.objects.filter(owner=request.user), pk=task_id
-            )
-            comm_id = request.POST["comm_id"]
-
-            verify_key = request.POST["verify_key"]
-
-            if task.data.get("ackid", None) != comm_id:
-                logger.error(
-                    "Ack ID mismatch: expected %s, received %s",
-                    task.data.get("ackid", None),
-                    comm_id,
-                )
-                return HttpResponseNotFound()
-
-            c2.send_update(cluster.id, comm_id, data={"verify_key": verify_key})
-
-        except KeyError as ke:
-            logger.error("Missing POST data", exc_info=ke)
-            return HttpResponseNotFound()
-        return JsonResponse({})
 
 
 class AuthUserGCP(LoginRequiredMixin, generic.View):

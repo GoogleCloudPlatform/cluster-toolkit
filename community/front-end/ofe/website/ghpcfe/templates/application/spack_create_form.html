@@ -17,9 +17,8 @@
 {% extends "base_generic.html" %}
 
 {% block extrameta %}
-{% load static %}
-<link rel="stylesheet" href="{% static 'css/jquery-ui.css' %}" type="text/css">
-<script src="{% static 'js/jquery-ui.js' %}"></script>
+<link rel="stylesheet" href="https://code.jquery.com/ui/1.13.2/themes/base/jquery-ui.min.css" integrity="sha256-VNxxeWv78fBpVZ3cM8LomS7+xUH2IXl6hJ1EKmmCJpY=" crossorigin="anonymous">
+<script src="https://code.jquery.com/ui/1.13.2/jquery-ui.min.js" integrity="sha256-lSjKY0/srUM9BE3dPm+c4fBo1dky2v27Gdjm2uoZaL0=" crossorigin="anonymous"></script>
 <script>
 $( function() {
     $.getJSON("{% url 'api-spack-list' %}", function(data) {
@@ -27,10 +26,10 @@ $( function() {
             source: data,
             minLength: 2,
             select: function( event, ui ) {
-                $.getJSON("{% url 'api-spack-list' %}"+ui.item.value,
+                $.getJSON("{% url 'api-spack-list' %}" + encodeURIComponent(ui.item.value),
                     function(data) {
                         /*console.log(data[0]);*/
-                        document.getElementById("id_description").innerHTML = data[0].description;
+                        document.getElementById("id_description").value = data[0].description;
                         vers_select = document.getElementById("id_version");
                         $("#id_version").find('option').remove().end();
                         data[0].versions.forEach(ver =>

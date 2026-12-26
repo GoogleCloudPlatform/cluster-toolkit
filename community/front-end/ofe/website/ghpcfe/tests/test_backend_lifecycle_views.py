@@ -471,6 +471,13 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
                 if not perms.is_cluster_admin(user):
                     raise _PermissionDenied()
 
+            async def test_user_is_superuser(self, user):
+                if not (
+                    getattr(user, "is_authenticated", False)
+                    and bool(getattr(user, "is_superuser", False))
+                ):
+                    raise _PermissionDenied()
+
             async def test_user_access_to_cluster(self, user, cluster_id):
                 self.access_checks.append((user, cluster_id))
                 if self.deny_cluster_access:
@@ -1002,6 +1009,13 @@ class FilesystemBackendLifecycleTests(unittest.TestCase):
                 if not perms.is_cluster_admin(user):
                     raise _PermissionDenied()
 
+            async def test_user_is_superuser(self, user):
+                if not (
+                    getattr(user, "is_authenticated", False)
+                    and bool(getattr(user, "is_superuser", False))
+                ):
+                    raise _PermissionDenied()
+
             async def create_task(self, title, *args):
                 self.created_tasks.append((title, args))
                 return types.SimpleNamespace(id=1)
@@ -1130,11 +1144,16 @@ class FilesystemBackendLifecycleTests(unittest.TestCase):
                 f"{cls_name} must not define get()",
             )
 
-    def test_filesystem_backend_views_require_auth_and_admin(self):
+    def test_filesystem_backend_views_require_auth_and_superuser(self):
         fs_mod, *_ = self._load_filesystem_views()
         anon = _StubUser("anon", is_authenticated=False)
         normal = _StubUser("normal", is_authenticated=True, admin_role=False)
-        admin = _StubUser("admin", is_authenticated=True, admin_role=True)
+        admin = _StubUser(
+            "admin", is_authenticated=True, admin_role=True, is_superuser=False
+        )
+        superuser = _StubUser(
+            "superuser", is_authenticated=True, is_superuser=True
+        )
 
         cases = [
             (fs_mod.BackendCreateFilesystem, "Create Filestore", "/fs-detail/"),
@@ -1162,17 +1181,18 @@ class FilesystemBackendLifecycleTests(unittest.TestCase):
                 self.assertNotIn("backend-", resp.login_next)
                 self.assertEqual(view.created_tasks, [])
 
-                normal_req = types.SimpleNamespace(
-                    user=normal, get_full_path=lambda: "/backend/fs"
-                )
-                with self.assertRaises(_PermissionDenied):
-                    asyncio.run(view.post(normal_req, pk=11))
-                self.assertEqual(view.created_tasks, [])
+                for denied_user in (normal, admin):
+                    denied_req = types.SimpleNamespace(
+                        user=denied_user, get_full_path=lambda: "/backend/fs"
+                    )
+                    with self.assertRaises(_PermissionDenied):
+                        asyncio.run(view.post(denied_req, pk=11))
+                    self.assertEqual(view.created_tasks, [])
 
-                admin_req = types.SimpleNamespace(
-                    user=admin, get_full_path=lambda: "/backend/fs"
+                super_req = types.SimpleNamespace(
+                    user=superuser, get_full_path=lambda: "/backend/fs"
                 )
-                resp = asyncio.run(view.post(admin_req, pk=11))
+                resp = asyncio.run(view.post(super_req, pk=11))
                 self.assertIn("fs-detail", resp.url)
                 self.assertEqual(len(view.created_tasks), 1)
                 self.assertEqual(view.created_tasks[0][0], expected_title)
@@ -1226,7 +1246,11 @@ class BackendActionTemplateTests(unittest.TestCase):
         checks = [
             (
                 TEMPLATES_DIR / "cluster" / "detail.html",
-                ["backend-start-cluster", "backend-sync-cluster"],
+                [
+                    "backend-start-cluster",
+                    "backend-sync-cluster",
+                    "backend-destroy-cluster",
+                ],
             ),
             (
                 TEMPLATES_DIR / "cluster" / "list.html",
@@ -1247,6 +1271,34 @@ class BackendActionTemplateTests(unittest.TestCase):
             (
                 TEMPLATES_DIR / "filesystem" / "filestore_detail.html",
                 ["backend-filesystem-start"],
+            ),
+            (
+                TEMPLATES_DIR / "vpc" / "list.html",
+                ["backend-start-vpc"],
+            ),
+            (
+                TEMPLATES_DIR / "vpc" / "detail.html",
+                ["backend-start-vpc"],
+            ),
+            (
+                TEMPLATES_DIR / "workbench" / "list.html",
+                ["backend-start-workbench"],
+            ),
+            (
+                TEMPLATES_DIR / "workbench" / "detail.html",
+                ["backend-start-workbench"],
+            ),
+            (
+                TEMPLATES_DIR / "application" / "list.html",
+                ["backend-spack-install"],
+            ),
+            (
+                TEMPLATES_DIR / "application" / "detail.html",
+                ["backend-custom-app-install"],
+            ),
+            (
+                TEMPLATES_DIR / "application" / "spack_detail.html",
+                ["backend-spack-install"],
             ),
         ]
         for path, url_names in checks:
@@ -1282,6 +1334,18 @@ class BackendActionTemplateTests(unittest.TestCase):
             "backend-filesystem-update-files",
             "backend-filesystem-start",
             "backend-filesystem-destroy",
+            "backend-create-vpc",
+            "backend-start-vpc",
+            "backend-destroy-vpc",
+            "backend-create-workbench",
+            "backend-start-workbench",
+            "backend-destroy-workbench",
+            "backend-update-workbench",
+            "backend-create-image",
+            "backend-user-gcp-auth",
+            "backend-spack-install",
+            "backend-custom-app-install",
+            "backend-job-run",
         )
         pattern = re.compile(
             rf'<a\b[^>]*href=[\'"]{{%\s*url\s+[\'"](?:{"|".join(re.escape(u) for u in post_only_urls)})[\'"]',
@@ -1291,6 +1355,675 @@ class BackendActionTemplateTests(unittest.TestCase):
             html = path.read_text(encoding="utf-8")
             with self.subTest(template=str(path.relative_to(TEMPLATES_DIR))):
                 self.assertNotRegex(html, pattern)
+        container_detail = (
+            TEMPLATES_DIR / "application" / "container_detail.html"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("backend-container-install", container_detail)
+
+    def test_no_uncalled_get_full_path_in_views(self):
+        uncalled = re.compile(r"redirect_to_login\(\s*request\.get_full_path\s*\)")
+        for path in sorted(VIEWS_DIR.glob("*.py")):
+            src = path.read_text(encoding="utf-8")
+            with self.subTest(view_file=path.name):
+                self.assertNotRegex(src, uncalled)
+
+
+class RemainingBackendPostViewTests(unittest.TestCase):
+    """Verify VPC, workbench, image, application, job, and auth views are POST-only."""
+
+    def _make_async_base(self, perms):
+        class _FakeBackendAsyncView(_StubView):
+            start_background_task = mock.MagicMock()
+
+            def __init__(self):
+                self.created_tasks = []
+
+            async def test_user_is_cluster_admin(self, user):
+                if not perms.is_cluster_admin(user):
+                    raise _PermissionDenied()
+
+            async def test_user_is_superuser(self, user):
+                if not (
+                    getattr(user, "is_authenticated", False)
+                    and bool(getattr(user, "is_superuser", False))
+                ):
+                    raise _PermissionDenied()
+
+            async def create_task(self, title, *args):
+                self.created_tasks.append((title, args))
+                return types.SimpleNamespace(id=1)
+
+        return _FakeBackendAsyncView
+
+    def test_vpc_backend_views_post_only_superuser_and_create_starts_task(self):
+        perms = _load_permissions()
+        async_base = self._make_async_base(perms)
+        vpc_obj = types.SimpleNamespace(
+            pk=4, id=4, name="vpc-1", cloud_state="nm", in_use=lambda: False, save=mock.MagicMock()
+        )
+        generic_mod = _module("django.views.generic", DetailView=_StubView, TemplateView=_StubView, ListView=_StubView, View=_StubView)
+        generic_edit_mod = _module("django.views.generic.edit", CreateView=_StubFormView, UpdateView=_StubFormView, DeleteView=_StubFormView)
+        pkg = "ofe_vpc_lifecycle_test"
+        stubs = {
+            "asgiref": _package("asgiref"),
+            "asgiref.sync": _module("asgiref.sync", sync_to_async=_sync_to_async),
+            "rest_framework": _package("rest_framework", viewsets=_module("rest_framework.viewsets", ReadOnlyModelViewSet=_StubView)),
+            "rest_framework.permissions": _module("rest_framework.permissions", IsAuthenticated=object),
+            "django": _package("django"),
+            "django.shortcuts": _module("django.shortcuts", redirect=mock.MagicMock(), get_object_or_404=lambda *a, **kw: vpc_obj),
+            "django.contrib": _package("django.contrib", messages=_module("django.contrib.messages", add_message=mock.MagicMock(), success=mock.MagicMock())),
+            "django.contrib.auth": _package("django.contrib.auth"),
+            "django.contrib.auth.views": _module("django.contrib.auth.views", redirect_to_login=lambda target: types.SimpleNamespace(login_next=target)),
+            "django.http": _module("django.http", HttpResponseRedirect=lambda url: types.SimpleNamespace(url=url)),
+            "django.urls": _module("django.urls", reverse=lambda name, **kw: f"/{name}/{kw}", reverse_lazy=lambda name, **kw: f"/{name}/{kw}"),
+            "django.forms": _module("django.forms", inlineformset_factory=mock.MagicMock()),
+            "django.views": _package("django.views", generic=generic_mod),
+            "django.views.generic": generic_mod,
+            "django.views.generic.edit": generic_edit_mod,
+            pkg: _package(pkg),
+            f"{pkg}.models": _module(
+                f"{pkg}.models",
+                Credential=object,
+                VirtualNetwork=types.SimpleNamespace(
+                    objects=types.SimpleNamespace(
+                        get=lambda pk=None: vpc_obj, all=lambda: []
+                    )
+                ),
+                VirtualSubnet=types.SimpleNamespace(
+                    objects=types.SimpleNamespace(all=lambda: [])
+                ),
+                Cluster=object,
+                Workbench=object,
+                Filesystem=object,
+            ),
+            f"{pkg}.forms": _module(f"{pkg}.forms", VPCForm=object, VPCImportForm=object, VirtualSubnetForm=object),
+            f"{pkg}.cluster_manager": _package(f"{pkg}.cluster_manager", cloud_info=_module("cloud_info")),
+            f"{pkg}.cluster_manager.vpc": _module(f"{pkg}.cluster_manager.vpc", create_subnet=mock.MagicMock(), delete_subnet=mock.MagicMock(), create_vpc=mock.MagicMock(), start_vpc=mock.MagicMock(), destroy_vpc=mock.MagicMock()),
+            f"{pkg}.views": _package(f"{pkg}.views"),
+            f"{pkg}.views.asyncview": _module(f"{pkg}.views.asyncview", BackendAsyncView=async_base),
+            f"{pkg}.serializers": _module(f"{pkg}.serializers", VirtualNetworkSerializer=object, VirtualSubnetSerializer=object),
+            f"{pkg}.permissions": _module(f"{pkg}.permissions", ClusterAdminPermission=object, SuperUserRequiredMixin=_StubSuperUserRequiredMixin),
+        }
+        mod = _load_file(f"{pkg}.views.vpc", VIEWS_DIR / "vpc.py", stubs)
+        anon = _StubUser("anon", is_authenticated=False)
+        admin = _StubUser("admin", is_authenticated=True, admin_role=True, is_superuser=False)
+        superuser = _StubUser("super", is_authenticated=True, is_superuser=True)
+
+        for cls, expected_login in (
+            (mod.BackendCreateVPC, "/vpc-detail/"),
+            (mod.BackendStartVPC, "/vpc-detail/"),
+            (mod.BackendDestroyVPC, "/vpc-destroy/"),
+        ):
+            self.assertIsNone(getattr(cls, "get", None))
+            view = cls()
+            resp = asyncio.run(view.post(types.SimpleNamespace(user=anon), pk=4))
+            self.assertTrue(resp.login_next.startswith(expected_login))
+            with self.assertRaises(_PermissionDenied):
+                asyncio.run(view.post(types.SimpleNamespace(user=admin), pk=4))
+            resp_ok = asyncio.run(view.post(types.SimpleNamespace(user=superuser), pk=4))
+            self.assertIn("vpc-detail", resp_ok.url)
+
+        create_view = mod.VPCCreateView2()
+        create_view.request = types.SimpleNamespace(user=superuser)
+        form = types.SimpleNamespace(save=lambda commit=True: vpc_obj, save_m2m=mock.MagicMock())
+        resp = create_view.form_valid(form)
+        self.assertIn("vpc-detail", resp.url)
+        self.assertNotIn("backend-", resp.url)
+        async_base.start_background_task.assert_called_once()
+        vpc_args = async_base.start_background_task.call_args.args
+        self.assertEqual(vpc_args[:2], (superuser, "Create VPC"))
+        self.assertIsInstance(vpc_args[2].__self__, mod.BackendCreateVPC)
+        self.assertIs(vpc_args[2].__func__, mod.BackendCreateVPC.cmd)
+        self.assertIs(vpc_args[3], vpc_obj)
+
+    def test_workbench_and_image_backend_views_post_only_and_forms_start_tasks(self):
+        perms = _load_permissions()
+        async_base = self._make_async_base(perms)
+        wb_obj = types.SimpleNamespace(
+            pk=5,
+            id=5,
+            name="wb-1",
+            subnet=types.SimpleNamespace(cloud_region="us-central1", vpc=object()),
+            cloud_credential=types.SimpleNamespace(detail="{}"),
+            attached_cluster=None,
+            save=mock.MagicMock(),
+        )
+        generic_mod = _module(
+            "django.views.generic",
+            DetailView=_StubView,
+            ListView=_StubView,
+            CreateView=_StubFormView,
+            View=_StubView,
+        )
+        generic_edit_mod = _module("django.views.generic.edit", CreateView=_StubFormView, UpdateView=_StubFormView, DeleteView=_StubFormView)
+        pkg = "ofe_wb_lifecycle_test"
+        tx_ctx = mock.MagicMock()
+        tx_ctx.__enter__.return_value = None
+        tx_ctx.__exit__.return_value = False
+        stubs = {
+            "asgiref": _package("asgiref"),
+            "asgiref.sync": _module("asgiref.sync", sync_to_async=_sync_to_async),
+            "django": _package("django"),
+            "django.shortcuts": _module("django.shortcuts", get_object_or_404=lambda *a, **kw: wb_obj),
+            "django.contrib": _package("django.contrib", messages=_module("django.contrib.messages", success=mock.MagicMock())),
+            "django.contrib.auth": _package("django.contrib.auth"),
+            "django.contrib.auth.mixins": _module("django.contrib.auth.mixins", LoginRequiredMixin=_StubLoginRequiredMixin),
+            "django.contrib.auth.views": _module("django.contrib.auth.views", redirect_to_login=lambda target: types.SimpleNamespace(login_next=target)),
+            "django.http": _module("django.http", HttpResponseRedirect=lambda url: types.SimpleNamespace(url=url)),
+            "django.urls": _module("django.urls", reverse=lambda name, **kw: f"/{name}/{kw}"),
+            "django.views": _package("django.views", generic=generic_mod),
+            "django.views.generic": generic_mod,
+            "django.views.generic.edit": generic_edit_mod,
+            "django.db": _package("django.db", transaction=types.SimpleNamespace(atomic=lambda: tx_ctx)),
+            "django.db.models": _module("django.db.models", Q=object),
+            "django.forms": _module("django.forms", inlineformset_factory=mock.MagicMock()),
+            pkg: _package(pkg),
+            f"{pkg}.models": _module(
+                f"{pkg}.models",
+                Cluster=object,
+                Credential=object,
+                Workbench=types.SimpleNamespace(objects=types.SimpleNamespace(get=lambda pk=None: wb_obj)),
+                VirtualSubnet=object,
+                MountPoint=object,
+                WorkbenchMountPoint=object,
+                Filesystem=object,
+                FilesystemExport=object,
+                FilesystemImpl=types.SimpleNamespace(BUILT_IN=0),
+            ),
+            f"{pkg}.forms": _module(f"{pkg}.forms", WorkbenchForm=object, WorkbenchMountPointForm=object),
+            f"{pkg}.permissions": _module(f"{pkg}.permissions", ClusterAdminRequiredMixin=_StubClusterAdminRequiredMixin, is_cluster_admin=perms.is_cluster_admin),
+            f"{pkg}.cluster_manager": _package(f"{pkg}.cluster_manager", cloud_info=_module("cloud_info")),
+            f"{pkg}.cluster_manager.workbenchinfo": _module(f"{pkg}.cluster_manager.workbenchinfo", WorkbenchInfo=mock.MagicMock()),
+            f"{pkg}.views": _package(f"{pkg}.views"),
+            f"{pkg}.views.asyncview": _module(f"{pkg}.views.asyncview", BackendAsyncView=async_base),
+        }
+        wb_mod = _load_file(f"{pkg}.views.workbench", VIEWS_DIR / "workbench.py", stubs)
+        anon = _StubUser("anon", is_authenticated=False)
+        normal = _StubUser("normal", is_authenticated=True, admin_role=False)
+        admin = _StubUser("admin", is_authenticated=True, admin_role=True)
+
+        for cls, expected_login in (
+            (wb_mod.BackendCreateWorkbench, "/workbench-update/"),
+            (wb_mod.BackendStartWorkbench, "/workbench-detail/"),
+            (wb_mod.BackendUpdateWorkbench, "/workbench-detail/"),
+            (wb_mod.BackendDestroyWorkbench, "/workbench-destroy/"),
+        ):
+            self.assertIsNone(getattr(cls, "get", None))
+            view = cls()
+            resp = asyncio.run(view.post(types.SimpleNamespace(user=anon), pk=5))
+            self.assertTrue(resp.login_next.startswith(expected_login))
+            with self.assertRaises(_PermissionDenied):
+                asyncio.run(view.post(types.SimpleNamespace(user=normal), pk=5))
+            asyncio.run(view.post(types.SimpleNamespace(user=admin), pk=5))
+
+        # WorkbenchCreateView2.form_valid starts background task with exact args
+        async_base.start_background_task.reset_mock()
+        wb_create = wb_mod.WorkbenchCreateView2()
+        wb_create.request = types.SimpleNamespace(user=admin)
+        wb_form = types.SimpleNamespace(
+            save=lambda commit=True: wb_obj, save_m2m=mock.MagicMock()
+        )
+        resp_create = wb_create.form_valid(wb_form)
+        self.assertIn("workbench-update", resp_create.url)
+        self.assertNotIn("backend-", resp_create.url)
+        wbc_args = async_base.start_background_task.call_args.args
+        self.assertEqual(wbc_args[:2], (admin, "Create Workbench"))
+        self.assertIsInstance(wbc_args[2].__self__, wb_mod.BackendCreateWorkbench)
+        self.assertIs(wbc_args[2].__func__, wb_mod.BackendCreateWorkbench.cmd)
+        self.assertIs(wbc_args[3], wb_obj)
+        self.assertEqual(wbc_args[4], wb_obj.cloud_credential.detail)
+
+        # WorkbenchUpdate.form_valid saves once and starts background task without double-save
+        async_base.start_background_task.reset_mock()
+        upd = wb_mod.WorkbenchUpdate()
+        upd.request = types.SimpleNamespace(user=admin)
+        formset_mock = mock.MagicMock()
+        formset_mock.__iter__.return_value = iter([])
+        upd.get_context_data = lambda: {"mountpoints_formset": formset_mock}
+        save_mock = mock.MagicMock(return_value=wb_obj)
+        form = types.SimpleNamespace(save=save_mock, add_error=mock.MagicMock())
+        resp = upd.form_valid(form)
+        self.assertIn("workbench-detail", resp.url)
+        self.assertNotIn("backend-", resp.url)
+        save_mock.assert_called_once()
+        async_base.start_background_task.assert_called_once()
+        wbu_args = async_base.start_background_task.call_args.args
+        self.assertEqual(wbu_args[:2], (admin, "Update Workbench"))
+        self.assertIsInstance(wbu_args[2].__self__, wb_mod.BackendUpdateWorkbench)
+        self.assertIs(wbu_args[2].__func__, wb_mod.BackendUpdateWorkbench.cmd)
+        self.assertIs(wbu_args[3], wb_obj)
+
+        # Images: BackendCreateImage is POST-only and ImageCreateView starts task
+        img_obj = types.SimpleNamespace(pk=8, cloud_credential=object())
+        async_base.start_background_task.reset_mock()
+        img_pkg = "ofe_img_lifecycle_test"
+        img_stubs = {
+            "asgiref": _package("asgiref"),
+            "asgiref.sync": _module("asgiref.sync", sync_to_async=_sync_to_async),
+            "django": _package("django"),
+            "django.shortcuts": _module("django.shortcuts", get_object_or_404=lambda *a, **kw: img_obj),
+            "django.contrib": _package("django.contrib", messages=_module("django.contrib.messages", success=mock.MagicMock())),
+            "django.contrib.auth": _package("django.contrib.auth"),
+            "django.contrib.auth.mixins": _module("django.contrib.auth.mixins", LoginRequiredMixin=_StubLoginRequiredMixin),
+            "django.contrib.auth.views": _module("django.contrib.auth.views", redirect_to_login=lambda target: types.SimpleNamespace(login_next=target)),
+            "django.core": _package("django.core"),
+            "django.core.exceptions": _module("django.core.exceptions", PermissionDenied=_PermissionDenied),
+            "django.conf": _module("django.conf", settings=types.SimpleNamespace(MEDIA_ROOT="/tmp")),
+            "django.http": _module("django.http", HttpResponseRedirect=lambda url: types.SimpleNamespace(url=url), JsonResponse=dict),
+            "django.urls": _module("django.urls", reverse=lambda name, **kw: f"/{name}/{kw}", reverse_lazy=lambda name: f"/{name}"),
+            "django.views": _package("django.views", generic=generic_mod),
+            "django.views.generic": generic_mod,
+            "django.views.generic.edit": generic_edit_mod,
+            img_pkg: _package(img_pkg),
+            f"{img_pkg}.models": _module(f"{img_pkg}.models", StartupScript=object, Image=types.SimpleNamespace(objects=types.SimpleNamespace(get=lambda pk=None: img_obj)), Credential=object),
+            f"{img_pkg}.forms": _module(f"{img_pkg}.forms", StartupScriptForm=object, ImageForm=object, ImageImportForm=object),
+            f"{img_pkg}.permissions": _module(f"{img_pkg}.permissions", ClusterAdminRequiredMixin=_StubClusterAdminRequiredMixin, SuperUserRequiredMixin=_StubSuperUserRequiredMixin, is_cluster_admin=perms.is_cluster_admin),
+            f"{img_pkg}.cluster_manager": _package(f"{img_pkg}.cluster_manager"),
+            f"{img_pkg}.cluster_manager.image": _module(f"{img_pkg}.cluster_manager.image", ImageBackend=mock.MagicMock()),
+            f"{img_pkg}.cluster_manager.cloud_info": _module(f"{img_pkg}.cluster_manager.cloud_info", get_region_zone_info=mock.MagicMock()),
+            f"{img_pkg}.cluster_manager.image_import": _module(f"{img_pkg}.cluster_manager.image_import", list_project_images=lambda c: []),
+            f"{img_pkg}.views": _package(f"{img_pkg}.views"),
+            f"{img_pkg}.views.asyncview": _module(f"{img_pkg}.views.asyncview", BackendAsyncView=async_base),
+        }
+        img_mod = _load_file(f"{img_pkg}.views.images", VIEWS_DIR / "images.py", img_stubs)
+        self.assertIsNone(getattr(img_mod.BackendCreateImage, "get", None))
+        b_img = img_mod.BackendCreateImage()
+        resp_anon = asyncio.run(b_img.post(types.SimpleNamespace(user=anon), pk=8))
+        self.assertEqual(resp_anon.login_next, "/images/{}")
+        with self.assertRaises(_PermissionDenied):
+            asyncio.run(b_img.post(types.SimpleNamespace(user=normal), pk=8))
+        resp_admin = asyncio.run(b_img.post(types.SimpleNamespace(user=admin), pk=8))
+        self.assertEqual(resp_admin.url, "/images/{}")
+        self.assertEqual(len(b_img.created_tasks), 1)
+        self.assertEqual(b_img.created_tasks[0][0], "Create Image")
+        ic = img_mod.ImageCreateView()
+        ic.request = types.SimpleNamespace(user=admin)
+        img_form = types.SimpleNamespace(instance=img_obj, save=lambda: img_obj)
+        resp_ic = ic.form_valid(img_form)
+        self.assertEqual(resp_ic.url, "/images/{}")
+        async_base.start_background_task.assert_called_once()
+        img_args = async_base.start_background_task.call_args.args
+        self.assertEqual(img_args[:2], (admin, "Create Image"))
+        self.assertIsInstance(img_args[2].__self__, img_mod.BackendCreateImage)
+        self.assertIs(img_args[2].__func__, img_mod.BackendCreateImage.cmd)
+        self.assertIs(img_args[3], img_obj)
+
+    def test_application_and_job_backend_views_post_only_and_form_dispatch(self):
+        perms = _load_permissions()
+        c2_mod = _module("c2", send_command=mock.MagicMock())
+        generic_mod = _module(
+            "django.views.generic",
+            ListView=_StubView,
+            DetailView=_StubView,
+            CreateView=_StubFormView,
+            UpdateView=_StubFormView,
+            DeleteView=_StubFormView,
+            View=_StubView,
+        )
+        custom_app = types.SimpleNamespace(
+            id=10,
+            pk=10,
+            name="custom-app",
+            status="n",
+            cluster=types.SimpleNamespace(id=3),
+            install_script="#!/bin/bash\n",
+            module_name="mod",
+            module_script="",
+            install_partition=types.SimpleNamespace(name="p1", GPU_per_node=0),
+            save=mock.MagicMock(),
+        )
+        spack_app = types.SimpleNamespace(
+            id=11,
+            pk=11,
+            spack_name="openmpi",
+            spack_spec="openmpi@4.1",
+            status="n",
+            cluster=types.SimpleNamespace(id=3),
+            install_partition=types.SimpleNamespace(name="gpu", GPU_per_node=2),
+            save=mock.MagicMock(),
+        )
+        app_pkg = "ofe_apps_lifecycle_test"
+        app_stubs = {
+            "rest_framework": _package(
+                "rest_framework",
+                viewsets=_module(
+                    "rest_framework.viewsets",
+                    ReadOnlyModelViewSet=_StubView,
+                    ViewSet=_StubView,
+                ),
+            ),
+            "rest_framework.authentication": _module(
+                "rest_framework.authentication",
+                SessionAuthentication=object,
+                TokenAuthentication=object,
+            ),
+            "rest_framework.permissions": _module(
+                "rest_framework.permissions", IsAuthenticated=object
+            ),
+            "rest_framework.response": _module(
+                "rest_framework.response", Response=dict
+            ),
+            "django": _package("django"),
+            "django.shortcuts": _module(
+                "django.shortcuts",
+                get_object_or_404=lambda cls, pk=None: (
+                    custom_app if cls.__name__ == "CustomInstallationApplication" else spack_app
+                ),
+            ),
+            "django.contrib": _package(
+                "django.contrib",
+                messages=_module(
+                    "django.contrib.messages",
+                    error=mock.MagicMock(),
+                    success=mock.MagicMock(),
+                ),
+            ),
+            "django.contrib.auth": _package("django.contrib.auth"),
+            "django.contrib.auth.mixins": _module(
+                "django.contrib.auth.mixins",
+                LoginRequiredMixin=_StubLoginRequiredMixin,
+            ),
+            "django.contrib.auth.views": _module(
+                "django.contrib.auth.views",
+                redirect_to_login=lambda target: types.SimpleNamespace(
+                    login_next=target
+                ),
+            ),
+            "django.http": _module(
+                "django.http",
+                HttpResponseRedirect=lambda url: types.SimpleNamespace(url=url),
+                JsonResponse=dict,
+            ),
+            "django.urls": _module(
+                "django.urls",
+                reverse=lambda name, **kw: f"/{name}/{kw}",
+                reverse_lazy=lambda name: f"/{name}",
+            ),
+            "django.views": _package("django.views", generic=generic_mod),
+            "django.views.generic": generic_mod,
+            app_pkg: _package(app_pkg),
+            f"{app_pkg}.models": _module(
+                f"{app_pkg}.models",
+                Application=type("Application", (), {}),
+                Cluster=object,
+                CustomInstallationApplication=type("CustomInstallationApplication", (), {}),
+                SpackApplication=type("SpackApplication", (), {}),
+                ContainerApplication=type("ContainerApplication", (), {}),
+                ContainerRegistry=object,
+            ),
+            f"{app_pkg}.serializers": _module(
+                f"{app_pkg}.serializers", ApplicationSerializer=object
+            ),
+            f"{app_pkg}.forms": _module(
+                f"{app_pkg}.forms",
+                ApplicationEditForm=object,
+                ApplicationForm=object,
+                CustomInstallationApplicationForm=object,
+                SpackApplicationForm=object,
+                ContainerApplicationForm=object,
+            ),
+            f"{app_pkg}.permissions": _module(
+                f"{app_pkg}.permissions",
+                ClusterAdminRequiredMixin=_StubClusterAdminRequiredMixin,
+                filter_applications_for_user=lambda qs, u: qs,
+                is_cluster_admin=perms.is_cluster_admin,
+            ),
+            f"{app_pkg}.cluster_manager": _package(
+                f"{app_pkg}.cluster_manager",
+                c2=c2_mod,
+                spack=_module("spack"),
+                utils=_module("utils", load_config=lambda: {"server": {"gcs_bucket": "b"}}),
+            ),
+            f"{app_pkg}.cluster_manager.clusterinfo": _module(
+                f"{app_pkg}.cluster_manager.clusterinfo", ClusterInfo=object
+            ),
+            f"{app_pkg}.views": _package(f"{app_pkg}.views"),
+            f"{app_pkg}.views.view_utils": _module(
+                f"{app_pkg}.views.view_utils",
+                GCSFile=object,
+                StreamingFileView=_StubView,
+                RegistryDataHelper=object,
+            ),
+        }
+        app_mod = _load_file(
+            f"{app_pkg}.views.applications", VIEWS_DIR / "applications.py", app_stubs
+        )
+        anon = _StubUser("anon", is_authenticated=False)
+        normal = _StubUser("normal", is_authenticated=True, admin_role=False)
+        admin = _StubUser("admin", is_authenticated=True, admin_role=True)
+
+        for cls, expected_cmd, pk in (
+            (app_mod.BackendCustomAppInstall, "INSTALL_APPLICATION", 10),
+            (app_mod.BackendSpackInstall, "SPACK_INSTALL", 11),
+        ):
+            self.assertIsNone(getattr(cls, "get", None))
+            v = cls()
+            v.kwargs = {"pk": pk}
+            v.request = types.SimpleNamespace(user=anon)
+            self.assertTrue(
+                v.handle_no_permission().login_next.startswith("/application-detail/")
+            )
+            v.request = types.SimpleNamespace(user=normal)
+            with self.assertRaises(_PermissionDenied):
+                v.handle_no_permission()
+            c2_mod.send_command.reset_mock()
+            resp = v.post(types.SimpleNamespace(user=admin), pk=pk)
+            self.assertIn("application-detail", resp.url)
+            self.assertEqual(c2_mod.send_command.call_args.args[:2], (3, expected_cmd))
+
+        # Jobs: BackendJobRun.handle_no_permission + JobCreateView2 / JobRerunView
+        from decimal import Decimal
+
+        part = types.SimpleNamespace(
+            id=2,
+            cluster_id=7,
+            machine_type="n2-standard-4",
+            vCPU_per_node=4,
+            dynamic_node_count=3,
+            static_node_count=1,
+        )
+        cluster = types.SimpleNamespace(
+            pk=7,
+            id=7,
+            cloud_region="us-central1",
+            cloud_zone="us-central1-a",
+            cloud_credential=types.SimpleNamespace(detail="{}"),
+            partitions=types.SimpleNamespace(all=lambda: [part]),
+        )
+        app_obj = types.SimpleNamespace(pk=5, id=5, install_loc=None, cluster_id=7, cluster=cluster)
+        job_user = _StubUser("alice", is_authenticated=True)
+        job_user.quota_type = "l"
+        job_user.quota_amount = Decimal("100.00")
+        job_user.total_spend = lambda: Decimal("25.00")
+        job_user.quota_remaining = lambda: Decimal("75.00")
+        existing_job = types.SimpleNamespace(
+            pk=20,
+            id=20,
+            cluster_id=7,
+            application_id=5,
+            application=app_obj,
+            cluster=cluster,
+            run_script="#!/bin/bash\necho hi",
+        )
+        created_job = types.SimpleNamespace(
+            pk=21,
+            id=21,
+            cluster_id=7,
+            application_id=5,
+            cluster=cluster,
+            partition=part,
+            number_of_nodes=1,
+            wall_clock_time_limit=60,
+            save=mock.MagicMock(),
+        )
+
+        class _StubCreateCtxView(_StubFormView):
+            def get_context_data(self, **kwargs):
+                return {}
+
+        job_generic = _module(
+            "django.views.generic",
+            ListView=_StubView,
+            DetailView=_StubView,
+            CreateView=_StubCreateCtxView,
+            DeleteView=_StubFormView,
+            View=_StubView,
+        )
+        job_pkg = "ofe_jobs_lifecycle_test"
+        job_stubs = {
+            "rest_framework": _package(
+                "rest_framework",
+                viewsets=_module(
+                    "rest_framework.viewsets",
+                    ReadOnlyModelViewSet=_StubView,
+                    ViewSet=_StubView,
+                ),
+            ),
+            "rest_framework.authentication": _module(
+                "rest_framework.authentication",
+                SessionAuthentication=object,
+                TokenAuthentication=object,
+            ),
+            "rest_framework.permissions": _module(
+                "rest_framework.permissions", IsAuthenticated=object
+            ),
+            "rest_framework.response": _module(
+                "rest_framework.response", Response=dict
+            ),
+            "django": _package("django"),
+            "django.contrib": _package(
+                "django.contrib",
+                messages=_module(
+                    "django.contrib.messages",
+                    error=mock.MagicMock(),
+                    success=mock.MagicMock(),
+                ),
+            ),
+            "django.contrib.auth": _package("django.contrib.auth"),
+            "django.contrib.auth.mixins": _module(
+                "django.contrib.auth.mixins",
+                LoginRequiredMixin=_StubLoginRequiredMixin,
+            ),
+            "django.contrib.auth.views": _module(
+                "django.contrib.auth.views",
+                redirect_to_login=lambda target: types.SimpleNamespace(
+                    login_next=target
+                ),
+            ),
+            "django.core": _package("django.core"),
+            "django.core.exceptions": _module(
+                "django.core.exceptions", PermissionDenied=_PermissionDenied
+            ),
+            "django.http": _module(
+                "django.http",
+                Http404=_Http404,
+                HttpResponseRedirect=lambda url: types.SimpleNamespace(url=url),
+            ),
+            "django.urls": _module(
+                "django.urls",
+                reverse=lambda name, **kw: f"/{name}/{kw}",
+                reverse_lazy=lambda name: f"/{name}",
+            ),
+            "django.views": _package("django.views", generic=job_generic),
+            "django.views.generic": job_generic,
+            "django.shortcuts": _module(
+                "django.shortcuts",
+                get_object_or_404=lambda qs, pk=None: (
+                    app_obj if pk == 5 else (cluster if pk == 7 else existing_job)
+                ),
+            ),
+            job_pkg: _package(job_pkg),
+            f"{job_pkg}.permissions": _module(
+                f"{job_pkg}.permissions",
+                SuperUserRequiredMixin=_StubSuperUserRequiredMixin,
+                filter_applications_for_user=lambda qs, u: _StubQuerySet([app_obj]),
+                filter_clusters_for_user=lambda qs, u: _StubQuerySet([cluster]),
+                filter_jobs_for_user=lambda qs, u: _StubQuerySet([existing_job]),
+            ),
+            f"{job_pkg}.models": _module(
+                f"{job_pkg}.models",
+                Application=types.SimpleNamespace(
+                    objects=types.SimpleNamespace(
+                        all=lambda: _StubQuerySet([app_obj]),
+                        filter=lambda **kw: _StubQuerySet([app_obj]),
+                    )
+                ),
+                Job=types.SimpleNamespace(
+                    objects=types.SimpleNamespace(all=lambda: _StubQuerySet([existing_job]))
+                ),
+                Cluster=types.SimpleNamespace(
+                    objects=types.SimpleNamespace(
+                        filter=lambda **kw: _StubQuerySet([cluster])
+                    )
+                ),
+                ContainerJob=type("ContainerJob", (), {"DoesNotExist": Exception}),
+            ),
+            f"{job_pkg}.serializers": _module(
+                f"{job_pkg}.serializers", JobSerializer=object
+            ),
+            f"{job_pkg}.forms": _module(
+                f"{job_pkg}.forms", JobForm=object, ContainerJobForm=object
+            ),
+            f"{job_pkg}.cluster_manager": _package(
+                f"{job_pkg}.cluster_manager",
+                c2=c2_mod,
+                cloud_info=_module(
+                    "cloud_info", get_instance_pricing=lambda *a: "1.50"
+                ),
+                utils=_module(
+                    "utils", load_config=lambda: {"server": {"gcs_bucket": "b"}}
+                ),
+            ),
+            f"{job_pkg}.views": _package(f"{job_pkg}.views"),
+            f"{job_pkg}.views.view_utils": _module(
+                f"{job_pkg}.views.view_utils",
+                GCSFile=object,
+                StreamingFileView=_StubView,
+                RegistryDataHelper=object,
+            ),
+        }
+        job_mod = _load_file(f"{job_pkg}.views.jobs", VIEWS_DIR / "jobs.py", job_stubs)
+        run_view = job_mod.BackendJobRun()
+        run_view.kwargs = {"pk": 21}
+        run_view.request = types.SimpleNamespace(user=anon)
+        self.assertTrue(
+            run_view.handle_no_permission().login_next.startswith("/job-detail/")
+        )
+
+        with mock.patch.object(
+            job_mod.BackendJobRun,
+            "post",
+            return_value=types.SimpleNamespace(url="/job-detail/21"),
+        ) as run_post:
+            jc = job_mod.JobCreateView2()
+            jc.request = types.SimpleNamespace(user=job_user)
+            jc.kwargs = {"app": 5, "cluster": 7}
+            jc_ctx = jc.get_context_data()
+            self.assertNotIn("user_quota_remaining", jc_ctx)
+            self.assertEqual(
+                jc_ctx["job_form_data"]["partition_limits"],
+                {"2": {"vcpu": 4, "nodes": 4}},
+            )
+            self.assertEqual(jc_ctx["job_form_data"]["user_quota_remaining"], "75.00")
+            jc_resp = jc.form_valid(
+                types.SimpleNamespace(save=lambda commit=False: created_job)
+            )
+            self.assertEqual(jc_resp.url, "/job-detail/21")
+            run_post.assert_called_once_with(jc.request, pk=21)
+
+            run_post.reset_mock()
+            jr = job_mod.JobRerunView()
+            jr.request = types.SimpleNamespace(user=job_user)
+            jr.kwargs = {"job": 20}
+            jr_ctx = jr.get_context_data()
+            self.assertNotIn("user_quota_remaining", jr_ctx)
+            self.assertNotIn("run_script_type", jr_ctx)
+            self.assertEqual(jr_ctx["job_form_data"]["run_script_type"], "raw")
+            jr_resp = jr.form_valid(
+                types.SimpleNamespace(save=lambda commit=False: created_job)
+            )
+            self.assertEqual(jr_resp.url, "/job-detail/21")
+            run_post.assert_called_once_with(jr.request, pk=21)
 
 
 if __name__ == "__main__":

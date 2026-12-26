@@ -20,6 +20,7 @@ import json
 import shlex
 import shutil
 import subprocess
+from django.core.exceptions import ValidationError
 from retry import retry
 
 from . import utils
@@ -524,5 +525,16 @@ wb_startup_script_bucket = "{self.config["server"]["gcs_bucket"]}"
             raise ValueError("Got empty URI")
 
         logger.info("Got workbench_uri: %s", wb_uri)
+        try:
+            self.workbench._meta.get_field("proxy_uri").run_validators(wb_uri)
+        except ValidationError:
+            logger.error(
+                "Invalid workbench proxy_uri %r for workbench %s",
+                wb_uri,
+                self.workbench.name,
+            )
+            self.workbench.status = "e"
+            self.workbench.save()
+            raise
         self.workbench.proxy_uri = wb_uri
         self.workbench.save()

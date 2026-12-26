@@ -21,7 +21,7 @@
  * @return {?string} Decoded cookie value, or null if not present.
  */
 function getCookie(name) {
-  if (!document.cookie) {
+  if (typeof name !== 'string' || !name || !document.cookie) {
     return null;
   }
   const encodedName = encodeURIComponent(name) + '=';
@@ -40,6 +40,12 @@ function getCookie(name) {
   return null;
 }
 
+const VALID_SAMESITE = Object.assign(Object.create(null), {
+  strict: 'Strict',
+  lax: 'Lax',
+  none: 'None',
+});
+
 /**
  * Writes a cookie to document.cookie.
  *
@@ -54,6 +60,9 @@ function getCookie(name) {
  *     forced true when sameSite is 'None').
  */
 function setCookie(name, value, options) {
+  if (typeof name !== 'string' || !name) {
+    throw new TypeError('Cookie name must be a non-empty string.');
+  }
   const opts = options || {};
   let cookie = encodeURIComponent(name) + '=' + encodeURIComponent(String(value));
   if (opts.expires instanceof Date && !Number.isNaN(opts.expires.getTime())) {
@@ -63,16 +72,25 @@ function setCookie(name, value, options) {
     date.setTime(date.getTime() + opts.expires * 864e5);
     cookie += '; expires=' + date.toUTCString();
   }
-  if (opts.path) {
+  if (opts.path !== undefined && opts.path !== null && opts.path !== '') {
+    if (typeof opts.path !== 'string' || /[;\x00-\x1f\x7f]/.test(opts.path)) {
+      throw new TypeError('Cookie path must be a string without semicolons or control characters.');
+    }
     cookie += '; path=' + opts.path;
   }
-  const sameSite = opts.sameSite || 'Lax';
+  const rawSameSite = opts.sameSite !== undefined ? opts.sameSite : 'Lax';
+  const sameSite = typeof rawSameSite === 'string' ?
+      VALID_SAMESITE[rawSameSite.toLowerCase()] :
+      undefined;
+  if (!sameSite) {
+    throw new TypeError('Cookie sameSite must be Strict, Lax, or None.');
+  }
   cookie += '; SameSite=' + sameSite;
   const isHttps = typeof window !== 'undefined' &&
       window.location &&
       window.location.protocol === 'https:';
   const secure = opts.secure !== undefined ? opts.secure : isHttps;
-  if (secure || String(sameSite).toLowerCase() === 'none') {
+  if (secure || sameSite === 'None') {
     cookie += '; Secure';
   }
   document.cookie = cookie;

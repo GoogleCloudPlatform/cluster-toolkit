@@ -154,9 +154,14 @@ parameters, to configure TKFE.
 1. Follow prompts to enter domain name (DNS hostname) and IP address for the
    service machine.
    - For a production deployment, provide a domain name and static IP
-     address.  If a static IP is needed, follow the on-screen instructions. An
-     SSL certificate will automatically be obtained via
-     [LetsEncrypt](https://letsencrypt.org/) to secure the web application.
+     address.  If a static IP is needed, follow the on-screen instructions. A
+     TLS certificate will automatically be requested via
+     [LetsEncrypt](https://letsencrypt.org/) and HTTPS settings
+     (`OFE_HTTPS_ENABLED=1`) will be enabled once certificate setup succeeds.
+     If DNS is configured after initial deployment and `certbot` is run
+     manually later, append `,OFE_HTTPS_ENABLED=1` to the `environment=` line
+     in `/etc/supervisord.d/gcluster.ini` and run
+     `sudo supervisorctl reread && sudo supervisorctl update`.
    - For dev and testing purposes, the domain name and static IP address and
      domain name can be left blank. The system can still be successfully
      deployed and run with an ephemeral IP address, however OAuth2-based login
@@ -169,8 +174,12 @@ parameters, to configure TKFE.
    the GCP project specified earlier being used to deploy TKFE.  This service
    account may not be needed if using an existing one, or using multiple
    projects (see [advanced admin guide](AdvancedAdmin.md) for details).
-   - If selected, a credential file, `credential.json`. will be created in the
-     directory that needs to be registered in the FrontEnd (see below).
+   - If selected, a credential file, `credential.json` (or the path set in
+     `CREDENTIAL_FILE`), will be created and needs to be registered in the
+     FrontEnd (see below). In `tarball` deployment mode, `deploy.sh` packages
+     tracked repository files (including uncommitted edits to tracked files)
+     using `git archive`, so untracked local files such as `credential.json`
+     and `config.yaml` are excluded automatically.
 1. Confirm the parameters are correct when prompted and the deployment can
    proceed.
    - If confirmed, the VM instance will be created.  This can take a few

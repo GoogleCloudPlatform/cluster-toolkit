@@ -37,11 +37,14 @@ steps:
   - |
     set -ex
     cd /workspace
+    # ofe deployment requires a git repo with a commit to package tracked files
+    git init .
+    git add -A
+    git -c user.name="ci" -c user.email="ci@local" commit --allow-empty -qm "Initialize repository snapshot"
+
     bash tools/get_binary.sh "${_TEST_PREFIX}"
     BUILD_ID_FULL=$BUILD_ID
     BUILD_ID_SHORT=$${BUILD_ID_FULL:0:6}
-
-    git init . # ofe deploymemt requires some git repo to figure out top level directory
 
     ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/ofe-deployment-integration-test.yml \
       --user=sa_106486320838376751393 --extra-vars="project=${PROJECT_ID} build=$${BUILD_ID_SHORT} full_build_id=$BUILD_ID" \

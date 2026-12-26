@@ -16,7 +16,7 @@
 # Startup script to prepare a new VM to host the web application for the
 # Multi-platform HPC Application System
 
-# based on a CentOS 8 system
+# based on a Rocky Linux 9 system
 
 #set -v
 
@@ -37,10 +37,32 @@ deployment_name=$(curl --silent --show-error http://metadata/computeMetadata/v1/
 
 # Exit if deployment already exists to stop startup script running on reboots
 #
-if [[ -d /opt/gcluster/cluster-toolkit ]]; then
+if [[ -f /opt/gcluster/.setup_complete || -f /etc/systemd/system/gcluster.service ]]; then
 	printf "It appears gcluster has already been deployed. Exiting...\n"
+	gcloud storage rm "gs://${config_bucket}/webserver/config" 2>/dev/null || true
+	gcloud storage rm "gs://${config_bucket}/webserver/deployment.tar.gz" 2>/dev/null || true
 	exit 0
 fi
+
+WORKDIR=$(umask 077 && mktemp -d) || exit 1
+trap 'rm -rf -- "${WORKDIR}"' EXIT
+
+download_verified() {
+	local url="$1"
+	local sha256="$2"
+	local dest="$3"
+	if ! curl --fail --silent --show-error --location --retry 5 \
+		--proto '=https' --tlsv1.2 --output "${dest}" "${url}"; then
+		rm -f "${dest}"
+		echo "ERROR: Failed to download ${url}" >&2
+		return 1
+	fi
+	if ! printf '%s  %s\n' "${sha256}" "${dest}" | sha256sum --check --status; then
+		rm -f "${dest}"
+		echo "ERROR: Checksum verification failed for ${url}" >&2
+		return 1
+	fi
+}
 
 printf "\n############## Setting SELinux to Permissive ###############\n"
 setenforce 0
@@ -56,14 +78,27 @@ dnf install -y terraform
 dnf install --best -y google-cloud-cli nano make gcc python3.12-devel unzip git \
 	rsync wget nginx bind-utils policycoreutils-python-utils \
 	packer supervisor python3-certbot-nginx jq
-curl --silent --show-error --location https://github.com/mikefarah/yq/releases/download/v4.13.4/yq_linux_amd64 --output /usr/local/bin/yq
-chmod +x /usr/local/bin/yq
-curl --silent --show-error --location https://github.com/koalaman/shellcheck/releases/download/stable/shellcheck-stable.linux.x86_64.tar.xz --output /tmp/shellcheck.tar.xz
-tar xfa /tmp/shellcheck.tar.xz --strip=1 --directory /usr/local/bin
+YQ_VERSION="v4.13.4"
+YQ_SHA256="11092943c548232bc670504303807e5f4b68adc9690fae74069c1c7f5dff0f3f"
+download_verified \
+	"https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" \
+	"${YQ_SHA256}" "${WORKDIR}/yq" || exit 1
+install -m 0755 "${WORKDIR}/yq" /usr/local/bin/yq || exit 1
+rm -f "${WORKDIR}/yq"
+
+SHELLCHECK_VERSION="v0.11.0"
+SHELLCHECK_SHA256="8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
+download_verified \
+	"https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" \
+	"${SHELLCHECK_SHA256}" "${WORKDIR}/shellcheck.tar.xz" || exit 1
+tar -xJf "${WORKDIR}/shellcheck.tar.xz" --strip-components=1 \
+	-C /usr/local/bin "shellcheck-${SHELLCHECK_VERSION}/shellcheck" || exit 1
+rm -f "${WORKDIR}/shellcheck.tar.xz"
 
 # Install Grafana
-curl -sSL -o gpg.key https://rpm.grafana.com/gpg.key
-rpm --import gpg.key
+curl --fail -sSL --proto '=https' --tlsv1.2 --output "${WORKDIR}/grafana-gpg.key" https://rpm.grafana.com/gpg.key || exit 1
+rpm --import "${WORKDIR}/grafana-gpg.key" || exit 1
+rm -f "${WORKDIR}/grafana-gpg.key"
 
 tee /etc/yum.repos.d/grafana.repo <<EOL
 [grafana]
@@ -150,22 +185,20 @@ pip3.12 install --require-hashes -r "$(dirname "$0")/requirements.txt"
 echo '2' | update-alternatives --config python3
 # Download configuration file into a private temporary directory
 #
-CONFIG_TMPDIR=$(mktemp -d) || exit 1
-trap 'rm -rf -- "${CONFIG_TMPDIR}"' EXIT
-CONFIG_FILE="${CONFIG_TMPDIR}/config"
+CONFIG_FILE="${WORKDIR}/config"
 (umask 077 && gcloud storage cp "gs://${config_bucket}/webserver/config" "${CONFIG_FILE}") || exit 1
-gcloud storage rm "gs://${config_bucket}/webserver/config"
 
 # Load configurations
 #
-DJANGO_USERNAME=$(/usr/local/bin/yq e '.django_username' "${CONFIG_FILE}")
-DJANGO_PASSWORD=$(/usr/local/bin/yq e '.django_password' "${CONFIG_FILE}")
-DJANGO_EMAIL=$(/usr/local/bin/yq e '.django_email' "${CONFIG_FILE}")
-GOOGLE_CLIENT_ID=$(/usr/local/bin/yq e '.google_client_id' "${CONFIG_FILE}")
-GOOGLE_CLIENT_SECRET=$(/usr/local/bin/yq e '.google_client_secret' "${CONFIG_FILE}")
-repo_fork=$(/usr/local/bin/yq e '.git_fork' "${CONFIG_FILE}")
-repo_branch=$(/usr/local/bin/yq e '.git_branch' "${CONFIG_FILE}")
-rm -rf -- "${CONFIG_TMPDIR}"
+DJANGO_USERNAME=$(/usr/local/bin/yq e '.django_username' "${CONFIG_FILE}") || exit 1
+DJANGO_PASSWORD=$(/usr/local/bin/yq e '.django_password' "${CONFIG_FILE}") || exit 1
+DJANGO_EMAIL=$(/usr/local/bin/yq e '.django_email' "${CONFIG_FILE}") || exit 1
+GOOGLE_CLIENT_ID=$(/usr/local/bin/yq e '.google_client_id' "${CONFIG_FILE}") || exit 1
+GOOGLE_CLIENT_SECRET=$(/usr/local/bin/yq e '.google_client_secret' "${CONFIG_FILE}") || exit 1
+repo_fork=$(/usr/local/bin/yq e '.git_fork' "${CONFIG_FILE}") || exit 1
+repo_branch=$(/usr/local/bin/yq e '.git_branch' "${CONFIG_FILE}") || exit 1
+rm -f -- "${CONFIG_FILE}"
+gcloud storage rm "gs://${config_bucket}/webserver/config"
 
 printf "\n####################\n#### Creating firewall & SELinux rules\n####################\n"
 printf "Adding rule for port 22 (ssh): "
@@ -211,26 +244,43 @@ if [ "${deploy_mode}" == "git" ]; then
 	sudo -u gcluster -H git -C /opt/gcluster clone --branch="${repo_branch}" -- "https://github.com/${repo_fork}/cluster-toolkit.git"
 elif [ "${deploy_mode}" == "tarball" ]; then
 	printf "\n####################\n#### Download web application files\n####################\n"
-	gcloud storage cp "gs://${config_bucket}/webserver/deployment.tar.gz" /tmp/deployment.tar.gz
-	sudo -u gcluster -H tar -C /opt/gcluster -xzf /tmp/deployment.tar.gz
-	rm -f /tmp/deployment.tar.gz
+	TARBALL_FILE="${WORKDIR}/deployment.tar.gz"
+	(umask 077 && gcloud storage cp "gs://${config_bucket}/webserver/deployment.tar.gz" "${TARBALL_FILE}") || exit 1
+	# shellcheck disable=SC2024
+	sudo -u gcluster -H tar -C /opt/gcluster -xzf - <"${TARBALL_FILE}" || exit 1
+	rm -f -- "${TARBALL_FILE}"
+	if ! gcloud storage rm "gs://${config_bucket}/webserver/deployment.tar.gz"; then
+		echo "WARNING: Failed to remove gs://${config_bucket}/webserver/deployment.tar.gz" >&2
+	fi
 fi
 
-# Install go version specified in go.mod file
-#
-# Note: go.mod doesn't reference minor version so we need to capture the latest
-GO_MAJOR_VERSION=$(awk '/^go/ {print $2}' "/opt/gcluster/cluster-toolkit/go.mod")
-GO_API_RESPONSE=$(curl --silent "https://go.dev/dl/?mode=json&include=all")
-GO_VERSION=$(echo "$GO_API_RESPONSE" | jq -r --arg major "go$GO_MAJOR_VERSION" '.[] | select(.version | startswith($major)).version' | sort -V | tail -n 1)
-GO_DOWNLOAD_URL="https://golang.org/dl/${GO_VERSION}.linux-amd64.tar.gz"
-curl --silent --show-error --location "${GO_DOWNLOAD_URL}" --output "/tmp/${GO_VERSION}.linux-amd64.tar.gz"
-rm -rf /usr/local/go && tar -C /usr/local -xzf "/tmp/${GO_VERSION}.linux-amd64.tar.gz"
+# Install pinned Go toolchain (kept >= go.mod version)
+GO_VERSION="go1.26.12"
+GO_SHA256="625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f"
+GO_ARCHIVE="${WORKDIR}/${GO_VERSION}.linux-amd64.tar.gz"
+download_verified "https://go.dev/dl/${GO_VERSION}.linux-amd64.tar.gz" "${GO_SHA256}" "${GO_ARCHIVE}" || exit 1
+rm -rf /usr/local/go && tar -C /usr/local -xzf "${GO_ARCHIVE}" || exit 1
+rm -f -- "${GO_ARCHIVE}"
 
 # Add path entry for Go binaries to bashrc for all users (only works on future logins)
 # shellcheck disable=SC2016
 echo 'export PATH=$PATH:/usr/local/go/bin:~/go/bin' >>/etc/bashrc
 
-sudo su - gcluster -c /bin/bash <<EOF
+GCP_PROJECT="${GCP_PROJECT}" \
+	config_bucket="${config_bucket}" \
+	state_bucket="${state_bucket}" \
+	c2_topic="${c2_topic}" \
+	deployment_name="${deployment_name}" \
+	DJANGO_USERNAME="${DJANGO_USERNAME}" \
+	DJANGO_PASSWORD="${DJANGO_PASSWORD}" \
+	DJANGO_EMAIL="${DJANGO_EMAIL}" \
+	GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID}" \
+	GOOGLE_CLIENT_SECRET="${GOOGLE_CLIENT_SECRET}" \
+	SERVER_HOSTNAME="${SERVER_HOSTNAME}" \
+	SERVER_IP_ADDRESS="${SERVER_IP_ADDRESS}" \
+	su -w GCP_PROJECT,config_bucket,state_bucket,c2_topic,deployment_name,DJANGO_USERNAME,DJANGO_PASSWORD,DJANGO_EMAIL,GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET,SERVER_HOSTNAME,SERVER_IP_ADDRESS \
+	- gcluster -c /bin/bash <<'EOF' || exit 1
+  export -n DJANGO_PASSWORD GOOGLE_CLIENT_SECRET
   cd /opt/gcluster/cluster-toolkit/community/front-end/ofe
 
   printf "\nDownloading Frontend dependencies...\n"
@@ -257,14 +307,26 @@ sudo su - gcluster -c /bin/bash <<EOF
   pip install --require-hashes -r /opt/gcluster/cluster-toolkit/community/front-end/ofe/requirements.txt
 
   printf "Generating configuration file for backend..."
-  echo "config:" > configuration.yaml
-  echo "  server:" >> configuration.yaml
-  echo "    host_type: \"GCP\"" >> configuration.yaml
-  echo "    gcp_project: \"$GCP_PROJECT\"" >> configuration.yaml
-  echo "    gcs_bucket: \"${config_bucket}\"" >> configuration.yaml
-  echo "    terraform_state_bucket: \"${state_bucket}\"" >> configuration.yaml
-  echo "    c2_topic: \"${c2_topic}\"" >> configuration.yaml
-  echo "    deployment_name: \"${deployment_name}\"" >> configuration.yaml
+  (
+    umask 077
+    python -c '
+import os, yaml
+cfg = {
+    "config": {
+        "server": {
+            "host_type": "GCP",
+            "gcp_project": os.environ["GCP_PROJECT"],
+            "gcs_bucket": os.environ["config_bucket"],
+            "terraform_state_bucket": os.environ["state_bucket"],
+            "c2_topic": os.environ["c2_topic"],
+            "deployment_name": os.environ["deployment_name"],
+        }
+    }
+}
+with open("configuration.yaml", "w", encoding="utf-8") as fp:
+    yaml.safe_dump(cfg, fp, sort_keys=False)
+'
+  ) || exit 1
 
   printf "\nInitalising Django environments...\n"
   mkdir -m 700 /opt/gcluster/run
@@ -272,21 +334,30 @@ sudo su - gcluster -c /bin/bash <<EOF
   (umask 077 && python manage.py makemigrations ghpcfe && python manage.py migrate)
   chmod 600 db.sqlite3
   printf "\nCreating django super user..."
-  DJANGO_SUPERUSER_PASSWORD=$DJANGO_PASSWORD python manage.py createsuperuser --username $DJANGO_USERNAME --email $DJANGO_EMAIL --noinput
+  DJANGO_SUPERUSER_PASSWORD="${DJANGO_PASSWORD}" python manage.py createsuperuser --username "${DJANGO_USERNAME}" --email "${DJANGO_EMAIL}" --noinput
   printf "\nInitialise Django db"
-  python manage.py custom_setup_command $GOOGLE_CLIENT_ID $GOOGLE_CLIENT_SECRET ${SERVER_HOSTNAME:-${SERVER_IP_ADDRESS}}
+  GOOGLE_CLIENT_SECRET="${GOOGLE_CLIENT_SECRET}" python manage.py custom_setup_command "${GOOGLE_CLIENT_ID}" "${SERVER_HOSTNAME:-${SERVER_IP_ADDRESS}}"
+  unset DJANGO_PASSWORD GOOGLE_CLIENT_SECRET
   printf "\nSet up static contents..."
   python manage.py collectstatic --ignore=README.md --clear --noinput
   python manage.py seed_workbench_presets
   popd
 
   printf "\nUpdating nginx config...\n"
-  if [ -n "${SERVER_HOSTNAME}" ] ; then
-    sed "s/SERVER_NAME/$SERVER_HOSTNAME/g" -i website/nginx.conf
-  else
-    # No server name set, remove the entry
-    sed "/SERVER_NAME/d" -i website/nginx.conf
-  fi
+  python -c '
+import os, re
+from pathlib import Path
+conf = Path("website/nginx.conf")
+hostname = os.environ.get("SERVER_HOSTNAME", "").strip()
+lines = conf.read_text(encoding="utf-8").splitlines(keepends=True)
+if hostname:
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", hostname):
+        raise ValueError(f"Invalid SERVER_HOSTNAME: {hostname!r}")
+    updated = [line.replace("SERVER_NAME", hostname) for line in lines]
+else:
+    updated = [line for line in lines if "SERVER_NAME" not in line]
+conf.write_text("".join(updated), encoding="utf-8")
+' || exit 1
 
 EOF
 
@@ -341,7 +412,8 @@ systemctl status gcluster.service
 
 # Now that Grafana and Django are running, initialize integration
 #
-sudo su - gcluster -c /bin/bash <<EOF
+DJANGO_EMAIL="${DJANGO_EMAIL}" \
+	su -w DJANGO_EMAIL - gcluster -c /bin/bash <<'EOF'
   source /opt/gcluster/django-env/bin/activate
   cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website
   python manage.py setup_grafana "${DJANGO_EMAIL}"
@@ -350,20 +422,28 @@ EOF
 # If we have a hostname, configure for TLS
 #
 if [ -n "${SERVER_HOSTNAME}" ]; then
-	printf "Installing LetsEncrypt Certificate"
-	/usr/bin/certbot --nginx --nginx-server-root=/opt/gcluster/cluster-toolkit/community/front-end/ofe/website -m "${DJANGO_EMAIL}" --agree-tos -d "${SERVER_HOSTNAME}"
+	printf "Installing LetsEncrypt Certificate\n"
+	if /usr/bin/certbot --nginx --non-interactive --agree-tos --no-eff-email --nginx-server-root=/opt/gcluster/cluster-toolkit/community/front-end/ofe/website -m "${DJANGO_EMAIL}" -d "${SERVER_HOSTNAME}"; then
+		if ! grep -q 'OFE_HTTPS_ENABLED=1' /etc/supervisord.d/gcluster.ini; then
+			sed -i 's|^environment=HOME=/opt/gcluster$|environment=HOME=/opt/gcluster,OFE_HTTPS_ENABLED=1|' /etc/supervisord.d/gcluster.ini
+		fi
+		supervisorctl reread
+		supervisorctl update
 
-	printf "Installing Cron entry to keep Cert up to date"
-	tmpcron=$(mktemp)
-	crontab -l root >"${tmpcron}" 2>/dev/null
-	echo "0 12 * * * /usr/bin/certbot renew --quiet" >>"${tmpcron}"
-
-	# .. if something more forceful/complete is needed:
-	#	echo "0 12 * * * /usr/bin/certbot certonly --force-renew --quiet" --nginx --nginx-server-root=/opt/gcluster/cluster-toolkit/community/front-end/ofe/website --cert-name "${SERVER_HOSTNAME}" -m "${DJANGO_EMAIL}" >>"${tmpcron}"
-
-	crontab -u root "${tmpcron}"
-	rm "${tmpcron}"
+		printf "Installing Cron entry to keep Cert up to date\n"
+		tmpcron="${WORKDIR}/root.cron"
+		crontab -u root -l >"${tmpcron}" 2>/dev/null || true
+		if ! grep -Fq "/usr/bin/certbot renew" "${tmpcron}"; then
+			echo "0 12 * * * /usr/bin/certbot renew --quiet" >>"${tmpcron}"
+			crontab -u root "${tmpcron}"
+		fi
+		rm -f "${tmpcron}"
+	else
+		echo "WARNING: certbot failed for ${SERVER_HOSTNAME}; keeping HTTP mode enabled." >&2
+	fi
 fi
+
+touch /opt/gcluster/.setup_complete
 
 #set +v
 

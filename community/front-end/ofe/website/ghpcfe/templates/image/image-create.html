@@ -48,7 +48,7 @@
   
       // Make the request to the backend
       var xhr = new XMLHttpRequest();
-      xhr.open('GET', '/backend/get-regions/' + selectedCredential, true);
+      xhr.open('GET', '/backend/get-regions/' + encodeURIComponent(selectedCredential), true);
       xhr.onreadystatechange = function() {
         if (xhr.readyState === 4 && xhr.status === 200) {
           // Parse the response as JSON

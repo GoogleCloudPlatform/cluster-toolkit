@@ -356,6 +356,12 @@ class JobViewsScopingTests(unittest.TestCase):
                 "django.contrib.auth.mixins",
                 LoginRequiredMixin=_StubLoginRequiredMixin,
             ),
+            "django.contrib.auth.views": _module(
+                "django.contrib.auth.views",
+                redirect_to_login=lambda target: types.SimpleNamespace(
+                    login_next=target
+                ),
+            ),
             "django.core": _package("django.core"),
             "django.core.exceptions": _module(
                 "django.core.exceptions", PermissionDenied=_PermissionDenied
@@ -627,11 +633,12 @@ class JobViewsScopingTests(unittest.TestCase):
             return scoped
 
         view = mod.BackendJobRun()
+        self.assertIsNone(getattr(mod.BackendJobRun, "get", None))
         with mock.patch.object(
             mod, "filter_clusters_for_user", side_effect=_track_cluster_filter
         ):
             with self.assertRaises(_PermissionDenied):
-                view.get(types.SimpleNamespace(user=normal), pk=55)
+                view.post(types.SimpleNamespace(user=normal), pk=55)
         self.assertEqual(job_obj.status, "n")
         job_obj.save.assert_not_called()
         self.assertEqual(
@@ -643,9 +650,35 @@ class JobViewsScopingTests(unittest.TestCase):
         # cluster_id is None also denies before mutating status
         job_obj.cluster_id = None
         with self.assertRaises(_PermissionDenied):
-            view.get(types.SimpleNamespace(user=normal), pk=55)
+            view.post(types.SimpleNamespace(user=normal), pk=55)
         self.assertEqual(job_obj.status, "n")
         job_obj.save.assert_not_called()
+
+        # Missing Google SocialAccount resets status to "n" and saves the job
+        social_user = _StubUser(pk=2, is_authenticated=True, is_superuser=False)
+        social_user.socialaccount_set = types.SimpleNamespace(first=lambda: None)
+
+        class _NoSocialJob:
+            id = 56
+            cluster_id = 9
+            cluster = types.SimpleNamespace(id=9)
+            user = social_user
+            status = "n"
+            save = mock.MagicMock()
+
+            @property
+            def containerjob(self):
+                raise mod.ContainerJob.DoesNotExist()
+
+        no_social_job = _NoSocialJob()
+        self.get_404_handler = lambda klass, **kw: no_social_job
+        self.cluster_filter_result = _StubQuerySet(["c1"], exists_val=True)
+        resp = view.post(types.SimpleNamespace(user=social_user), pk=56)
+        self.assertIn("job-detail", resp.url)
+        self.assertEqual(no_social_job.status, "n")
+        self.assertEqual(no_social_job.save.call_count, 2)
+        mod.c2.send_command.assert_not_called()
+        mod.messages.error.assert_called_once()
 
 
 class ApplicationAndAsyncScopingTests(unittest.TestCase):
@@ -673,6 +706,12 @@ class ApplicationAndAsyncScopingTests(unittest.TestCase):
             "django.contrib.auth.mixins": _module(
                 "django.contrib.auth.mixins",
                 LoginRequiredMixin=_StubLoginRequiredMixin,
+            ),
+            "django.contrib.auth.views": _module(
+                "django.contrib.auth.views",
+                redirect_to_login=lambda target: types.SimpleNamespace(
+                    login_next=target
+                ),
             ),
             "django.http": _module(
                 "django.http", HttpResponseRedirect=type("HttpResponseRedirect", (), {})
@@ -968,6 +1007,10 @@ class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):
             "django.core.exceptions": _module(
                 "django.core.exceptions", PermissionDenied=_PermissionDenied
             ),
+            "django.db": _module(
+                "django.db",
+                transaction=_module("django.db.transaction", atomic=mock.MagicMock()),
+            ),
             "django.http": _module(
                 "django.http",
                 HttpResponseRedirect=lambda url: types.SimpleNamespace(url=url),
@@ -1000,6 +1043,7 @@ class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):
                     "google.cloud.artifactregistry_v1",
                     ArtifactRegistryClient=lambda credentials=None: fake_ar_client,
                 ),
+                secretmanager=_module("google.cloud.secretmanager"),
             ),
             "google.cloud.devtools": _module(
                 "google.cloud.devtools",
