@@ -16,27 +16,18 @@
 
 {% extends "base_generic.html" %}
 {% load crispy_forms_tags %}
-{% load static %}
 
 {% block extrameta %}
-{% load static %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
+{{ job_form_data|json_script:"job-form-data" }}
 <script>
+var jobFormData = JSON.parse(document.getElementById("job-form-data").textContent);
+
 function setLimits() {
-    var limits = {
-        {% for partition in cluster.partitions.all %}
-        "{{ partition.id }}": {
-            "name": "{{ partition.name }}",
-            "instance_type": "{{ partition.machine_type }}",
-            "vcpu": {{ partition.vCPU_per_node }},
-            "nodes": {{ partition.dynamic_node_count }} + {{ partition.static_node_count }}
-        },
-        {% endfor %}
-    };
+    var limits = jobFormData.partition_limits || {};
     var limit = limits[document.getElementById("id_partition").value];
     var nNodes = document.getElementById("id_number_of_nodes");
     var ranksPer = document.getElementById("id_ranks_per_node");
-    if(limit) {
+    if (limit) {
       nNodes.max = limit["nodes"];
       ranksPer.max = limit["vcpu"];
       ranksPer.value = limit["vcpu"];
@@ -44,16 +35,23 @@ function setLimits() {
 }
 
 function updateRunScriptSelection(val) {
-    if(val === 'url'){
-        document.getElementById("id_run_script").disabled = false;
-        document.getElementById("id_run_script_raw").disabled = true;
-        document.getElementById("run_script_url").style.display = 'block';
-        document.getElementById("run_script_raw").style.display = 'none';
+    var urlInput = document.getElementById("id_run_script");
+    var rawInput = document.getElementById("id_run_script_raw");
+    var urlBox = document.getElementById("run_script_url");
+    var rawBox = document.getElementById("run_script_raw");
+    if (!urlInput || !rawInput || !urlBox || !rawBox) {
+        return;
+    }
+    if (val === 'url') {
+        urlInput.disabled = false;
+        rawInput.disabled = true;
+        urlBox.style.display = 'block';
+        rawBox.style.display = 'none';
     } else {
-        document.getElementById("run_script_url").style.display = 'none';
-        document.getElementById("id_run_script_raw").disabled = false;
-        document.getElementById("run_script_url").style.display = 'none';
-        document.getElementById("run_script_raw").style.display = 'block';
+        urlInput.disabled = true;
+        rawInput.disabled = false;
+        urlBox.style.display = 'none';
+        rawBox.style.display = 'block';
     }
 }
 
@@ -65,18 +63,17 @@ $(function(){
 
 var priceCache = {};
 function updatePricing() {
-    var user_quota_type = "{{ user_quota_type|safe }}";
-    var user_quota_remaining = {{ user_quota_remaining|safe }};
+    var user_quota_type = jobFormData.user_quota_type;
+    var user_quota_remaining = Number(jobFormData.user_quota_remaining);
     var partition_id = document.getElementById("id_partition").value;
     var nNodes = document.getElementById("id_number_of_nodes").value;
     var max_walltime = document.getElementById("id_wall_clock_time_limit").value;
 
-    if(!priceCache[partition_id]){
+    if (!priceCache[partition_id]) {
         priceCache[partition_id] = $.ajax({
-            url: "{% url 'api-pricing-list' %}" + partition_id,
+            url: "{% url 'api-pricing-list' %}" + encodeURIComponent(partition_id),
             type: "GET",
-            dataType: "json",
-            headers: {'X-CSRFToken': $.cookie("csrftoken")}
+            dataType: "json"
         });
     }
     priceCache[partition_id].done(function(data){
@@ -85,21 +82,40 @@ function updatePricing() {
         var usd_fmt = new Intl.NumberFormat('en-US', { style: "currency", currency: data["currency"] });
         var fmt_price = usd_fmt.format(total_cost);
         var priceDiv = document.getElementById("id_pricing");
-        priceDiv.innerHTML = "<p>Estimated cost: " + fmt_price + ".</p>";
+        var nodes = [];
+        var costP = document.createElement("p");
+        costP.textContent = "Estimated cost: " + fmt_price + ".";
+        nodes.push(costP);
         document.getElementById("id_job_cost").value = total_cost;
         document.getElementById("id_node_price").value = hourly_price;
-        if(user_quota_type === "l"){
-            if(total_cost > user_quota_remaining){
-                priceDiv.innerHTML += "<div class='alert alert-danger mt-2' role='alert'>Job cost exceeds remaining quota (${{ user_quota_remaining }}) - submission will likely fail.</div>";
+        if (user_quota_type === "l") {
+            var alertDiv = document.createElement("div");
+            alertDiv.setAttribute("role", "alert");
+            if (total_cost > user_quota_remaining) {
+                alertDiv.className = "alert alert-danger mt-2";
+                alertDiv.textContent =
+                    "Job cost exceeds remaining quota ($" +
+                    jobFormData.user_quota_remaining +
+                    ") - submission will likely fail.";
             } else {
                 var remain = usd_fmt.format(user_quota_remaining - total_cost);
-                priceDiv.innerHTML += "<div class='alert alert-info mt-2' role='alert'>Estimated " + remain + " quota will remain after this job.</div>";
+                alertDiv.className = "alert alert-info mt-2";
+                alertDiv.textContent =
+                    "Estimated " + remain + " quota will remain after this job.";
             }
+            nodes.push(alertDiv);
+        }
+        if (priceDiv) {
+            priceDiv.replaceChildren.apply(priceDiv, nodes);
         }
     });
     priceCache[partition_id].fail(function(){
         var priceDiv = document.getElementById("id_pricing");
-        priceDiv.innerHTML = "<p>Unable to retrieve pricing information for estimated price.</p>";
+        if (priceDiv) {
+            var errP = document.createElement("p");
+            errP.textContent = "Unable to retrieve pricing information for estimated price.";
+            priceDiv.replaceChildren(errP);
+        }
         document.getElementById("id_job_cost").value = -1.0;
         document.getElementById("id_node_price").value = -1.0;
     });
@@ -124,12 +140,14 @@ function initPage() {
     document.getElementById("id_number_of_nodes").oninput = instance_count_change;
     document.getElementById("id_wall_clock_time_limit").oninput = wallclock_limit_change;
     document.getElementById("id_partition").onchange = change_partition;
-    updateRunScriptSelection('{{ run_script_type }}');
+    updateRunScriptSelection(jobFormData.run_script_type);
     updatePricing();
 
-    var user_quota_type = "{{ user_quota_type|safe }}";
-    if(user_quota_type === "d"){
-        document.getElementById("id_submit_button").disabled = true;
+    if (jobFormData.user_quota_type === "d") {
+        var submitBtn = document.getElementById("id_submit_button");
+        if (submitBtn) {
+            submitBtn.disabled = true;
+        }
     }
 }
 
@@ -166,6 +184,7 @@ window.onload = initPage;
   <input type="hidden" name="node_price" id="id_node_price">
 
   {{ form|crispy }}
-  <button type="submit" class="btn btn-primary">Launch</button>
+  <div id="id_pricing" class="mb-3"></div>
+  <button type="submit" id="id_submit_button" class="btn btn-primary">Launch</button>
 </form>
 {% endblock content %}

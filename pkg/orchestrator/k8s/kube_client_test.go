@@ -48,8 +48,8 @@ func TestDefaultKubeClient_NilDynClient(t *testing.T) {
 	if _, err := client.ListWorkloads("default", "test-workload"); err == nil {
 		t.Errorf("expected ListWorkloads to return error when dynClient is nil, got nil")
 	}
-	if err := client.DeleteJobSet("default", "test-workload"); err == nil {
-		t.Errorf("expected DeleteJobSet to return error when dynClient is nil, got nil")
+	if err := client.DeleteResource(JobSetGVR, "default", "test-workload", nil); err == nil {
+		t.Errorf("expected DeleteResource to return error when dynClient is nil, got nil")
 	}
 	if _, err := client.ListJobSets("default", ""); err == nil {
 		t.Errorf("expected ListJobSets to return error when dynClient is nil, got nil")
@@ -210,7 +210,7 @@ func TestCheckGVRResourceExists(t *testing.T) {
 				},
 			}
 
-			exists, forbidden, err := CheckGVRResourceExists(kc, tc.gvr, tc.kind, tc.rname, tc.ns)
+			exists, forbidden, err := checkGVRResourceExists(kc, tc.gvr, tc.kind, tc.rname, tc.ns)
 			if gotGVR != tc.gvr || gotNS != tc.ns || gotName != tc.rname {
 				t.Errorf("GetResource(%v, %q, %q), want (%v, %q, %q)", gotGVR, gotNS, gotName, tc.gvr, tc.ns, tc.rname)
 			}
@@ -471,26 +471,8 @@ func TestSyncKubeClient_PreservesInjectedJobSetEnabled(t *testing.T) {
 	if !ok {
 		t.Fatalf("requireKubeClient() type = %T, want *DefaultKubeClient", kc)
 	}
-	if !dc.isJobSetDisabled() || !called {
+	if dc.jobSetEnabled == nil || dc.jobSetEnabled() || !called {
 		t.Fatalf("syncKubeClient lost injected jobSetEnabled hook (called=%v)", called)
-	}
-}
-
-func TestResolveWorkloadOwnerUID_UnownedBatchJobGuard(t *testing.T) {
-	t.Setenv(DisableJobSetEnvVar, "1")
-	dyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == JobGVR {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns, "uid": "u-1", "labels": map[string]interface{}{"app": "other"}},
-				}}, nil
-			}
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-		},
-	}
-	kc := &DefaultKubeClient{dynClient: dyn}
-	if _, err := kc.resolveWorkloadOwnerUID("ml", "other-job"); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
-		t.Fatalf("resolveWorkloadOwnerUID(unowned Job) err = %v, want not managed by gcluster error", err)
 	}
 }
 
@@ -1061,14 +1043,15 @@ func TestDefaultKubeClient_ResolveGVR_CacheLifecycleAndNilGuard(t *testing.T) {
 		t.Fatalf("initial ResolveGVR err = %v", err)
 	}
 	orc.syncKubeClient()
-	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); err != nil {
+	if _, _, err := orc.KubeClient.ResolveGVR(widgetGVK); err != nil {
 		t.Fatalf("ResolveGVR after syncKubeClient err = %v", err)
 	}
 	if discoveryHits.Load() != 1 {
 		t.Errorf("syncKubeClient lost gvrCache; hits = %d, want 1", discoveryHits.Load())
 	}
-	orc.ResetAPICaches()
-	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); err != nil {
+	orc.resetAPICaches()
+	orc.syncKubeClient()
+	if _, _, err := orc.KubeClient.ResolveGVR(widgetGVK); err != nil {
 		t.Fatalf("ResolveGVR after resetClusterAPICaches err = %v", err)
 	}
 	if discoveryHits.Load() != 2 {
@@ -1102,8 +1085,9 @@ func TestManagedDiscClient_NoCrossClusterResurrectionAndAcceptHeader(t *testing.
 
 	// resetManagedDynamicClient must NOT resurrect cluster A's discClient.
 	orc.ResetManagedDynamicClient()
-	orc.ResetAPICaches()
-	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
+	orc.resetAPICaches()
+	orc.syncKubeClient()
+	if _, _, err := orc.KubeClient.ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
 		t.Fatalf("ResolveGVR after resetManagedDynamicClient err = %v, want errDiscClientUninitialized", err)
 	}
 	if hitsA.Load() != 1 {
@@ -1115,7 +1099,8 @@ func TestManagedDiscClient_NoCrossClusterResurrectionAndAcceptHeader(t *testing.
 		t.Fatalf("re-init requireKubeClient err = %v", err)
 	}
 	orc.SetDynamicClient(&k8stest.VersionTrackingDynamicClient{})
-	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
+	orc.syncKubeClient()
+	if _, _, err := orc.KubeClient.ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
 		t.Fatalf("ResolveGVR after SetDynamicClient err = %v, want errDiscClientUninitialized", err)
 	}
 }
@@ -1199,5 +1184,169 @@ func TestOIDCAuthProviderRegistered(t *testing.T) {
 	}
 	if _, err := rest.TransportFor(restCfg); err != nil {
 		t.Fatalf("rest.TransportFor(oidc) error = %v, want registered oidc auth-provider", err)
+	}
+}
+
+func TestParseJobStatus_CompletionTime(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name               string
+		obj                map[string]interface{}
+		wantStatus         string
+		wantCompletionTime string
+	}{
+		{
+			name: "Top-level completionTime",
+			obj: map[string]interface{}{
+				"status": map[string]interface{}{
+					"completionTime": "2026-04-03T12:00:00Z",
+				},
+			},
+			wantStatus:         "Unknown",
+			wantCompletionTime: "2026-04-03T12:00:00Z",
+		},
+		{
+			name: "TransitionTime in Succeeded condition",
+			obj: map[string]interface{}{
+				"status": map[string]interface{}{
+					"conditions": []interface{}{
+						map[string]interface{}{
+							"type":               "Succeeded",
+							"status":             "True",
+							"lastTransitionTime": "2026-04-03T12:15:00Z",
+						},
+					},
+				},
+			},
+			wantStatus:         "Succeeded",
+			wantCompletionTime: "2026-04-03T12:15:00Z",
+		},
+		{
+			name: "TransitionTime in Failed condition",
+			obj: map[string]interface{}{
+				"status": map[string]interface{}{
+					"conditions": []interface{}{
+						map[string]interface{}{
+							"type":               "Failed",
+							"status":             "True",
+							"lastTransitionTime": "2026-04-03T12:30:00Z",
+						},
+					},
+				},
+			},
+			wantStatus:         "Failed",
+			wantCompletionTime: "2026-04-03T12:30:00Z",
+		},
+		{
+			name: "Top-level completionTime wins over condition",
+			obj: map[string]interface{}{
+				"status": map[string]interface{}{
+					"completionTime": "2026-04-03T12:00:00Z",
+					"conditions": []interface{}{
+						map[string]interface{}{
+							"type":               "Succeeded",
+							"status":             "True",
+							"lastTransitionTime": "2026-04-03T12:15:00Z",
+						},
+					},
+				},
+			},
+			wantStatus:         "Succeeded",
+			wantCompletionTime: "2026-04-03T12:00:00Z",
+		},
+		{
+			name: "Running (no completion time)",
+			obj: map[string]interface{}{
+				"spec": map[string]interface{}{
+					"suspend": false,
+				},
+				"status": map[string]interface{}{
+					"conditions": []interface{}{
+						map[string]interface{}{
+							"type":   "Active",
+							"status": "True",
+						},
+					},
+				},
+			},
+			wantStatus:         "Running",
+			wantCompletionTime: "",
+		},
+		{
+			name: "JobSetCompleted condition",
+			obj: map[string]interface{}{
+				"status": map[string]interface{}{
+					"conditions": []interface{}{
+						map[string]interface{}{
+							"type":               "JobSetCompleted",
+							"status":             "True",
+							"lastTransitionTime": "2026-04-03T12:15:00Z",
+						},
+					},
+				},
+			},
+			wantStatus:         "Succeeded",
+			wantCompletionTime: "2026-04-03T12:15:00Z",
+		},
+		{
+			name: "JobSetFailed condition",
+			obj: map[string]interface{}{
+				"status": map[string]interface{}{
+					"conditions": []interface{}{
+						map[string]interface{}{
+							"type":               "JobSetFailed",
+							"status":             "True",
+							"lastTransitionTime": "2026-04-03T12:30:00Z",
+						},
+					},
+				},
+			},
+			wantStatus:         "Failed",
+			wantCompletionTime: "2026-04-03T12:30:00Z",
+		},
+		{
+			name: "JobSetSuspended condition",
+			obj: map[string]interface{}{
+				"status": map[string]interface{}{
+					"conditions": []interface{}{
+						map[string]interface{}{
+							"type":   "JobSetSuspended",
+							"status": "True",
+						},
+					},
+				},
+			},
+			wantStatus:         "Suspended",
+			wantCompletionTime: "",
+		},
+		{
+			name: "Malformed non-map condition element",
+			obj: map[string]interface{}{
+				"status": map[string]interface{}{
+					"conditions": []interface{}{
+						"invalid-string-element",
+						map[string]interface{}{
+							"type":               "Completed",
+							"status":             "True",
+							"lastTransitionTime": "2026-04-03T12:00:00Z",
+						},
+					},
+				},
+			},
+			wantStatus:         "Succeeded",
+			wantCompletionTime: "2026-04-03T12:00:00Z",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotStatus, gotCompletionTime := parseJobStatus(tt.obj)
+			if gotStatus != tt.wantStatus {
+				t.Errorf("parseJobStatus() gotStatus = %v, want %v", gotStatus, tt.wantStatus)
+			}
+			if gotCompletionTime != tt.wantCompletionTime {
+				t.Errorf("parseJobStatus() gotCompletionTime = %v, want %v", gotCompletionTime, tt.wantCompletionTime)
+			}
+		})
 	}
 }

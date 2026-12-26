@@ -31,16 +31,18 @@ import (
 )
 
 // TestInvocationArgv verifies that health-validation is called with exactly
-// ["run"].
+// ["run", "--config", <file>], where the file is the check config next to
+// the plugin binary.
 func TestInvocationArgv(t *testing.T) {
 	t.Parallel()
 	f := healthyHV(t)
-	wantResponse(t, runPlugin(t, runOpts{stdin: request(), hv: f}))
+	plugin := stagePlugin(t, runOpts{hv: f})
+	wantResponse(t, runPlugin(t, runOpts{bin: plugin, stdin: request()}))
 	runs := f.runCalls()
 	if len(runs) != 1 {
 		t.Fatalf("run calls = %d, want 1", len(runs))
 	}
-	if want := []string{"run"}; !slices.Equal(runs[0].Args, want) {
+	if want := []string{"run", "--config", filepath.Join(filepath.Dir(plugin), checkConfigName)}; !slices.Equal(runs[0].Args, want) {
 		t.Errorf("health-validation argv = %q, want %q", runs[0].Args, want)
 	}
 	if other := f.callsOf(hvscenario.KindOther); len(other) != 0 {

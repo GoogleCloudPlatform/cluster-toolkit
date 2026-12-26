@@ -26,9 +26,9 @@ Cloud Build logs bucket:
   `PR-Go-1-26-build-test`, `PR-ofe-venv`, `PR-skills-smoke-eval`, and
   `PR-test-skills-full-eval`.
 - **Keep on the default/privileged Cloud Build logs buckets:** `DAILY-*`,
-  `WEEKLY-*`, `PR-test-*`, and `PR-OFE-test` (builds that access Secret
-  Manager or provision/clean up GCP infrastructure, so unprivileged PR check
-  service accounts cannot read or modify their logs).
+  `WEEKLY-*`, `PR-test-*`, `PR-OFE-test`, and `PR-k8s-kind-e2e` (builds that
+  access Secret Manager or provision/clean up GCP infrastructure, so
+  unprivileged PR check service accounts cannot read or modify their logs).
 
 Create the dedicated bucket before enabling `logsBucket` on PR check builds
 (Cloud Build requires the bucket to exist without a retention policy):
@@ -151,6 +151,53 @@ shared `gs://${PROJECT_NUMBER}-global-cloudbuild-logs` bucket, revoke
 `skills-eval-runner`'s IAM bindings on that shared bucket once open PRs rebase
 onto the updated `pr-skills-live-eval.yaml`.
 
+## Daily k8s kind E2E Service Account
+
+`DAILY-k8s-kind-e2e` defaults to the dedicated least-privilege service account
+`k8s-kind-e2e-runner@<DAILY_TESTS_PROJECT_ID>.iam.gserviceaccount.com` (override
+with `TF_VAR_daily_k8s_kind_service_account`) so it stays decoupled from
+`var.daily_tests_service_account` used by `DAILY-test-*`. Before running
+`terraform apply` on a project where this service account does not yet exist,
+bootstrap it with:
+
+```sh
+PROJECT_ID="<DAILY_TESTS_PROJECT_ID>"
+PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
+SA_EMAIL="k8s-kind-e2e-runner@${PROJECT_ID}.iam.gserviceaccount.com"
+
+gcloud iam service-accounts create k8s-kind-e2e-runner \
+  --project="${PROJECT_ID}" \
+  --display-name="Daily k8s kind E2E Cloud Build Runner"
+
+for role in \
+  roles/compute.instanceAdmin.v1 \
+  roles/compute.osAdminLogin \
+  roles/iap.tunnelResourceAccessor \
+  roles/logging.logWriter; do
+  gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="${role}" \
+    --condition=None
+done
+
+# REGIONAL_USER_OWNED_BUCKET log writes (for global triggers this is
+# gs://${PROJECT_NUMBER}-global-cloudbuild-logs; if the bucket does not yet
+# exist, grant roles/cloudbuild.builds.builder instead or create it first).
+for role in \
+  roles/storage.objectUser \
+  roles/storage.legacyBucketReader; do
+  gcloud storage buckets add-iam-policy-binding "gs://${PROJECT_NUMBER}-global-cloudbuild-logs" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="${role}" \
+    --condition=None
+done
+```
+
+Operators running `terraform apply` need `roles/iam.serviceAccountUser` on
+`${SA_EMAIL}`. For manual `gcloud builds submit --service-account=...` runs,
+also grant `roles/storage.objectViewer` and `roles/storage.legacyBucketReader`
+on `gs://${PROJECT_ID}_cloudbuild`.
+
 ## Hotfix Triggers
 
 **Rollout order:** `HOTFIX-test-*` triggers in `hotfix-tests.tf` match
@@ -185,6 +232,7 @@ the gated build YAMLs are merged onto `main` (and picked up by any active
 | Name | Source | Version |
 | ---- | ------ | ------- |
 | <a name="module_daily_image_test_runner_schedule"></a> [daily\_image\_test\_runner\_schedule](#module\_daily\_image\_test\_runner\_schedule) | ./trigger-schedule | n/a |
+| <a name="module_daily_k8s_kind_e2e_schedule"></a> [daily\_k8s\_kind\_e2e\_schedule](#module\_daily\_k8s\_kind\_e2e\_schedule) | ./trigger-schedule | n/a |
 | <a name="module_daily_project_cleanup_filestore_schedule"></a> [daily\_project\_cleanup\_filestore\_schedule](#module\_daily\_project\_cleanup\_filestore\_schedule) | ./trigger-schedule | n/a |
 | <a name="module_daily_project_cleanup_schedule"></a> [daily\_project\_cleanup\_schedule](#module\_daily\_project\_cleanup\_schedule) | ./trigger-schedule | n/a |
 | <a name="module_daily_project_cleanup_slurm_schedule"></a> [daily\_project\_cleanup\_slurm\_schedule](#module\_daily\_project\_cleanup\_slurm\_schedule) | ./trigger-schedule | n/a |
@@ -196,6 +244,7 @@ the gated build YAMLs are merged onto `main` (and picked up by any active
 
 | Name | Type |
 | ---- | ---- |
+| [google_cloudbuild_trigger.daily_k8s_kind_e2e](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.daily_project_cleanup](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.daily_project_cleanup_filestore](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.daily_project_cleanup_slurm](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
@@ -204,6 +253,7 @@ the gated build YAMLs are merged onto `main` (and picked up by any active
 | [google_cloudbuild_trigger.hotfix_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.image_build_test_runner](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_go_build_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
+| [google_cloudbuild_trigger.pr_k8s_kind_e2e](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_ofe_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_ofe_venv](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_skills_smoke_eval](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
@@ -222,6 +272,7 @@ the gated build YAMLs are merged onto `main` (and picked up by any active
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
+| <a name="input_daily_k8s_kind_service_account"></a> [daily\_k8s\_kind\_service\_account](#input\_daily\_k8s\_kind\_service\_account) | Dedicated least-privilege service account resource name (`projects/<project>/serviceAccounts/<email>`) for `DAILY-k8s-kind-e2e` in `var.daily_tests_project_id` (defaults to `projects/<daily_tests_project_id>/serviceAccounts/k8s-kind-e2e-runner@<daily_tests_project_id>.iam.gserviceaccount.com` when null; requires project-level `roles/compute.instanceAdmin.v1`, `roles/compute.osAdminLogin`, `roles/iap.tunnelResourceAccessor`, and `roles/logging.logWriter`, plus write access to the regional logs bucket or `roles/cloudbuild.builds.builder`; see `provision/README.md`). | `string` | `null` | no |
 | <a name="input_daily_tests_dev_exceptions"></a> [daily\_tests\_dev\_exceptions](#input\_daily\_tests\_dev\_exceptions) | List of daily tests that must run in hpc-toolkit-dev in addition to hpc-toolkit-dev-2 (e.g. due to hardware reservations or quota constraints) | `set(string)` | <pre>[<br/>  "gke-g4-confidential",<br/>  "gke-tpu-7x"<br/>]</pre> | no |
 | <a name="input_daily_tests_project_id"></a> [daily\_tests\_project\_id](#input\_daily\_tests\_project\_id) | The GCP project for daily tests | `string` | `"hpc-toolkit-dev-2"` | no |
 | <a name="input_daily_tests_service_account"></a> [daily\_tests\_service\_account](#input\_daily\_tests\_service\_account) | The service account to run daily tests under. If null, the default Cloud Build service account is used. For projects enforcing BYOSA (like hpc-toolkit-dev-2), you must set this via environment variable, e.g. export TF\_VAR\_daily\_tests\_service\_account="projects/..." | `string` | `null` | no |

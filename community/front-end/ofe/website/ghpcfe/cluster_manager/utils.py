@@ -24,6 +24,7 @@ import re
 import secrets
 import shlex
 import socket
+import stat
 import subprocess
 from pathlib import Path
 import shutil
@@ -31,6 +32,8 @@ import shutil
 import yaml
 
 logger = logging.getLogger(__name__)
+
+_CLUSTER_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 # TODO = Make some form of global config file
 g_baseDir = Path(__file__).resolve().parent.parent.parent.parent
@@ -87,6 +90,139 @@ def validate_spack_dir(path):
             "letters, digits, '.', '_', '-' and '/', with no '..' components."
         )
     return None
+
+
+_BP_EXPR_RE = re.compile(r"(\\*)(\$\()")
+
+
+def escape_bp_expr(value):
+    """Escape Cluster Toolkit expression syntax in a blueprint scalar."""
+    text = "" if value is None else str(value)
+    if text.startswith("((") and text.endswith("))"):
+        return "\\" + text
+    return _BP_EXPR_RE.sub(lambda m: m.group(1) * 2 + r"\$(", text)
+
+
+def write_private_file(path, content):
+    """Write sensitive file content to path with owner-only (0600) permissions."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fp = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    with fp:
+        fp.write(content)
+
+
+def write_credentials_file(path, content):
+    """Write credential data to path with owner-only (0600) permissions."""
+    write_private_file(path, content)
+
+
+_EXTRA_PRIVATE_FILES = {
+    "cluster": ("cluster.yaml",),
+}
+
+_WEBSITE_PRIVATE_FILES = (
+    "db.sqlite3",
+    "db.sqlite3-wal",
+    "db.sqlite3-shm",
+    "db.sqlite3-journal",
+)
+
+
+def _tighten_private_file(target, flags, dir_fd=None, display_path=None):
+    fd = None
+    try:
+        fd = os.open(target, flags, dir_fd=dir_fd)
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o077):
+            os.fchmod(fd, 0o600)
+    except FileNotFoundError:
+        return
+    except OSError as err:
+        logger.warning(
+            "Failed to tighten permissions on %s: %s",
+            display_path if display_path is not None else target,
+            err,
+        )
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _open_and_tighten_dir(path, dir_flags):
+    dir_fd = os.open(path, dir_flags)
+    try:
+        if stat.S_IMODE(os.fstat(dir_fd).st_mode) & 0o077:
+            os.fchmod(dir_fd, 0o700)
+        return dir_fd
+    except BaseException:
+        os.close(dir_fd)
+        raise
+
+
+def tighten_existing_private_files(base_dir):
+    """Tighten permissions on existing private dirs (0700) and config/DB/credential files (0600)."""
+    root = Path(base_dir)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    for kind, template in TERRAFORM_STATE_PREFIXES.items():
+        subdir, pattern = template.format(id="*").split("/", 1)
+        filenames = (
+            "cloud_credentials",
+            "terraform.tfstate.premigration",
+        ) + _EXTRA_PRIVATE_FILES.get(kind, ())
+        parent = root / subdir
+        if parent.is_symlink() or not parent.is_dir():
+            continue
+        try:
+            os.close(_open_and_tighten_dir(parent, dir_flags))
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            logger.warning(
+                "Failed to tighten permissions on %s: %s", parent, err
+            )
+            continue
+        for entry in parent.glob(pattern):
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            dir_fd = None
+            try:
+                dir_fd = _open_and_tighten_dir(entry, dir_flags)
+                for filename in filenames:
+                    _tighten_private_file(
+                        filename,
+                        flags,
+                        dir_fd=dir_fd,
+                        display_path=entry / filename,
+                    )
+            except FileNotFoundError:
+                continue
+            except OSError as err:
+                logger.warning(
+                    "Failed to tighten permissions on %s: %s", entry, err
+                )
+            finally:
+                if dir_fd is not None:
+                    os.close(dir_fd)
+
+    website_dir = root / "website"
+    if not website_dir.is_symlink() and website_dir.is_dir():
+        for filename in _WEBSITE_PRIVATE_FILES:
+            _tighten_private_file(website_dir / filename, flags)
 
 
 # Terraform state prefixes by resource kind, placed under this database's
@@ -229,13 +365,26 @@ def _parse_tfvars(filename):
 
 def load_cluster_info(args):
     load_config(access_key=args.access_key)
-    args.cluster_dir = g_baseDir / "clusters" / f"cluster_{args.cluster_id}"
+    cluster_id = args.cluster_id
+    if isinstance(cluster_id, bool) or not isinstance(cluster_id, (int, str)):
+        raise ValueError(f"Invalid cluster ID: {cluster_id!r}")
+    cluster_id_str = str(cluster_id)
+    if not _CLUSTER_ID_RE.fullmatch(cluster_id_str):
+        raise ValueError(f"Invalid cluster ID: {cluster_id!r}")
+    clusters_root = (g_baseDir / "clusters").resolve()
+    raw_cluster_dir = clusters_root / f"cluster_{cluster_id_str}"
+    if raw_cluster_dir.is_symlink() or raw_cluster_dir.resolve() != raw_cluster_dir:
+        raise ValueError(f"Invalid cluster directory for ID: {cluster_id!r}")
+    args.cluster_dir = raw_cluster_dir
     if not args.cluster_dir.is_dir():
         raise FileExistsError(f"Cluster ID {args.cluster_id} does not exist")
 
+    raw_tf_root = args.cluster_dir / "terraform"
+    if raw_tf_root.is_symlink() or raw_tf_root.resolve() != raw_tf_root:
+        raise ValueError(f"Invalid terraform directory for cluster ID: {cluster_id!r}")
     if "cloud" not in args:
         for c in ["google"]:
-            d = args.cluster_dir / "terraform" / c
+            d = raw_tf_root / c
             if d.is_dir():
                 args.cloud = c
                 break
@@ -245,18 +394,25 @@ def load_cluster_info(args):
                 f"{args.cluster_dir.as_posix()}"
             )
 
+    if not isinstance(args.cloud, str) or not _CLUSTER_ID_RE.fullmatch(args.cloud):
+        raise ValueError(f"Invalid cloud type: {args.cloud!r}")
+    raw_tf_dir = raw_tf_root / args.cloud
+    if raw_tf_dir.is_symlink() or raw_tf_dir.resolve() != raw_tf_dir:
+        raise ValueError(f"Invalid terraform cloud directory for cloud: {args.cloud!r}")
+
     # NOTE: this function has no caller, and the layout it expects
     # (<cluster_dir>/terraform/<cloud>) is not the one ClusterInfo produces.
     # It reads state from the backend only because the local state file no
     # longer exists; the layout mismatch is deliberately left alone.
-    state = get_terraform_state(args.cluster_dir / "terraform" / args.cloud)
+    state = get_terraform_state(raw_tf_dir)
     args.cluster_ip = state["outputs"]["ManagementPublicIP"]["value"]
     args.cluster_name = state["outputs"]["cluster_id"]["value"]
     args.tf_state = state
 
-    args.cluster_vars = _parse_tfvars(
-        args.cluster_dir / "terraform" / args.cloud / "terraform.tfvars"
-    )
+    tfvars_path = raw_tf_dir / "terraform.tfvars"
+    if tfvars_path.is_symlink() or tfvars_path.resolve().parent != raw_tf_dir:
+        raise ValueError("Invalid terraform.tfvars path")
+    args.cluster_vars = _parse_tfvars(tfvars_path)
 
 
 def rsync_dir(

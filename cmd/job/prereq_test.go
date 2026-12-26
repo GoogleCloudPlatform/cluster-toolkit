@@ -20,11 +20,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -40,13 +42,13 @@ func TestIsStateStale(t *testing.T) {
 
 	tests := []struct {
 		name             string
-		state            PrereqState
+		state            prereqState
 		currentProjectID string
 		wantStale        bool
 	}{
 		{
 			name: "Fresh state, same project",
-			state: PrereqState{
+			state: prereqState{
 				LastCheckedTimestamp: freshTime,
 				LastCheckedProjectID: "test-project",
 			},
@@ -55,7 +57,7 @@ func TestIsStateStale(t *testing.T) {
 		},
 		{
 			name: "Stale state (time), same project",
-			state: PrereqState{
+			state: prereqState{
 				LastCheckedTimestamp: staleTime,
 				LastCheckedProjectID: "test-project",
 			},
@@ -64,7 +66,7 @@ func TestIsStateStale(t *testing.T) {
 		},
 		{
 			name: "Fresh state, different project",
-			state: PrereqState{
+			state: prereqState{
 				LastCheckedTimestamp: freshTime,
 				LastCheckedProjectID: "old-project",
 			},
@@ -83,31 +85,9 @@ func TestIsStateStale(t *testing.T) {
 	}
 }
 
-func TestStateFilePath(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "prereq-test-home")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	origHome := os.Getenv("HOME")
-	os.Setenv("HOME", tempDir)
-	defer os.Setenv("HOME", origHome)
-
-	path, err := stateFilePath()
-	if err != nil {
-		t.Fatalf("stateFilePath() error = %v", err)
-	}
-
-	expectedPrefix := filepath.Join(tempDir, stateDirName)
-	if !strings.HasPrefix(path, expectedPrefix) {
-		t.Errorf("expected path to start with %s, got %s", expectedPrefix, path)
-	}
-}
-
 func useFileStore(t *testing.T) {
 	oldStore := store
-	store = &FilePrereqStore{}
+	store = &filePrereqStore{}
 	t.Cleanup(func() {
 		store = oldStore
 	})
@@ -131,7 +111,7 @@ func TestLoadPrereqState_Success(t *testing.T) {
 	}
 	statePath := filepath.Join(stateDir, stateFileName)
 
-	state := PrereqState{
+	state := prereqState{
 		GCloudSDKInstalled:   true,
 		LastCheckedProjectID: "test-project",
 		LastCheckedTimestamp: time.Now(),
@@ -141,7 +121,7 @@ func TestLoadPrereqState_Success(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded := store.Load()
+	loaded := store.load()
 	if !loaded.GCloudSDKInstalled {
 		t.Errorf("expected loaded state to be true for GCloudSDKInstalled, got false")
 	}
@@ -162,13 +142,13 @@ func TestSavePrereqState_Success(t *testing.T) {
 	os.Setenv("HOME", tempDir)
 	defer os.Setenv("HOME", origHome)
 
-	state := PrereqState{
+	state := prereqState{
 		GCloudAuthenticated:  true,
 		LastCheckedProjectID: "test-project",
 		LastCheckedTimestamp: time.Now(),
 	}
 
-	store.Save(state)
+	store.save(state)
 
 	stateDir := filepath.Join(tempDir, stateDirName)
 	statePath := filepath.Join(stateDir, stateFileName)
@@ -182,7 +162,7 @@ func TestSavePrereqState_Success(t *testing.T) {
 		t.Fatalf("failed to read created state file: %v", err)
 	}
 
-	var savedState PrereqState
+	var savedState prereqState
 	if err := json.Unmarshal(data, &savedState); err != nil {
 		t.Fatalf("failed to unmarshal saved state: %v", err)
 	}
@@ -214,7 +194,7 @@ func TestLoadPrereqState_CorruptedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded := store.Load()
+	loaded := store.load()
 	if loaded.GCloudSDKInstalled {
 		t.Errorf("expected empty state for corrupted file, got GCloudSDKInstalled=true")
 	}
@@ -222,33 +202,23 @@ func TestLoadPrereqState_CorruptedFile(t *testing.T) {
 
 func TestSavePrereqState_WriteError(t *testing.T) {
 	useFileStore(t)
-	tempDir, err := os.MkdirTemp("", "prereq-write-error-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tempDir)
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+	t.Setenv("USERPROFILE", tempDir)
 
-	origHome := os.Getenv("HOME")
-	os.Setenv("HOME", tempDir)
-	defer os.Setenv("HOME", origHome)
-
-	stateDir := filepath.Join(tempDir, stateDirName)
-	if err := os.MkdirAll(stateDir, 0755); err != nil {
+	// Pre-create the state file path as a directory so os.WriteFile fails even after chmod 0700.
+	statePathAsDir := filepath.Join(tempDir, stateDirName, stateFileName)
+	if err := os.MkdirAll(statePathAsDir, 0700); err != nil {
 		t.Fatal(err)
 	}
 
-	// Make directory read-only to force write error
-	if err := os.Chmod(stateDir, 0555); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(stateDir, 0755) // Restore to allow cleanup
+	snapshot, _ := logging.CaptureForTesting(t)
 
-	state := PrereqState{
-		GCloudAuthenticated: true,
+	store.save(prereqState{GCloudAuthenticated: true})
+	_, errOut := snapshot()
+	if !strings.Contains(errOut, "Failed to write prerequisite state") {
+		t.Errorf("expected write-error log, got %q", errOut)
 	}
-
-	// This should log an error but not panic
-	store.Save(state)
 }
 
 func TestEnsureGCloudSDKInstalled_Success(t *testing.T) {
@@ -445,7 +415,7 @@ func TestCheckK8sDependencies_Timeout(t *testing.T) {
 		}
 		return shell.CommandResult{ExitCode: 124, Err: context.DeadlineExceeded}
 	}
-	var state PrereqState
+	var state prereqState
 	var missing []missingPrereq
 	checkK8sDependencies(&state, &missing)
 	if len(missing) != 2 {
@@ -472,7 +442,7 @@ func TestCheckK8sDependencies_Missing(t *testing.T) {
 		return shell.CommandResult{ExitCode: -1, Err: &exec.Error{Name: name, Err: exec.ErrNotFound}}
 	}
 
-	var state PrereqState
+	var state prereqState
 	var missing []missingPrereq
 	checkK8sDependencies(&state, &missing)
 
@@ -552,54 +522,72 @@ func stubPrereqCommands(t *testing.T) *[]string {
 	return executed
 }
 
-type mockPrereqStore struct{}
-
-func (m *mockPrereqStore) Load() PrereqState {
-	return PrereqState{
-		LastCheckedTimestamp: time.Now().Add(-48 * time.Hour), // Stale
-	}
-}
-
-func (m *mockPrereqStore) Save(state PrereqState) {}
-
-func TestEnsureBasicPrerequisites_InvalidProject(t *testing.T) {
-	tempDir := t.TempDir()
-	t.Setenv("HOME", tempDir)
-
-	origExecuteCommand := shell.ExecuteCommandWithTimeout
-	defer func() { shell.ExecuteCommandWithTimeout = origExecuteCommand }()
-
-	shell.ExecuteCommandWithTimeout = func(timeout time.Duration, name string, args ...string) shell.CommandResult {
-		cmdStr := name + " " + strings.Join(args, " ")
-		switch {
-		case strings.HasPrefix(cmdStr, "gcloud auth list"):
-			return shell.CommandResult{ExitCode: 0, Stdout: "user@example.com"}
-		case cmdStr == "gcloud projects describe invalid-project":
-			return shell.CommandResult{ExitCode: 1, Stderr: "Project not found"}
-		default:
-			return shell.CommandResult{ExitCode: 0}
-		}
+func TestEnsureBasicPrerequisites_ProjectDescribe(t *testing.T) {
+	tests := []struct {
+		name           string
+		projectID      string
+		describeStderr string
+		wantErrSubstr  string
+	}{
+		{
+			name:           "invalid project fails",
+			projectID:      "invalid-project",
+			describeStderr: "Project not found",
+			wantErrSubstr:  "project \"invalid-project\" is invalid or inaccessible",
+		},
+		{
+			name:           "restricted permissions proceeds",
+			projectID:      "restricted-project",
+			describeStderr: "ERROR: (gcloud.projects.describe) PERMISSION_DENIED: The caller does not have permission",
+		},
+		{
+			name:           "project name containing permission with NOT_FOUND fails",
+			projectID:      "my-permission-test",
+			describeStderr: "ERROR: (gcloud.projects.describe) NOT_FOUND: Project 'my-permission-test' was not found",
+			wantErrSubstr:  "NOT_FOUND",
+		},
 	}
 
-	origStore := store
-	defer func() { store = origStore }()
-	store = &mockPrereqStore{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
 
-	origGetADCSetupCommand := getADCSetupCommandFunc
-	defer func() { getADCSetupCommandFunc = origGetADCSetupCommand }()
-	getADCSetupCommandFunc = func() string { return "" }
+			origExecuteCommand := shell.ExecuteCommandWithTimeout
+			defer func() { shell.ExecuteCommandWithTimeout = origExecuteCommand }()
+			shell.ExecuteCommandWithTimeout = func(timeout time.Duration, name string, args ...string) shell.CommandResult {
+				cmdStr := name + " " + strings.Join(args, " ")
+				switch {
+				case strings.HasPrefix(cmdStr, "gcloud auth list"):
+					return shell.CommandResult{ExitCode: 0, Stdout: "user@example.com"}
+				case cmdStr == "gcloud projects describe "+tc.projectID:
+					return shell.CommandResult{ExitCode: 1, Stderr: tc.describeStderr}
+				default:
+					return shell.CommandResult{ExitCode: 0}
+				}
+			}
 
-	cmd := &cobra.Command{}
-	projectID := "invalid-project"
+			origStore := store
+			defer func() { store = origStore }()
+			store = &mockPrereqStore{}
 
-	err := ensureBasicPrerequisitesFor(cmd, orchestrator.TypeGKE, projectID)
-	if err == nil {
-		t.Fatal("expected error because project is invalid, got nil")
-	}
+			origGetADCSetupCommand := getADCSetupCommandFunc
+			defer func() { getADCSetupCommandFunc = origGetADCSetupCommand }()
+			getADCSetupCommandFunc = func() string { return "" }
 
-	expectedErrorMsg := "project \"invalid-project\" is invalid or inaccessible"
-	if !strings.Contains(err.Error(), expectedErrorMsg) {
-		t.Errorf("expected error to contain %q, but got: %v", expectedErrorMsg, err)
+			err := ensureBasicPrerequisitesFor(&cobra.Command{}, orchestrator.TypeGKE, tc.projectID)
+			if tc.wantErrSubstr == "" {
+				if err != nil {
+					t.Fatalf("expected nil error, got: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErrSubstr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErrSubstr) {
+				t.Errorf("expected error to contain %q, got: %v", tc.wantErrSubstr, err)
+			}
+		})
 	}
 }
 
@@ -627,7 +615,7 @@ func TestEnsureBasicPrerequisites_SaveState(t *testing.T) {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
 
-	state := store.Load()
+	state := store.load()
 	if !state.GCloudSDKInstalled {
 		t.Error("expected GCloudSDKInstalled to be true")
 	}
@@ -651,83 +639,6 @@ func TestEnsureBasicPrerequisites_SaveState(t *testing.T) {
 	}
 	if time.Since(state.LastCheckedTimestamp) > 5*time.Second {
 		t.Errorf("expected LastCheckedTimestamp to be recent, got: %v", state.LastCheckedTimestamp)
-	}
-}
-
-func TestEnsureBasicPrerequisites_RestrictedPermissions_Proceeds(t *testing.T) {
-	tempDir := t.TempDir()
-	t.Setenv("HOME", tempDir)
-
-	origExecuteCommand := shell.ExecuteCommandWithTimeout
-	defer func() { shell.ExecuteCommandWithTimeout = origExecuteCommand }()
-
-	shell.ExecuteCommandWithTimeout = func(timeout time.Duration, name string, args ...string) shell.CommandResult {
-		cmdStr := name + " " + strings.Join(args, " ")
-		switch {
-		case strings.HasPrefix(cmdStr, "gcloud auth list"):
-			return shell.CommandResult{ExitCode: 0, Stdout: "user@example.com"}
-		case cmdStr == "gcloud projects describe restricted-project":
-			return shell.CommandResult{ExitCode: 1, Stderr: "ERROR: (gcloud.projects.describe) PERMISSION_DENIED: The caller does not have permission"}
-		default:
-			return shell.CommandResult{ExitCode: 0}
-		}
-	}
-
-	origStore := store
-	defer func() { store = origStore }()
-	store = &mockPrereqStore{}
-
-	origGetADCSetupCommand := getADCSetupCommandFunc
-	defer func() { getADCSetupCommandFunc = origGetADCSetupCommand }()
-	getADCSetupCommandFunc = func() string { return "" }
-
-	cmd := &cobra.Command{}
-	projectID := "restricted-project"
-
-	err := ensureBasicPrerequisitesFor(cmd, orchestrator.TypeGKE, projectID)
-	if err != nil {
-		t.Fatalf("expected nil error when user lacks resourcemanager permission, got: %v", err)
-	}
-}
-
-func TestEnsureBasicPrerequisites_ProjectNameContainsPermission_Fails(t *testing.T) {
-	tempDir := t.TempDir()
-	t.Setenv("HOME", tempDir)
-
-	origExecuteCommand := shell.ExecuteCommandWithTimeout
-	defer func() { shell.ExecuteCommandWithTimeout = origExecuteCommand }()
-
-	shell.ExecuteCommandWithTimeout = func(timeout time.Duration, name string, args ...string) shell.CommandResult {
-		cmdStr := name + " " + strings.Join(args, " ")
-		switch {
-		case strings.HasPrefix(cmdStr, "gcloud auth list"):
-			return shell.CommandResult{ExitCode: 0, Stdout: "user@example.com"}
-		case cmdStr == "gcloud projects describe my-permission-test":
-			return shell.CommandResult{ExitCode: 1, Stderr: "ERROR: (gcloud.projects.describe) NOT_FOUND: Project 'my-permission-test' was not found"}
-		default:
-			return shell.CommandResult{ExitCode: 0}
-		}
-	}
-
-	origStore := store
-	defer func() { store = origStore }()
-	store = &mockPrereqStore{}
-
-	origGetADCSetupCommand := getADCSetupCommandFunc
-	defer func() { getADCSetupCommandFunc = origGetADCSetupCommand }()
-	getADCSetupCommandFunc = func() string { return "" }
-
-	cmd := &cobra.Command{}
-	projectID := "my-permission-test"
-
-	err := ensureBasicPrerequisitesFor(cmd, orchestrator.TypeGKE, projectID)
-	// It should hard fail because it is a NOT_FOUND error, NOT a true IAM permission error.
-	if err == nil {
-		t.Fatal("expected error because project does not exist, but got nil")
-	}
-
-	if !strings.Contains(err.Error(), "NOT_FOUND") {
-		t.Errorf("expected error to contain NOT_FOUND, got: %v", err)
 	}
 }
 
@@ -781,7 +692,7 @@ func TestEnsureBasicPrerequisitesFor_PreservesUnexpiredAndARProjectState(t *test
 	}
 	cmd := &cobra.Command{}
 	tenHoursAgo := time.Now().Add(-10 * time.Hour).Round(time.Second)
-	store.Save(PrereqState{
+	store.save(prereqState{
 		GCloudSDKInstalled:           true,
 		GCloudProjectConfigured:      true,
 		GCloudAuthenticated:          true,
@@ -799,12 +710,12 @@ func TestEnsureBasicPrerequisitesFor_PreservesUnexpiredAndARProjectState(t *test
 	if len(*executed) != 1 || !strings.HasPrefix((*executed)[0], "kubectl version") || adcCalls != 0 {
 		t.Fatalf("TypeK8s executed = %v (adcCalls=%d), want only kubectl version", *executed, adcCalls)
 	}
-	saved := store.Load()
+	saved := store.load()
 	if !saved.LastCheckedTimestamp.Equal(tenHoursAgo) {
 		t.Fatalf("TypeK8s LastCheckedTimestamp = %v, want %v", saved.LastCheckedTimestamp, tenHoursAgo)
 	}
 	saved.LastCheckedTimestamp = time.Time{}
-	wantAfterK8s := PrereqState{
+	wantAfterK8s := prereqState{
 		GCloudSDKInstalled:           true,
 		GCloudProjectConfigured:      true,
 		GCloudAuthenticated:          true,
@@ -831,7 +742,7 @@ func assertUnexpiredCrossProjectGKEPrereqs(t *testing.T, cmd *cobra.Command, exe
 	if !slices.Equal(*executed, []string{"gcloud projects describe gke-proj-b"}) || *adcCalls != 0 {
 		t.Fatalf("cross-project GKE executed = %v (adcCalls=%d), want only [gcloud projects describe gke-proj-b] and 0 ADC calls", *executed, *adcCalls)
 	}
-	saved := store.Load()
+	saved := store.load()
 	if !saved.ArtifactRegistryAPIEnabled || saved.LastCheckedARProjectID != "ar-proj-1" || saved.LastCheckedProjectID != "gke-proj-b" || !saved.LastCheckedTimestamp.Equal(tenHoursAgo) {
 		t.Fatalf("cross-project GKE state = %+v, want LastCheckedARProjectID=\"ar-proj-1\" and timestamp=%v preserved", saved, tenHoursAgo)
 	}
@@ -845,7 +756,7 @@ func TestEnsureBasicPrerequisitesFor_ExpiredGKEFlagsNotResurrectedByK8sRefresh(t
 		return ""
 	}
 	cmd := &cobra.Command{}
-	store.Save(PrereqState{
+	store.save(prereqState{
 		GCloudSDKInstalled:           true,
 		GCloudProjectConfigured:      true,
 		GCloudAuthenticated:          true,
@@ -861,10 +772,10 @@ func TestEnsureBasicPrerequisitesFor_ExpiredGKEFlagsNotResurrectedByK8sRefresh(t
 	if err := ensureBasicPrerequisitesFor(cmd, orchestrator.TypeK8s, ""); err != nil {
 		t.Fatalf("ensureBasicPrerequisitesFor(TypeK8s) after expiry err = %v, want nil", err)
 	}
-	savedAfterK8s := store.Load()
+	savedAfterK8s := store.load()
 	cleared := savedAfterK8s
 	cleared.LastCheckedTimestamp = time.Time{}
-	if cleared != (PrereqState{KubectlInstalled: true}) || isTimestampExpired(savedAfterK8s) {
+	if cleared != (prereqState{KubectlInstalled: true}) || isTimestampExpired(savedAfterK8s) {
 		t.Fatalf("saved state after TypeK8s refresh = %+v, want only KubectlInstalled=true with fresh timestamp", savedAfterK8s)
 	}
 
@@ -900,5 +811,94 @@ func TestEnsureK8sOnlyBasicPrerequisites_MissingKubectl(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "kubectl") || strings.Contains(out.String(), "gcloud") {
 		t.Errorf("TypeK8s missing kubectl remediation = %q, want kubectl hint without gcloud", out.String())
+	}
+}
+
+func TestIsPermissionDeniedError_AuthAndBoundaryCases(t *testing.T) {
+	tests := []struct {
+		name      string
+		stderr    string
+		projectID string
+		want      bool
+	}{
+		{
+			name:   "metadata server 403 does not fail open",
+			stderr: "ERROR: (gcloud.projects.describe) Could not fetch URL http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token: 403 Forbidden",
+			want:   false,
+		},
+		{
+			name:   "unauthenticated no active account does not fail open",
+			stderr: "ERROR: (gcloud.projects.describe) You do not currently have an active account selected.",
+			want:   false,
+		},
+		{
+			name:   "reauthentication error mentioning permission does not fail open",
+			stderr: "ERROR: Reauthentication failed: permission denied refreshing token",
+			want:   false,
+		},
+		{
+			name:   "resource name containing 403 is not treated as HTTP 403",
+			stderr: "ERROR: (gcloud.projects.describe) Resource tpu-403 not found",
+			want:   false,
+		},
+		{
+			name:      "HTTP 403 ResponseError returns true",
+			stderr:    "ERROR: (gcloud.projects.describe) ResponseError: code=403, message=The caller does not have permission",
+			projectID: "my-proj",
+			want:      true,
+		},
+		{
+			name:      "metadata 403 stays false even when projectID is compute",
+			stderr:    "ERROR: HTTP 403 from http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+			projectID: "compute",
+			want:      false,
+		},
+		{
+			name:      "oauth2 unauth error stays false even when projectID is oauth2",
+			stderr:    "ERROR: (gcloud.projects.describe) Could not fetch an oauth2 token; 403 Forbidden",
+			projectID: "oauth2",
+			want:      false,
+		},
+		{
+			name:      "status 403 without other keywords returns true",
+			stderr:    "ERROR: HTTP 403",
+			projectID: "my-proj",
+			want:      true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isPermissionDeniedError(tc.stderr, tc.projectID); got != tc.want {
+				t.Errorf("isPermissionDeniedError(%q, %q) = %v, want %v", tc.stderr, tc.projectID, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFilePrereqStoreSave_TightensPermissions(t *testing.T) {
+	useFileStore(t)
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+	t.Setenv("USERPROFILE", tempDir)
+
+	stateDir := filepath.Join(tempDir, stateDirName)
+	if err := os.MkdirAll(stateDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(stateDir, stateFileName)
+	if err := os.WriteFile(filePath, []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	store.save(prereqState{GCloudSDKInstalled: true})
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filePath)
+		if err != nil {
+			t.Fatalf("os.Stat(%q) error = %v", filePath, err)
+		}
+		if got := info.Mode().Perm(); got != 0600 {
+			t.Errorf("prereq state file perm = %#o, want 0600", got)
+		}
 	}
 }

@@ -37,13 +37,12 @@ from django.http import (
     HttpResponse,
     HttpResponseRedirect,
     JsonResponse,
-    HttpResponseNotFound,
 )
 from django.urls import reverse
 from django.forms import inlineformset_factory
 from django.views import generic
 from django.views import View
-from django.views.generic.edit import CreateView, UpdateView, DeleteView
+from django.views.generic.edit import UpdateView, DeleteView
 from django.contrib import messages
 from ..models import (
     Application,
@@ -54,14 +53,17 @@ from ..models import (
     FilesystemExport,
     MountPoint,
     FilesystemImpl,
-    Role,
     ClusterPartition,
     VirtualSubnet,
-    Task,
     User,
     ContainerRegistry,
 )
 from ..serializers import ClusterSerializer
+from ..permissions import (
+    ClusterAdminRequiredMixin,
+    filter_clusters_for_user,
+    is_cluster_admin,
+)
 from ..forms import ClusterForm, ClusterMountPointForm, ClusterPartitionForm, ContainerRegistryForm
 from ..cluster_manager import cloud_info, c2, utils
 from ..cluster_manager.clusterinfo import ClusterInfo
@@ -74,17 +76,14 @@ import secrets
 
 logger = logging.getLogger(__name__)
 
+
+_clusters_for_user = filter_clusters_for_user
+
 class ClusterPartitionDeleteView(LoginRequiredMixin, View):
     def post(self, request, *args, **kwargs):
         user = request.user
         try:
-            is_admin = bool(getattr(user, "is_authenticated", False)) and (
-                bool(getattr(user, "is_superuser", False))
-                or (
-                    callable(getattr(user, "has_admin_role", None))
-                    and bool(user.has_admin_role())
-                )
-            )
+            is_admin = is_cluster_admin(user)
         except Exception:
             logger.exception("Failed to verify permissions for partition deletion")
             return JsonResponse(
@@ -123,7 +122,7 @@ class ClusterListView(LoginRequiredMixin, generic.ListView):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        if self.request.user.has_admin_role():
+        if is_cluster_admin(self.request.user):
             return qs
         wanted_items = set()
         for cluster in qs:
@@ -140,9 +139,7 @@ class ClusterListView(LoginRequiredMixin, generic.ListView):
             if cluster.status in ["c", "i", "t"]:
                 loading = 1
                 break
-        admin_view = 0
-        if self.request.user.has_admin_role():
-            admin_view = 1
+        admin_view = 1 if is_cluster_admin(self.request.user) else 0
         context = super().get_context_data(*args, **kwargs)
         context["loading"] = loading
         context["admin_view"] = admin_view
@@ -156,10 +153,11 @@ class ClusterDetailView(LoginRequiredMixin, generic.DetailView):
     model = Cluster
     template_name = "cluster/detail.html"
 
+    def get_queryset(self):
+        return _clusters_for_user(super().get_queryset(), self.request.user)
+
     def get_context_data(self, **kwargs):
-        admin_view = 0
-        if self.request.user.has_admin_role():
-            admin_view = 1
+        admin_view = 1 if is_cluster_admin(self.request.user) else 0
         context = super().get_context_data(**kwargs)
         context["navtab"] = "cluster"
         context["admin_view"] = admin_view
@@ -168,32 +166,48 @@ class ClusterDetailView(LoginRequiredMixin, generic.DetailView):
         #     ClusterInstanceType.objects.filter(cluster=self.kwargs['pk'])
         return context
 
-class ClusterCreateView(LoginRequiredMixin, CreateView):
-    """Custom CreateView for Cluster model"""
+class ClusterCreateView(ClusterAdminRequiredMixin, generic.View):
+    """Custom view to create a new Cluster record."""
 
-    def get(self, request, *args, **kwargs):
+    def handle_no_permission(self):
+        if not self.request.user.is_authenticated:
+            return redirect_to_login(reverse("clusters"))
+        return super().handle_no_permission()
+
+    def post(self, request, *args, **kwargs):
         # Check if there are any credentials available
-        credentials = Credential.objects.filter(owner=self.request.user)
+        credential = Credential.objects.filter(owner=request.user).first()
 
-        if credentials.exists():
+        if credential is not None:
             # Create a new cluster with default values
             cluster = Cluster(
-                cloud_credential=credentials.first(),
-                name="cluster", 
+                cloud_credential=credential,
+                name="cluster",
                 owner=request.user,
                 status="n",
                 spackdir="/opt/cluster/spack",
-                num_login_nodes=1)
+                num_login_nodes=1,
+            )
 
             cluster.save()
 
-            return redirect('backend-create-cluster', pk=cluster.pk)
+            BackendAsyncView.start_background_task(
+                request.user,
+                "Create Cluster",
+                BackendCreateCluster().cmd,
+                cluster,
+                cluster.cloud_credential.detail,
+            )
+            return redirect("cluster-update", pk=cluster.pk)
         else:
             # Redirect to the credentials creation page with a message
-            messages.error(self.request, "Please create a credential before creating a cluster.")
-            return redirect('credentials')  # Adjust to your credential creation view name
+            messages.error(
+                self.request,
+                "Please create a credential before creating a cluster.",
+            )
+            return redirect("credentials")  # Adjust to your credential creation view name
 
-class ClusterUpdateView(LoginRequiredMixin, UpdateView):
+class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
     """Custom UpdateView for Cluster model"""
 
     model = Cluster
@@ -314,13 +328,7 @@ class ClusterUpdateView(LoginRequiredMixin, UpdateView):
         return FormClass(instance=self.object, **kwargs)
 
     def get_success_url(self):
-        logger.info(f"Current cluster state { self.object.cloud_state }")
-        if self.object.cloud_state == "m":
-            # Perform live cluster reconfiguration
-            return reverse("backend-reconfigure-cluster", kwargs={"pk": self.object.pk})
-        elif self.object.cloud_state == "nm":
-            # Perform live cluster reconfiguration
-            return reverse("backend-start-cluster", kwargs={"pk": self.object.pk})
+        return reverse("cluster-detail", kwargs={"pk": self.object.pk})
 
     def _get_region_info(self):
         if not hasattr(self, "region_info"):
@@ -743,10 +751,27 @@ class ClusterUpdateView(LoginRequiredMixin, UpdateView):
                     f"({mp.export.filesystem.cloud_zone}) than the cluster!",
                 )
 
-        return super().form_valid(form)
+        response = super().form_valid(form)
+        logger.info("Current cluster state %s", self.object.cloud_state)
+        if self.object.cloud_state == "m":
+            BackendAsyncView.start_background_task(
+                self.request.user,
+                "Live Reconfigure the Cluster",
+                BackendReconfigureCluster().cmd,
+                self.object,
+            )
+        elif self.object.cloud_state == "nm":
+            BackendAsyncView.start_background_task(
+                self.request.user,
+                "Start Cluster",
+                BackendStartCluster().cmd,
+                self.object,
+                self.object.cloud_credential.detail,
+            )
+        return response
 
 
-class ClusterDeleteView(LoginRequiredMixin, DeleteView):
+class ClusterDeleteView(ClusterAdminRequiredMixin, DeleteView):
     """Custom DeleteView for Cluster model"""
 
     model = Cluster
@@ -763,7 +788,7 @@ class ClusterDeleteView(LoginRequiredMixin, DeleteView):
         return reverse("clusters")
 
 
-class ClusterDestroyView(LoginRequiredMixin, generic.DetailView):
+class ClusterDestroyView(ClusterAdminRequiredMixin, generic.DetailView):
     """Custom View to confirm Cluster destroy"""
 
     model = Cluster
@@ -779,7 +804,7 @@ class ClusterDestroyView(LoginRequiredMixin, generic.DetailView):
         return context
 
 
-class ClusterCostView(LoginRequiredMixin, generic.DetailView):
+class ClusterCostView(ClusterAdminRequiredMixin, generic.DetailView):
     """Custom view for a cluster's cost analysis"""
 
     model = Cluster
@@ -814,7 +839,7 @@ class ClusterCostView(LoginRequiredMixin, generic.DetailView):
         return context
 
 
-class ClusterLogFileView(LoginRequiredMixin, StreamingFileView):
+class ClusterLogFileView(ClusterAdminRequiredMixin, StreamingFileView):
     """View for cluster provisioning logs"""
 
     bucket = utils.load_config()["server"]["gcs_bucket"]
@@ -873,7 +898,7 @@ class ClusterLogFileView(LoginRequiredMixin, StreamingFileView):
         return self._create_file_info_object(entry, *extra_args)
 
 
-class ClusterLogView(LoginRequiredMixin, generic.DetailView):
+class ClusterLogView(ClusterAdminRequiredMixin, generic.DetailView):
     """View to display cluster log files"""
 
     model = Cluster
@@ -889,12 +914,13 @@ class ClusterLogView(LoginRequiredMixin, generic.DetailView):
         return context
 
 
-class ClusterCostExportView(LoginRequiredMixin, generic.DetailView):
+class ClusterCostExportView(ClusterAdminRequiredMixin, generic.DetailView):
     """Export raw cost data per cluster as CSV"""
 
     model = Cluster
 
     def get(self, request, *args, **kwargs):
+        cluster = self.get_object()
         response = HttpResponse(content_type="text/csv")
         writer = csv.writer(response)
         writer.writerow(["Job ID", "User", "Application", "Partition",
@@ -902,7 +928,7 @@ class ClusterCostExportView(LoginRequiredMixin, generic.DetailView):
                          "Node Price (per hour)", "Job Cost"])
 
         for job in Job.objects.filter(
-                cluster=self.kwargs["pk"]).values_list("id", "user__username",
+                cluster=cluster).values_list("id", "user__username",
                 "application__name", "partition__name", "number_of_nodes",
                 "ranks_per_node", "runtime", "node_price", "job_cost"):
             writer.writerow(job)
@@ -914,23 +940,17 @@ class ClusterCostExportView(LoginRequiredMixin, generic.DetailView):
 # For APIs
 
 
-class ClusterViewSet(viewsets.ModelViewSet):
-    """Custom ModelViewSet for Cluster model"""
+class ClusterViewSet(viewsets.ReadOnlyModelViewSet):
+    """Custom ReadOnlyModelViewSet for Cluster model"""
 
     permission_classes = (IsAuthenticated,)
     # queryset = Cluster.objects.all().order_by('name')
     serializer_class = ClusterSerializer
 
     def get_queryset(self):
-        # cluster admins can see all the clusters
-        if Role.CLUSTERADMIN in [x.id for x in self.request.user.roles.all()]:
-            queryset = Cluster.objects.all().order_by("name")
-        # ordinary user can only see clusters authorised to use
-        else:
-            queryset = Cluster.objects.filter(
-                authorised_users__id=self.request.user.id
-            ).order_by("name")
-        return queryset
+        return _clusters_for_user(
+            Cluster.objects.all(), self.request.user
+        ).order_by("name")
 
     @action(methods=["get"], detail=True, permission_classes=[IsAuthenticated])
     def get_users(self, request, unused_pk):
@@ -984,9 +1004,17 @@ class InstancePricingViewSet(viewsets.ViewSet):
 
     permission_classes = (IsAuthenticated,)
     authentication_classes = [SessionAuthentication, TokenAuthentication]
+    lookup_value_regex = r"\d+"
 
     def retrieve(self, request, pk=None):
-        partition = get_object_or_404(ClusterPartition, pk=pk)
+        partition = get_object_or_404(
+            ClusterPartition.objects.filter(
+                cluster__in=_clusters_for_user(
+                    Cluster.objects.all(), request.user
+                )
+            ),
+            pk=pk,
+        )
         instance_type = partition.machine_type
         cluster = partition.cluster
 
@@ -1006,6 +1034,17 @@ class InstancePricingViewSet(viewsets.ViewSet):
         return JsonResponse({})
 
 
+def _get_query_cluster_or_404(request):
+    try:
+        cluster_id = int(request.query_params.get("cluster", -1))
+    except (TypeError, ValueError):
+        cluster_id = -1
+    return get_object_or_404(
+        _clusters_for_user(Cluster.objects.all(), request.user),
+        pk=cluster_id,
+    )
+
+
 class InstanceAvailabilityViewSet(viewsets.ViewSet):
     """ModelviewSet providing GCP instance availability across locations"""
 
@@ -1013,9 +1052,7 @@ class InstanceAvailabilityViewSet(viewsets.ViewSet):
     authentication_classes = [SessionAuthentication, TokenAuthentication]
 
     def retrieve(self, request, pk=None):
-        cluster = get_object_or_404(
-            Cluster, pk=request.query_params.get("cluster", -1)
-        )
+        cluster = _get_query_cluster_or_404(request)
         region = request.query_params.get("region", None)
         zone = request.query_params.get("zone", None)
 
@@ -1038,9 +1075,7 @@ class InstanceAvailabilityViewSet(viewsets.ViewSet):
         return JsonResponse({})
 
     def list(self, request):
-        cluster = get_object_or_404(
-            Cluster, pk=request.query_params.get("cluster", -1)
-        )
+        cluster = _get_query_cluster_or_404(request)
         region = request.query_params.get("region", None)
         zone = request.query_params.get("zone", None)
 
@@ -1076,9 +1111,7 @@ class DiskAvailabilityViewSet(viewsets.ViewSet):
     authentication_classes = [SessionAuthentication, TokenAuthentication]
 
     def list(self, request):
-        cluster = get_object_or_404(
-            Cluster, pk=request.query_params.get("cluster", -1)
-        )
+        cluster = _get_query_cluster_or_404(request)
         region = request.query_params.get("region", None)
         zone = request.query_params.get("zone", None)
 
@@ -1122,12 +1155,15 @@ class BackendCreateCluster(BackendAsyncView):
         ci = ClusterInfo(cluster)
         ci.prepare(creds)
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("cluster-update", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_access_to_cluster(request.user, pk)
 
         args = await self.get_orm(pk)
         await self.create_task("Create Cluster", *args)
@@ -1148,12 +1184,15 @@ class BackendReconfigureCluster(BackendAsyncView):
         ci = ClusterInfo(cluster)
         ci.reconfigure_cluster()
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("cluster-detail", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_access_to_cluster(request.user, pk)
 
         args = await self.get_orm(pk)
         await self.create_task("Live Reconfigure the Cluster", *args)
@@ -1175,12 +1214,15 @@ class BackendStartCluster(BackendAsyncView):
         ci = ClusterInfo(cluster)
         ci.start_cluster(creds)
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("cluster-detail", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_access_to_cluster(request.user, pk)
 
         args = await self.get_orm(pk)
         await self.create_task("Start Cluster", *args)
@@ -1205,8 +1247,11 @@ class BackendDestroyCluster(BackendAsyncView):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("cluster-destroy", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_access_to_cluster(request.user, pk)
 
         args = await self.get_orm(pk)
         await self.create_task("Destroy Cluster", *args)
@@ -1215,10 +1260,17 @@ class BackendDestroyCluster(BackendAsyncView):
         )
 
 
-class BackendSyncCluster(LoginRequiredMixin, generic.View):
+class BackendSyncCluster(ClusterAdminRequiredMixin, generic.View):
     """Backend handler for cluster syncing"""
 
-    def get(self, request, pk, *args, **kwargs):
+    def handle_no_permission(self):
+        if not self.request.user.is_authenticated:
+            return redirect_to_login(
+                reverse("cluster-detail", kwargs={"pk": self.kwargs["pk"]})
+            )
+        return super().handle_no_permission()
+
+    def post(self, request, pk, *args, **kwargs):
         def response(message):
             logger.info("Received SYNC Complete: %s", message)
             if message.get("cluster_id") != pk:
@@ -1233,7 +1285,9 @@ class BackendSyncCluster(LoginRequiredMixin, generic.View):
             cluster.save()
             return True
 
-        cluster = get_object_or_404(Cluster, pk=pk)
+        cluster = get_object_or_404(
+            _clusters_for_user(Cluster.objects.all(), request.user), pk=pk
+        )
         cluster.status = "i"
         cluster.save()
         c2.send_command(pk, "SYNC", data={}, on_response=response)
@@ -1255,7 +1309,9 @@ class BackendClusterStatus(LoginRequiredMixin, generic.View):
         This handles GET request with parameter pk.
         for example: /backend/cluster-status/50
         """
-        cluster = get_object_or_404(Cluster, pk=pk)
+        cluster = get_object_or_404(
+            _clusters_for_user(Cluster.objects.all(), request.user), pk=pk
+        )
         logger.info(f"Current cluster {pk} status: {cluster.status}")
 
         payload = {"status": cluster.status}
@@ -1275,138 +1331,24 @@ class BackendClusterStatus(LoginRequiredMixin, generic.View):
 class BackendAuthUserGCP(BackendAsyncView):
     """Backend handler to authorise GCP users on the cluster"""
 
-    @sync_to_async
-    def get_orm(self, cluster_id):
-        cluster = Cluster.objects.get(pk=cluster_id)
-        return cluster
-
-    def cmd(self, task_id, token, cluster, username):
-        # from ..cluster_manager.update_cluster import auth_user_gcloud
-        # auth_user_gcloud(cluster, token, username, task_id)
-        raise NotImplementedError()
-
-    async def get(self, request, pk):
-        """this will invoke the background tasks and return immediately"""
+    async def post(self, request, pk):
+        """Return 501 after verifying authentication and cluster access."""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
-        await self.test_user_access_to_cluster(request.user, pk)
-
-        cluster = await self.get_orm(pk)
-        record = await self.create_task(
-            "Auth User GCP", cluster, request.user.username
-        )
-        return JsonResponse({"taskid": record.id})
-
-
-class BackendAuthUserGCP2(LoginRequiredMixin, generic.View):
-    """Handler for stage 2 of the GCP user auth process"""
-
-    # Process - A "GET" to get started from user's browser
-    #     This will send a C2 command to cluster to start the process
-    #     Cluster will then respond with a URL for user to visit
-    #     We use the 'Task' DB entry to inform client browser of new URL
-    #     Client POSTs back to this class the verify key
-    #     We use C2 to UPDATE to send to cluster
-    #     We get an ACK back from cluster, and delete the Task
-    #     Google side should update browser message to show completion
-
-    def get(self, request, pk):
-        cluster = get_object_or_404(Cluster, pk=pk)
-        user = request.user
-
-        try:
-            user_uid = user.socialaccount_set.first().uid
-        except AttributeError:
-            # User doesn't have a Google SocialAccount.
-            messages.error(
-                request,
-                "You are not signed in with a Google Account. This is required",
-            )
-            return HttpResponseRedirect(
+            return redirect_to_login(
                 reverse("user-gcp-auth", kwargs={"pk": pk})
             )
-
-        logger.info(
-            "Beginning User GCS authorization process for %s on %s",
-            user,
-            cluster.name,
-        )
-        task = Task.objects.create(
-            owner=user,
-            title="Auth User GCP",
-            data={"status": "Contacting Cluster"},
-        )
-        task.save()
-
-        cluster_id = cluster.id
-        cluster_name = cluster.name
-        task_id = task.id
-
-        def callback(message):
-            logger.info(
-                "GCS Auth Status message received from cluster %s: %s",
-                cluster_name,
-                message["status"],
-            )
-            task = Task.objects.get(pk=task_id)
-            task.data.update(message)
-            task.save()
-            if "exit_status" in message:
-                logger.info(
-                    "Final result from cluster %s for user auth to GCS was "
-                    "status code %s",
-                    cluster_name,
-                    message["exit_status"],
-                )
-                task.delete()
-
-        message_data = {
-            "login_uid": user_uid,
-        }
-        comm_id = c2.send_command(
-            cluster_id,
-            "REGISTER_USER_GCS",
-            on_response=callback,
-            data=message_data,
-        )
-        task.data["comm_id"] = comm_id
-        task.save()
-
-        return JsonResponse({"taskid": task_id})
-
-    def post(self, request, pk):
-        cluster = get_object_or_404(Cluster, pk=pk)
-
-        try:
-            logger.debug("Received POST from browser for GCS Auth.")
-            task_id = request.POST["task_id"]
-            task = get_object_or_404(Task, pk=task_id)
-            comm_id = request.POST["comm_id"]
-
-            verify_key = request.POST["verify_key"]
-
-            if task.data.get("ackid", None) != comm_id:
-                logger.error(
-                    "Ack ID mismatch: expected %s, received %s",
-                    task.data.get("ackid", None),
-                    comm_id,
-                )
-                return HttpResponseNotFound()
-
-            c2.send_update(cluster.id, comm_id, data={"verify_key": verify_key})
-
-        except KeyError as ke:
-            logger.error("Missing POST data", exc_info=ke)
-            return HttpResponseNotFound()
-        return JsonResponse({})
+        await self.test_user_access_to_cluster(request.user, pk)
+        return JsonResponse({"error": "Not implemented"}, status=501)
 
 
 class AuthUserGCP(LoginRequiredMixin, generic.View):
     """A view keep interactive watch on adding a user's GCS auth creds"""
 
     def get(self, request, pk):
-        cluster = Cluster.objects.get(pk=pk)
+        cluster = get_object_or_404(
+            _clusters_for_user(Cluster.objects.all(), request.user), pk=pk
+        )
         return render(
             request,
             "cluster/user_auth_gcp.html",

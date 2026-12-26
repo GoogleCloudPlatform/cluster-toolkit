@@ -1,5 +1,5 @@
 /**
- * Copyright 2026 "Google LLC"
+ * Copyright 2026 Google LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,7 +19,7 @@
 import { refreshTableData, startAutoRefresh } from "/static/js/views/shared/filter_and_refresh.js";
 
 export function refreshContainers(registryId) {
-    fetch(`/registry/${registryId}/containers/`)
+    fetch(`/registry/${encodeURIComponent(registryId)}/containers/`)
         .then(response => response.text())
         .then(html => {
             document.getElementById("image-list").innerHTML = html;

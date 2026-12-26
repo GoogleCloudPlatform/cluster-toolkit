@@ -30,6 +30,11 @@ const (
 
 	healthValidationPathKey = "health_validation_path"
 
+	// checkConfigName is the health-validation configuration file the plugin
+	// passes with --config. It is installed next to the plugin config and
+	// only disables checks; the plugin does not parse it.
+	checkConfigName = "dsx-hv-plugin.health-validation.yaml"
+
 	// maxPluginConfigBytes caps the plugin config size so a corrupt file
 	// cannot exhaust memory.
 	maxPluginConfigBytes = 64 << 10
@@ -93,6 +98,35 @@ func loadPluginConfig(configPath string) (string, error) {
 		return "", fmt.Errorf("invalid plugin config: health_validation_path must be an absolute path: %s", quoteString(path))
 	}
 	return path, nil
+}
+
+// verifyCheckConfig checks that path is a regular file the plugin can read,
+// so health-validation is not started with a --config it cannot open.
+// health-validation validates the contents.
+func verifyCheckConfig(path string) error {
+	// Stat and Open return *os.PathError; format just the underlying cause
+	// so the diagnostic keeps its prefix without repeating the path.
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("health-validation config not found at %s: stat: %v", path, pathErrorCause(err))
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("health-validation config not found at %s: not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("health-validation config not found at %s: open: %v", path, pathErrorCause(err))
+	}
+	_ = f.Close()
+	return nil
+}
+
+func pathErrorCause(err error) error {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) && pathErr.Err != nil {
+		return pathErr.Err
+	}
+	return err
 }
 
 // verifyHealthValidationBinary checks that path resolves to an existing,

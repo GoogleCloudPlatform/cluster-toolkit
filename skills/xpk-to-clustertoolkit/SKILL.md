@@ -23,7 +23,7 @@ metadata:
   author: GoogleCloudPlatform
   status: experimental
   domain: migration
-allowed-tools: Bash(python3:*) Bash(./gcluster explain:*) Bash(./gcluster expand:*) Bash(gcluster explain:*) Bash(gcluster expand:*) Bash(kubectl get:*) Bash(kubectl describe:*) Bash(cat:*) Bash(ls:*) Bash(find:*) Bash(git status:*)
+allowed-tools: Bash(python3 skills/xpk-to-clustertoolkit/scripts/parse_xpk_to_gcluster.py:*) Bash(python3 .agents/skills/xpk-to-clustertoolkit/scripts/parse_xpk_to_gcluster.py:*) Bash(python3 .claude/skills/xpk-to-clustertoolkit/scripts/parse_xpk_to_gcluster.py:*) Bash(./gcluster explain:*) Bash(./gcluster expand:*) Bash(gcluster explain:*) Bash(gcluster expand:*) Bash(kubectl get:*) Bash(kubectl describe:*) Bash(git status:*)
 ---
 
 > [!WARNING]

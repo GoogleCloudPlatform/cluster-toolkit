@@ -25,12 +25,14 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/modulewriter"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 )
@@ -142,7 +144,10 @@ func RandomString(length int) (string, error) {
 // TODO: verify kind fully by auto-detecting type from group directory
 func ValidateDeploymentDirectory(groups []config.Group, deploymentRoot string) error {
 	for _, group := range groups {
-		groupPath := filepath.Join(deploymentRoot, string(group.Name))
+		groupPath, err := modulewriter.GroupDir(deploymentRoot, group.Name)
+		if err != nil {
+			return fmt.Errorf("improper deployment: %w", err)
+		}
 		if isDir, _ := DirInfo(groupPath); !isDir {
 			return fmt.Errorf("improper deployment: %s is not a directory for group %s", groupPath, group.Name)
 		}
@@ -270,12 +275,33 @@ var PromptYesNo = func(prompt string) bool {
 	return promptYesNo(os.Stdin, prompt)
 }
 
+// PromptYesNoDefaultNo prompts the user with a yes/no question defaulting to 'no' ([y/N]).
+// It returns true only for 'y' or 'yes', and false for 'n', 'no', an empty line (Enter),
+// or if standard input ends or fails before a valid answer.
+var PromptYesNoDefaultNo = func(prompt string) bool {
+	return promptYesNoDefaultNo(os.Stdin, prompt)
+}
+
 func promptYesNo(in io.Reader, prompt string) bool {
+	return promptYesNoWithDefault(in, os.Stdout, prompt, true)
+}
+
+func promptYesNoDefaultNo(in io.Reader, prompt string) bool {
+	return promptYesNoWithDefault(in, os.Stdout, prompt, false)
+}
+
+func promptYesNoWithDefault(in io.Reader, out io.Writer, prompt string, defaultYes bool) bool {
+	suffix := "[Y/n]"
+	hint := "Invalid input. Please enter 'Y' or 'n'."
+	if !defaultYes {
+		suffix = "[y/N]"
+		hint = "Invalid input. Please enter 'y' or 'N'."
+	}
 	for {
-		fmt.Printf("%s [Y/n]: ", prompt)
+		_, _ = fmt.Fprintf(out, "%s %s: ", prompt, suffix)
 		line, err := readLine(in)
 		if err != nil && !errors.Is(err, io.EOF) {
-			fmt.Println()
+			_, _ = fmt.Fprintln(out)
 			logging.Warn("Could not read standard input (%v); answering 'no'.", err)
 			return false
 		}
@@ -287,15 +313,15 @@ func promptYesNo(in io.Reader, prompt string) bool {
 			return false
 		case "":
 			if err == nil {
-				return true
+				return defaultYes
 			}
 		}
 		if err != nil {
-			fmt.Println()
+			_, _ = fmt.Fprintln(out)
 			logging.Warn("No answer on standard input (it is closed or ended); answering 'no'.")
 			return false
 		}
-		fmt.Println("Invalid input. Please enter 'Y' or 'n'.")
+		_, _ = fmt.Fprintln(out, hint)
 	}
 }
 
@@ -324,14 +350,41 @@ func readLine(r io.Reader) (string, error) {
 	return string(line), io.ErrNoProgress
 }
 
-// ExtractRegion extracts the region from a location (region or zone).
+// regionSubpattern matches a GCP region: two or more dash-separated letter segments,
+// the last of which ends in digits: us-central1, northamerica-northeast1, or sovereign
+// regions such as u-france-east1. At least one hyphen is required so single-segment
+// tokens such as predefined dual-regions (nam4) or machine families (n2, e2) never match.
+const regionSubpattern = `[a-z]+(?:-[a-z]+)+[0-9]+`
+
+// regionPattern matches a GCP region.
+var regionPattern = regexp.MustCompile(`(?i)^` + regionSubpattern + `$`)
+
+// zonePattern matches a GCP zone and captures its region.
+//
+// A zone is a region plus a dash and a suffix that starts and ends with a letter:
+// "a" in us-central1-a, or "ai1a" in AI zones such as us-central1-ai1a.
+// Because a region always ends in a digit and a zone suffix always ends in a letter,
+// regions never match this pattern.
+var zonePattern = regexp.MustCompile(`(?i)^(` + regionSubpattern + `)-[a-z](?:[a-z0-9]*[a-z])?$`)
+
+// ExtractRegion extracts the region from a location (region or zone). Zones are
+// mapped to their region; any other input (including regions) is returned unchanged.
 func ExtractRegion(location string) string {
-	parts := strings.Split(location, "-")
-	if len(parts) == 3 {
-		// likely a zone, return region (first two parts)
-		return parts[0] + "-" + parts[1]
+	if m := zonePattern.FindStringSubmatch(location); m != nil {
+		return m[1]
 	}
 	return location
+}
+
+// IsZone reports whether location is a GCP zone rather than a region.
+func IsZone(location string) bool {
+	return zonePattern.MatchString(location)
+}
+
+// IsRegion reports whether location is a GCP region (not a zone, multi-region, or
+// predefined dual-region).
+func IsRegion(location string) bool {
+	return regionPattern.MatchString(location)
 }
 
 // ExecuteCommandWithTimeout executes a shell command but forcibly kills the
@@ -351,4 +404,44 @@ func HandleExecError(result CommandResult, cmdName string, timeoutMsg string) er
 		}
 	}
 	return nil
+}
+
+const maxSanitizedErrorBytes = 4096
+
+var (
+	authBearerHeaderPattern = regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)\S+`)
+	bearerTokenPattern      = regexp.MustCompile(`(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}`)
+)
+
+// RedactErrorText redacts Bearer tokens without truncating so callers that classify
+// subprocess stderr never lose trailing error markers.
+func RedactErrorText(s string) string {
+	s = authBearerHeaderPattern.ReplaceAllString(s, "${1}[REDACTED]")
+	return bearerTokenPattern.ReplaceAllString(s, "${1}[REDACTED]")
+}
+
+// SanitizeErrorText redacts Bearer tokens and caps overly long error text so displayed
+// subprocess stderr or HTTP error bodies do not leak credentials or flood CLI output.
+func SanitizeErrorText(s string) string {
+	s = RedactErrorText(s)
+	if len(s) <= maxSanitizedErrorBytes {
+		return s
+	}
+	cut := maxSanitizedErrorBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "... (truncated)"
+}
+
+// CmdErrorText returns the most informative failure text from a subprocess result,
+// preferring stderr over execution error and falling back to the exit code.
+func CmdErrorText(res CommandResult) string {
+	if strings.TrimSpace(res.Stderr) != "" {
+		return RedactErrorText(res.Stderr)
+	}
+	if res.Err != nil {
+		return RedactErrorText(res.Err.Error())
+	}
+	return fmt.Sprintf("exit code %d", res.ExitCode)
 }

@@ -15,6 +15,7 @@
 import asyncio
 import functools
 import logging
+import threading
 
 from asgiref.sync import sync_to_async
 from django.core import exceptions
@@ -26,17 +27,25 @@ from rest_framework.authentication import TokenAuthentication
 from rest_framework.authtoken.models import Token
 from rest_framework.permissions import IsAuthenticated
 
-from ..models import Cluster, Role, Task
+from ..models import Cluster, Task
+from ..permissions import is_cluster_admin
 from ..serializers import TaskSerializer
 
 logger = logging.getLogger(__name__)
 
 
-class RunningTasksViewSet(viewsets.ModelViewSet):
+class RunningTasksViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = (IsAuthenticated,)
-    queryset = Task.objects.all()
     serializer_class = TaskSerializer
     authentication_classes = [SessionAuthentication, TokenAuthentication]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not getattr(user, "is_authenticated", False):
+            return Task.objects.none()
+        if is_cluster_admin(user):
+            return Task.objects.all()
+        return Task.objects.filter(owner=user)
 
 
 def _consume_task(record, task):
@@ -62,13 +71,26 @@ class BackendAsyncView(generic.View):
 
     @sync_to_async
     def test_user_access_to_cluster(self, user, cluster_id):
-        cluster = Cluster.objects.get(pk=cluster_id)
-        if user not in cluster.authorised_users.all():
+        if not getattr(user, "is_authenticated", False):
+            raise exceptions.PermissionDenied
+        if is_cluster_admin(user):
+            return
+        if not Cluster.objects.filter(
+            pk=cluster_id, authorised_users=user
+        ).exists():
             raise exceptions.PermissionDenied
 
     @sync_to_async
     def test_user_is_cluster_admin(self, user):
-        if Role.CLUSTERADMIN not in [x.id for x in user.roles.all()]:
+        if not is_cluster_admin(user):
+            raise exceptions.PermissionDenied
+
+    @sync_to_async
+    def test_user_is_superuser(self, user):
+        if not (
+            getattr(user, "is_authenticated", False)
+            and bool(getattr(user, "is_superuser", False))
+        ):
             raise exceptions.PermissionDenied
 
     @sync_to_async
@@ -80,7 +102,7 @@ class BackendAsyncView(generic.View):
 
     @sync_to_async
     def get_user_token(self, user):
-        token = Token.objects.get(user=user)
+        token, _ = Token.objects.get_or_create(user=user)
         return token.key
 
     @sync_to_async
@@ -98,6 +120,55 @@ class BackendAsyncView(generic.View):
 
     async def _cmd(self, *args, **kwargs):
         await sync_to_async(self.cmd, thread_sensitive=False)(*args, **kwargs)
+
+    @staticmethod
+    def start_background_task(user, title, cmd, *args, task_data=None, **kwargs):
+        """Create a Task record and run cmd in a background thread."""
+        logger.info("Creating task %s", title)
+        token_obj, _ = Token.objects.get_or_create(user=user)
+        token = token_obj.key
+        record = Task.objects.create(
+            owner=user, title=title, data=task_data or {}
+        )
+
+        def _runner():
+            try:
+                cmd(record.pk, token, *args, **kwargs)
+            except Exception:  # pylint: disable=broad-except
+                logger.exception("Task %s failed.", title)
+            finally:
+                try:
+                    from django.db import close_old_connections  # pylint: disable=import-outside-toplevel
+
+                    close_old_connections()
+                except Exception:  # pylint: disable=broad-except
+                    logger.debug(
+                        "Failed to close old DB connections.", exc_info=True
+                    )
+                try:
+                    record.delete()
+                except Exception:  # pylint: disable=broad-except
+                    logger.exception(
+                        "Failed to delete task record %d-%s.",
+                        record.id,
+                        record.title,
+                    )
+                try:
+                    from django.db import connection  # pylint: disable=import-outside-toplevel
+
+                    connection.close()
+                except Exception:  # pylint: disable=broad-except
+                    logger.debug(
+                        "Failed to close DB connection.", exc_info=True
+                    )
+
+        thread = threading.Thread(
+            target=_runner, name=f"ofe-task-{record.pk}", daemon=True
+        )
+        from django.db import transaction  # pylint: disable=import-outside-toplevel
+
+        transaction.on_commit(thread.start)
+        return record
 
     async def create_task(self, title, *args, **kwargs):
         logger.info("Creating task %s", title)

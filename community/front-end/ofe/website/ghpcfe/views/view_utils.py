@@ -122,12 +122,14 @@ class StreamingFileView(generic.base.View):
         try:
             file_info = self.get_file_info()
             if file_info.exists():
-                return FileResponse(
+                response = FileResponse(
                     file_info.open(),
                     filename=file_info.get_filename(),
                     as_attachment=False,
-                    content_type="text/plain",
+                    content_type="text/plain; charset=utf-8",
                 )
+                response["X-Content-Type-Options"] = "nosniff"
+                return response
             return HttpResponseNotFound("Log file does not exist")
 
         # Not a lot we can do, regardless of error type, so just report back
@@ -299,7 +301,12 @@ class RegistryDataHelper:
     def normalize_image(image_str):
         if not image_str:
             return ""
-        return image_str.split("@")[0].split(":")[0]
+        ref = image_str.split("://", 1)[-1].split("@", 1)[0]
+        last_colon = ref.rfind(":")
+        last_slash = ref.rfind("/")
+        if last_colon > last_slash:
+            return ref[:last_colon]
+        return ref
 
     @staticmethod
     def match_artifact(build_dest, artifact_uri):

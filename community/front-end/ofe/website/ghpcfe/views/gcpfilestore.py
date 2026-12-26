@@ -14,7 +14,6 @@
 """ gcpfilestore.py """
 
 from django.shortcuts import get_object_or_404
-from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.views import generic
@@ -26,10 +25,13 @@ from ..models import (
     FilesystemExport,
 )
 from ..forms import FilestoreForm
+from ..permissions import SuperUserRequiredMixin
+from .asyncview import BackendAsyncView
+from .filesystems import BackendCreateFilesystem, BackendUpdateFilesystem
 
 
 # detail views
-class GCPFilestoreFilesystemDetailView(LoginRequiredMixin, generic.DetailView):
+class GCPFilestoreFilesystemDetailView(SuperUserRequiredMixin, generic.DetailView):
     """Custom DetailView for Filestore  model"""
 
     model = GCPFilestoreFilesystem
@@ -45,7 +47,7 @@ class GCPFilestoreFilesystemDetailView(LoginRequiredMixin, generic.DetailView):
         return context
 
 
-class GCPFilestoreFilesystemUpdateView(UpdateView):
+class GCPFilestoreFilesystemUpdateView(SuperUserRequiredMixin, UpdateView):
     """Custom UpdateView for Filestore model"""
 
     model = GCPFilestoreFilesystem
@@ -53,9 +55,7 @@ class GCPFilestoreFilesystemUpdateView(UpdateView):
     form_class = FilestoreForm
 
     def get_success_url(self):
-        return reverse(
-            "backend-filesystem-update-files", kwargs={"pk": self.object.pk}
-        )
+        return reverse("fs-detail", kwargs={"pk": self.object.pk})
 
     def get_initial(self):
         return {"share_name": self.get_object().exports.first().export_name}
@@ -67,9 +67,15 @@ class GCPFilestoreFilesystemUpdateView(UpdateView):
         self.object.save()
 
         export = self.object.exports.first()
-        export.export_name = form.data["share_name"]
+        export.export_name = form.cleaned_data["share_name"]
         export.save()
 
+        BackendAsyncView.start_background_task(
+            self.request.user,
+            "Update Filestore TF Vars",
+            BackendUpdateFilesystem().cmd,
+            self.object,
+        )
         return HttpResponseRedirect(self.get_success_url())
 
     def get_context_data(self, **kwargs):
@@ -78,7 +84,7 @@ class GCPFilestoreFilesystemUpdateView(UpdateView):
         return context
 
 
-class GCPFilestoreFilesystemCreateView(LoginRequiredMixin, generic.CreateView):
+class GCPFilestoreFilesystemCreateView(SuperUserRequiredMixin, generic.CreateView):
     """Custom view for Filestore creation"""
 
     template_name = "filesystem/filestore_create_form.html"
@@ -111,13 +117,17 @@ class GCPFilestoreFilesystemCreateView(LoginRequiredMixin, generic.CreateView):
         self.object.save()
 
         export = FilesystemExport(
-            filesystem=self.object, export_name=form.data["share_name"]
+            filesystem=self.object,
+            export_name=form.cleaned_data["share_name"],
         )
         export.save()
+        BackendAsyncView.start_background_task(
+            self.request.user,
+            "Create Filestore",
+            BackendCreateFilesystem().cmd,
+            self.object,
+        )
         return HttpResponseRedirect(self.get_success_url())
 
     def get_success_url(self):
-        # Redirect to backend view that creates cluster files
-        return reverse(
-            "backend-filesystem-create-files", kwargs={"pk": self.object.pk}
-        )
+        return reverse("fs-detail", kwargs={"pk": self.object.pk})

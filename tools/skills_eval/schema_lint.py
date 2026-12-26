@@ -22,6 +22,10 @@ import sys
 from typing import Any, Dict, FrozenSet, List, NoReturn, Optional, Set, Tuple
 import yaml
 
+from .command_safety import validate_tool_declaration
+
+_TOOL_TOKEN_RE = re.compile(r"\s*([^\s()]+(?:\([^()]*\))?)(?=\s|$)")
+
 REPO_ROOT = str(Path(__file__).resolve().parents[2])
 NAME_REGEX = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 FRONTMATTER_REGEX = re.compile(r"^\ufeff?[ \t]*---[ \t]*\r?\n(.*?)\r?\n[ \t]*---[ \t]*(?:\r?\n(.*))?$", re.DOTALL)
@@ -277,27 +281,40 @@ def lint_eval_yaml(skill_path: str, eval_file: Optional[str] = None) -> Tuple[bo
     return True, "Valid EVAL.yaml schema"
 
 
+def _parse_allowed_tools(raw_tools: Any) -> Tuple[List[str], Optional[str]]:
+    items = [raw_tools] if isinstance(raw_tools, str) else (raw_tools if isinstance(raw_tools, list) and raw_tools else None)
+    if not items or any(not isinstance(it, str) or not it.strip() for it in items):
+        return [], "Frontmatter 'allowed-tools' must be a non-empty string or non-empty list of non-empty strings."
+    decls: List[str] = []
+    for item in items:
+        s, pos = item.strip(), 0
+        while pos < len(s):
+            m = _TOOL_TOKEN_RE.match(s, pos)
+            if not m:
+                if re.match(r"\s*[^\s()]+(?:\([^()]*\))?\s*,", s[pos:]):
+                    return [], f"Top-level ',' delimiter is not permitted in allowed-tools ('{s[pos:]}'); separate 'Bash(...)' entries with spaces or use a YAML list."
+                return [], f"Malformed entry or unbalanced parentheses in allowed-tools: '{s[pos:]}'."
+            entry, pos = m.group(1), m.end()
+            decls.append(entry)
+    return decls, None
+
+
 def lint_skill(skill_path: str, eval_file: Optional[str] = None) -> LintResult:
     """Validate skill against Cluster Toolkit specifications and invariants."""
-    skill_name, skill_md_path = os.path.basename(os.path.normpath(skill_path)), os.path.join(skill_path, "SKILL.md")
+    skill_name, skill_md_path = os.path.basename(os.path.abspath(skill_path)), os.path.join(skill_path, "SKILL.md")
     if not os.path.isfile(skill_md_path):
         return LintResult(skill_name, False, f"Missing SKILL.md in {skill_path}. Create {skill_name}/SKILL.md with valid YAML frontmatter on Line 1.")
     try:
         meta, body = parse_frontmatter(Path(skill_md_path).read_text(encoding="utf-8"))
     except Exception as e:  # noqa: BLE001
         return LintResult(skill_name, False, f"SKILL.md frontmatter parse error in {skill_path}: {e}")
+    if "allowed_read_only_commands" in meta:
+        return LintResult(skill_name, False, "Legacy frontmatter field 'allowed_read_only_commands' is no longer supported; declare read-only commands in 'allowed-tools' instead.")
     for req in REQUIRED_FRONTMATTER:
         if req not in meta or meta[req] is None or not str(meta[req]).strip():
             return LintResult(skill_name, False, f"Missing or empty required frontmatter key '{req}' in {skill_name}/SKILL.md.")
     name, desc, compat = str(meta["name"]).strip(), str(meta["description"]).strip(), meta.get("compatibility")
     status = meta.get("status") or (meta["metadata"].get("status", "stable") if isinstance(meta.get("metadata"), dict) else "stable")
-    raw_ro, raw_tools = meta.get("allowed_read_only_commands"), meta.get("allowed-tools")
-    raw_tools_list = [str(t) for t in raw_tools] if isinstance(raw_tools, list) else (re.findall(r"\w+\([^)]*\)|\S+", raw_tools) if isinstance(raw_tools, str) else [])
-    cmds = ([str(c) for c in raw_ro] if isinstance(raw_ro, list) else ([raw_ro] if isinstance(raw_ro, str) else [])) + [
-        f"Bash({sub})" if (t.startswith("Bash(") and t.endswith(")")) else t
-        for t in raw_tools_list
-        for sub in (re.split(r",\s*", t[5:-1]) if (t.startswith("Bash(") and t.endswith(")")) else [t])
-    ]
     bad_msg = next((msg for cond, msg in (
         (not (1 <= len(name) <= 64), f"Skill name length must be between 1 and 64 characters (got {len(name)})."),
         (not NAME_REGEX.match(name), f"Skill name '{name}' violates naming specification. Use lowercase alphanumeric characters and single hyphens only (e.g. 'my-skill-name')."),
@@ -313,8 +330,15 @@ def lint_skill(skill_path: str, eval_file: Optional[str] = None) -> LintResult:
             status == "experimental" and "[!WARNING]" not in (body or ""),
             f"Experimental skill '{skill_name}' must include an upfront '[!WARNING]' markdown callout in body (e.g. '> [!WARNING]\\n> This skill is experimental...').",
         ),
-    ) if cond), None) or next((msg for ok, msg in (check_command_safety(c) for c in cmds) if not ok), None)
+    ) if cond), None)
     if bad_msg:
         return LintResult(skill_name, False, bad_msg)
+    if "allowed-tools" in meta and meta["allowed-tools"] is not None:
+        decls, parse_err = _parse_allowed_tools(meta["allowed-tools"])
+        if parse_err:
+            return LintResult(skill_name, False, parse_err)
+        tool_err = next((msg for ok, msg in (validate_tool_declaration(d, skill_path=skill_path) for d in decls) if not ok), None)
+        if tool_err:
+            return LintResult(skill_name, False, tool_err)
     eval_ok, eval_msg = lint_eval_yaml(skill_path, eval_file=eval_file)
     return LintResult(skill_name, eval_ok, "Valid frontmatter and EVAL.yaml schema" if eval_ok else eval_msg)

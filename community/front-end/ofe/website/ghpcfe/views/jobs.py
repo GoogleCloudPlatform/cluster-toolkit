@@ -18,13 +18,20 @@ from decimal import Decimal
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.views import redirect_to_login
 from django.contrib import messages
-from django.http import HttpResponseRedirect
+from django.core.exceptions import PermissionDenied
+from django.http import Http404, HttpResponseRedirect
 from django.urls import reverse, reverse_lazy
 from django.views import generic
 from django.shortcuts import get_object_or_404
-from ..permissions import SuperUserRequiredMixin
-from ..models import Application, Job, Role, Cluster, ContainerJob
+from ..permissions import (
+    SuperUserRequiredMixin,
+    filter_applications_for_user,
+    filter_clusters_for_user,
+    filter_jobs_for_user,
+)
+from ..models import Application, Job, Cluster, ContainerJob
 from ..serializers import JobSerializer
 from ..forms import JobForm, ContainerJobForm
 from ..cluster_manager import c2, cloud_info, utils
@@ -34,21 +41,41 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _clusters_for_app_and_user(app, user):
+    """Return clusters where app is available and user is authorized."""
+    if app.install_loc:
+        qs = app.install_loc.clusters_using.all()
+    else:
+        qs = Cluster.objects.filter(id=app.cluster_id)
+    return filter_clusters_for_user(qs, user)
+
+
+def _build_job_form_data(user, cluster, **extra):
+    """Build JSON-serializable partition limit and quota data for job forms."""
+    partition_limits = {
+        str(partition.id): {
+            "vcpu": partition.vCPU_per_node,
+            "nodes": partition.dynamic_node_count
+            + partition.static_node_count,
+        }
+        for partition in cluster.partitions.all()
+    }
+    data = {
+        "partition_limits": partition_limits,
+        "user_quota_type": user.quota_type,
+        "user_quota_remaining": str(user.quota_remaining()),
+    }
+    data.update(extra)
+    return data
+
+
 class JobListView(LoginRequiredMixin, generic.ListView):
     """Custom ListView for Job model"""
 
     template_name = "job/list.html"
 
     def get_queryset(self):
-        jobs = Job.objects.filter(
-            user=self.request.user
-        )  # user only sees its own jobs
-        roles = []
-        for role in list(self.request.user.roles.all()):
-            roles.append(role.id)
-        if Role.CLUSTERADMIN in roles:
-            jobs = Job.objects.all()  # admin gets to see everything
-        return jobs
+        return filter_jobs_for_user(Job.objects.all(), self.request.user)
 
     def get_context_data(self, *args, **kwargs):
         loading = 0
@@ -69,6 +96,9 @@ class JobDetailView(LoginRequiredMixin, generic.DetailView):
     model = Job
     template_name = "job/detail.html"
 
+    def get_queryset(self):
+        return filter_jobs_for_user(super().get_queryset(), self.request.user)
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["navtab"] = "job"
@@ -81,20 +111,22 @@ class JobCreateView(LoginRequiredMixin, generic.ListView):
     template_name = "job/select_cluster.html"
     model = Cluster
 
+    def _get_application(self):
+        return get_object_or_404(
+            filter_applications_for_user(
+                Application.objects.all(), self.request.user
+            ),
+            pk=self.kwargs["app"],
+        )
+
     def get_queryset(self):
-        # Select clusters which are valid for this application
-        app = get_object_or_404(Application, pk=self.kwargs["app"])
-        if app.install_loc:
-            return app.install_loc.clusters_using.all()
-        else:
-            # QuerySet of just our cluster
-            return Cluster.objects.filter(id=app.cluster.id)
+        # Select clusters which are valid for this application and user
+        app = self._get_application()
+        return _clusters_for_app_and_user(app, self.request.user)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        application = Application.objects.get(pk=self.kwargs["app"])
-
-        context["application"] = application
+        context["application"] = self._get_application()
         context["navtab"] = "job"
         return context
 
@@ -113,12 +145,16 @@ class JobCreateView(LoginRequiredMixin, generic.ListView):
 
     def post(self, request, app):
         """Handle form submission to select a cluster."""
-        app = get_object_or_404(Application, pk=app)
-        cluster_id = request.POST.get("cluster")
+        raw_cluster_id = request.POST.get("cluster")
+        try:
+            cluster_id = int(raw_cluster_id)
+        except (TypeError, ValueError) as exc:
+            raise Http404("Cluster not found") from exc
+        cluster = get_object_or_404(self.get_queryset(), pk=cluster_id)
         return HttpResponseRedirect(
             reverse(
                 "job-create-2",
-                kwargs={"app": self.kwargs["app"], "cluster": cluster_id},
+                kwargs={"app": self.kwargs["app"], "cluster": cluster.pk},
             )
         )
 
@@ -128,15 +164,38 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
 
     template_name = "job/create_form.html"
 
+    def _get_authorized_app_and_cluster(self):
+        if not hasattr(self, "_authorized_app_and_cluster"):
+            application = get_object_or_404(
+                filter_applications_for_user(
+                    Application.objects.all(), self.request.user
+                ),
+                pk=self.kwargs["app"],
+            )
+            cluster = get_object_or_404(
+                _clusters_for_app_and_user(application, self.request.user),
+                pk=self.kwargs["cluster"],
+            )
+            self._authorized_app_and_cluster = (application, cluster)
+        return self._authorized_app_and_cluster
+
     def get_form_class(self):
         """Dynamically return the correct form based on application type"""
-        application = get_object_or_404(Application, pk=self.kwargs["app"])
+        application, _ = self._get_authorized_app_and_cluster()
         if hasattr(application, "containerapplication"):
             return ContainerJobForm
         return JobForm
 
     def form_valid(self, form):
+        application, cluster = self._get_authorized_app_and_cluster()
         self.object = form.save(commit=False)
+        if (
+            self.object.cluster_id != cluster.pk
+            or self.object.application_id != application.pk
+            or self.object.partition is None
+            or self.object.partition.cluster_id != cluster.pk
+        ):
+            raise PermissionDenied()
         self.object.user = self.request.user
 
         # Can't trust client side input for these... (bad user, no cookie)
@@ -199,11 +258,10 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
                 return self.form_invalid(form)
 
         self.object.save()
-        return HttpResponseRedirect(self.get_success_url())
+        return BackendJobRun().post(self.request, pk=self.object.pk)
 
     def get_initial(self):
-        cluster = get_object_or_404(Cluster, pk=self.kwargs["cluster"])
-        application = get_object_or_404(Application, pk=self.kwargs["app"])
+        application, cluster = self._get_authorized_app_and_cluster()
 
         initial_data = {
             "cluster": cluster,
@@ -231,14 +289,14 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
     def get_context_data(self, **kwargs):
         """Pass application details to template"""
         context = super().get_context_data(**kwargs)
-        application = get_object_or_404(Application, pk=self.kwargs["app"])
-        cluster = get_object_or_404(Cluster, pk=self.kwargs["cluster"])
+        application, cluster = self._get_authorized_app_and_cluster()
 
         context.update(
             {
                 "user_quota_type": self.request.user.quota_type,
-                "user_quota_remaining": self.request.user.quota_amount
-                - self.request.user.total_spend(),
+                "job_form_data": _build_job_form_data(
+                    self.request.user, cluster
+                ),
                 "application": application,
                 "cluster": cluster,
                 "navtab": "job",
@@ -248,9 +306,8 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
 
         return context
 
-
     def get_success_url(self):
-        return reverse("backend-job-run", kwargs={"pk": self.object.pk})
+        return reverse("job-detail", kwargs={"pk": self.object.pk})
 
 
 class JobRerunView(LoginRequiredMixin, generic.CreateView):
@@ -258,16 +315,45 @@ class JobRerunView(LoginRequiredMixin, generic.CreateView):
 
     template_name = "job/rerun_form.html"
 
+    def _get_authorized_job(self):
+        if not hasattr(self, "_authorized_job"):
+            job = get_object_or_404(
+                filter_jobs_for_user(Job.objects.all(), self.request.user),
+                pk=self.kwargs["job"],
+            )
+            if (
+                job.cluster_id is None
+                or not filter_clusters_for_user(
+                    Cluster.objects.filter(pk=job.cluster_id),
+                    self.request.user,
+                ).exists()
+                or not filter_applications_for_user(
+                    Application.objects.filter(pk=job.application_id),
+                    self.request.user,
+                ).exists()
+            ):
+                raise PermissionDenied()
+            self._authorized_job = job
+        return self._authorized_job
+
     def get_form_class(self):
         """Dynamically return the correct form based on application type"""
-        job = get_object_or_404(Job, pk=self.kwargs["job"])
+        job = self._get_authorized_job()
         application = job.application
         if hasattr(application, "containerapplication"):
             return ContainerJobForm
         return JobForm
 
     def form_valid(self, form):
+        existing_job = self._get_authorized_job()
         self.object = form.save(commit=False)
+        if (
+            self.object.cluster_id != existing_job.cluster_id
+            or self.object.application_id != existing_job.application_id
+            or self.object.partition is None
+            or self.object.partition.cluster_id != self.object.cluster_id
+        ):
+            raise PermissionDenied()
         self.object.user = self.request.user
 
         # Can't trust client side input for these... (bad user, no cookie)
@@ -327,11 +413,11 @@ class JobRerunView(LoginRequiredMixin, generic.CreateView):
                 return self.form_invalid(form)
 
         self.object.save()
-        return HttpResponseRedirect(self.get_success_url())
+        return BackendJobRun().post(self.request, pk=self.object.pk)
 
     def get_initial(self):
         initial = super().get_initial().copy()
-        existing_job = Job.objects.get(pk=self.kwargs["job"])
+        existing_job = self._get_authorized_job()
         initial["application"] = existing_job.application
         initial["cluster"] = existing_job.cluster
         initial["partition"] = existing_job.partition
@@ -366,38 +452,24 @@ class JobRerunView(LoginRequiredMixin, generic.CreateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        job = Job.objects.get(pk=self.kwargs["job"])
+        job = self._get_authorized_job()
         application = job.application
         cluster = application.cluster
         run_script = job.run_script
-        if run_script.startswith("#!"):
-            run_script_type = "raw"
-        else:
-            run_script_type = "url"
+        run_script_type = "raw" if run_script.startswith("#!") else "url"
 
         context["user_quota_type"] = self.request.user.quota_type
-        context["user_quota_remaining"] = self.request.user.quota_remaining()
-
+        context["job_form_data"] = _build_job_form_data(
+            self.request.user, cluster, run_script_type=run_script_type
+        )
         context["application"] = application
         context["cluster"] = cluster
         context["navtab"] = "job"
-        context["run_script_type"] = run_script_type
         context["run_script"] = run_script
         return context
 
     def get_success_url(self):
-        return reverse("backend-job-run", kwargs={"pk": self.object.pk})
-
-
-class JobUpdateView(LoginRequiredMixin, generic.UpdateView):
-    """Custom UpdateView for Job model"""
-
-    model = Job
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context["navtab"] = "job"
-        return context
+        return reverse("job-detail", kwargs={"pk": self.object.pk})
 
 
 class JobDeleteView(SuperUserRequiredMixin, generic.DeleteView):
@@ -437,7 +509,10 @@ class JobLogFileView(LoginRequiredMixin, StreamingFileView):
     def get_file_info(self):
         logid = self.kwargs.get("logid", -1)
         job_id = self.kwargs.get("pk")
-        job = get_object_or_404(Job, pk=job_id)
+        job = get_object_or_404(
+            filter_jobs_for_user(Job.objects.all(), self.request.user),
+            pk=job_id,
+        )
         cluster_id = job.application.cluster.id
         bucket_prefix = f"clusters/{cluster_id}/jobs/{job.id}"
 
@@ -452,6 +527,9 @@ class JobLogView(LoginRequiredMixin, generic.DetailView):
     model = Job
     template_name = "job/log.html"
 
+    def get_queryset(self):
+        return filter_jobs_for_user(super().get_queryset(), self.request.user)
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["log_files"] = [
@@ -465,12 +543,16 @@ class JobLogView(LoginRequiredMixin, generic.DetailView):
 # For APIs
 
 
-class JobViewSet(viewsets.ModelViewSet):
-    """Custom ModelViewSet for Job model"""
+class JobViewSet(viewsets.ReadOnlyModelViewSet):
+    """Custom ReadOnlyModelViewSet for Job model"""
 
     permission_classes = (IsAuthenticated,)
-    queryset = Job.objects.all().order_by("name")
     serializer_class = JobSerializer
+
+    def get_queryset(self):
+        return filter_jobs_for_user(
+            Job.objects.all(), self.request.user
+        ).order_by("name")
 
 
 # Other supporting views
@@ -479,8 +561,27 @@ class JobViewSet(viewsets.ModelViewSet):
 class BackendJobRun(LoginRequiredMixin, generic.View):
     """Backend handler to push job info to c2daemon on the cluster"""
 
-    def get(self, request, pk):
-        job = get_object_or_404(Job.objects.select_related('containerjob'), pk=pk)
+    def handle_no_permission(self):
+        if not self.request.user.is_authenticated:
+            return redirect_to_login(
+                reverse("job-detail", kwargs={"pk": self.kwargs["pk"]})
+            )
+        return super().handle_no_permission()
+
+    def post(self, request, pk):
+        job = get_object_or_404(
+            Job.objects.select_related("containerjob").filter(
+                user=request.user
+            ),
+            pk=pk,
+        )
+        if (
+            job.cluster_id is None
+            or not filter_clusters_for_user(
+                Cluster.objects.filter(pk=job.cluster_id), request.user
+            ).exists()
+        ):
+            raise PermissionDenied()
 
         # Determine whether this is a containerjob
         try:
@@ -494,6 +595,7 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
         job.status = "p"
         job.save()
         cluster_id = job.cluster.id
+        job_id = job.id
 
         try:
             user_uid = job.user.socialaccount_set.first().uid
@@ -508,6 +610,7 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                     "required for job submission.",
                 )
                 job.status = "n"
+                job.save()
                 return HttpResponseRedirect(
                     reverse("job-detail", kwargs={"pk": pk})
                 )
@@ -517,21 +620,23 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                 logger.error(
                     "Cluster ID mismatch versus callback: expected %s, "
                     "received %s",
-                    pk,
+                    cluster_id,
                     message.get("cluster_id"),
                 )
-            if message.get("job_id") != pk:
+                return
+            if message.get("job_id") != job_id:
                 logger.error(
                     "Job ID mismatch versus callback:  expected %s, "
                     "received %s",
-                    pk,
+                    job_id,
                     message.get("job_id"),
                 )
+                return
 
             job = Job.objects.get(pk=pk)
             job.status = message["status"]
             logger.info(
-                "Processing job message, id %d, status %s", pk, job.status
+                "Processing job message, id %d, status %s", job_id, job.status
             )
 
             if "slurm_job_id" in message and not job.slurm_jobid:

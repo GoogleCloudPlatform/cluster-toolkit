@@ -747,15 +747,16 @@ func (s *zeroSuite) TestCheckInputValueMatchesType_Panic(c *C) {
 
 func (s *zeroSuite) TestIsMellanoxRdmaMachine(c *C) {
 	for machineType, want := range map[string]bool{
-		"a3-ultragpu-8g":       true,
-		"a4-highgpu-8g":        true,
-		"a4x-highgpu-4g":       true,
-		"a4x-maxgpu-4g-metal":  true,
-		"a5x-highgpu-4g-metal": true,
-		"a3-megagpu-8g":        false,
-		"ct6e-standard-4t":     false,
-		"tpu7x-standard-4t":    false,
-		"":                     false,
+		"a3-ultragpu-8g":        true,
+		"a3-ultragpu-8g-nolssd": true,
+		"a4-highgpu-8g":         true,
+		"a4x-highgpu-4g":        true,
+		"a4x-maxgpu-4g-metal":   true,
+		"a5x-highgpu-4g-metal":  true,
+		"a3-megagpu-8g":         false,
+		"ct6e-standard-4t":      false,
+		"tpu7x-standard-4t":     false,
+		"":                      false,
 	} {
 		c.Check(isMellanoxRdmaMachine(machineType), Equals, want, Commentf("machine_type=%q", machineType))
 	}

@@ -45,15 +45,12 @@ type MockKubeClient struct {
 	Err                error
 	ExplicitEmpty      bool
 
-	DeleteJobSetErr error
-	DeletedJobSets  []string
-	JobSets         []orchestrator.JobStatus
+	JobSets []orchestrator.JobStatus
 
 	// Fixtures keyed by gvr.Resource.
 	Objects            map[string][]unstructured.Unstructured
 	ListErrs           map[string]error
 	ListNamespaces     map[string]string
-	ListFieldSelectors map[string]string
 	ListLabelSelectors map[string]string
 	ListCounts         map[string]int
 	GetErr             error
@@ -84,16 +81,6 @@ func (m *MockKubeClient) ListWorkloads(namespace string, workloadName string) ([
 		return m.WorkloadsResponses[len(m.WorkloadsResponses)-1], m.Err
 	}
 	return m.Workloads, m.Err
-}
-
-func (m *MockKubeClient) DeleteJobSet(namespace string, name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.DeletedJobSets = append(m.DeletedJobSets, name)
-	if m.DeleteJobSetErr != nil {
-		return m.DeleteJobSetErr
-	}
-	return m.Err
 }
 
 func (m *MockKubeClient) ListJobSets(namespace string, labelSelector string) ([]orchestrator.JobStatus, error) {
@@ -133,12 +120,9 @@ func matchesMockLabels(obj unstructured.Unstructured, sel labels.Selector, stric
 	return sel.Matches(labels.Set(objLabels))
 }
 
-func (m *MockKubeClient) recordListMeta(resource, namespace, labelSelector, fieldSelector string) {
+func (m *MockKubeClient) recordListMeta(resource, namespace, labelSelector string) {
 	if m.ListNamespaces != nil {
 		m.ListNamespaces[resource] = namespace
-	}
-	if m.ListFieldSelectors != nil {
-		m.ListFieldSelectors[resource] = fieldSelector
 	}
 	if m.ListLabelSelectors != nil {
 		m.ListLabelSelectors[resource] = labelSelector
@@ -150,7 +134,7 @@ func (m *MockKubeClient) recordListMeta(resource, namespace, labelSelector, fiel
 
 func (m *MockKubeClient) ListResources(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error) {
 	m.mu.Lock()
-	m.recordListMeta(gvr.Resource, namespace, labelSelector, fieldSelector)
+	m.recordListMeta(gvr.Resource, namespace, labelSelector)
 	listFn := m.ListFunc
 	if listFn != nil {
 		m.mu.Unlock()

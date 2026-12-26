@@ -13,6 +13,7 @@
 # limitations under the License.
 """ forms.py """
 import logging
+import re
 
 from django import forms
 from django.contrib.auth.forms import (
@@ -323,11 +324,19 @@ class ClusterPartitionForm(forms.ModelForm):
         # Mark 'reservation_name' as optional
         self.fields["reservation_name"].widget.attrs.update({"placeholder": "Optional"})
 
+    def clean_machine_type(self):
+        value = self.cleaned_data.get("machine_type")
+        if not value:
+            raise ValidationError("Machine type is required.")
+        ClusterPartition._meta.get_field("machine_type").run_validators(value)
+        return value
+
     def clean(self):
         cleaned_data = super().clean()
-        if cleaned_data["enable_placement"] and cleaned_data[
-            "machine_type"
-        ].split("-")[0] in ["e2", "t2d", "n1", "t2a", "m1", "m2", "m3"]:
+        machine_type = cleaned_data.get("machine_type") or ""
+        if cleaned_data.get("enable_placement") and machine_type.split("-")[
+            0
+        ] in ["e2", "t2d", "n1", "t2a", "m1", "m2", "m3"]:
             raise ValidationError(
                 "SlurmGCP does not support Placement Groups for selected instance type"  # pylint: disable=line-too-long
             )
@@ -364,7 +373,7 @@ class ClusterPartitionForm(forms.ModelForm):
 
         # Reservation validation logic
         reservation_name = cleaned_data.get("reservation_name")
-        if reservation_name:
+        if reservation_name and machine_type:
             try:
                 cluster = cleaned_data.get('cluster')
                 cloud_credential = cluster.cloud_credential.detail
@@ -390,10 +399,10 @@ class ClusterPartitionForm(forms.ModelForm):
                     "instanceProperties"
                     ][
                         "machineType"
-                        ] != cleaned_data["machine_type"]:
+                        ] != machine_type:
                     raise ValidationError(
                         f"Reservation {reservation_name} does not support the specified machine type. "
-                        f"Machine type: {cleaned_data['machine_type']}."
+                        f"Machine type: {machine_type}."
                     )
 
                 total_requested_nodes = cleaned_data["dynamic_node_count"] + cleaned_data["static_node_count"]
@@ -437,7 +446,8 @@ class WorkbenchForm(forms.ModelForm):
                 "Network {} has an invalid region & zone "
                 "for Vertex AI Workbenches: {}. Please see "
                 '<a href="https://cloud.google.com/vertex-ai/docs/general/'
-                'locations#vertex-ai-workbench-locations" target="_blank"> '
+                'locations#vertex-ai-workbench-locations" target="_blank" '
+                'rel="noopener noreferrer"> '
                 "Workbench Documentation</a> for more information on region "
                 "availability.",
                 subnet.vpc.cloud_id,
@@ -1031,14 +1041,15 @@ class FilesystemImportForm(forms.ModelForm):
 
     share_name = forms.CharField(
         label="Export Name",
+        max_length=256,
         help_text="Mount point from this filesystem (ie:  /shared)",
         widget=forms.TextInput(attrs={"class": "form-control"}),
         validators=[
             RegexValidator(
-                regex="^/[-a-zA-Z0-9_]{1,63}",
+                regex=r"^/(?!\.\.?(?:/|\Z))[-a-zA-Z0-9_.]+(?:/(?!\.\.?(?:/|\Z))[-a-zA-Z0-9_.]+)*/?\Z",
                 message=(
-                    "Share name must start with a '/' and be no more than 64 "
-                    "characters long, with no spaces"
+                    "Share name must start with a '/' and contain valid path "
+                    "segments with no spaces"
                 ),
             ),
         ],
@@ -1087,17 +1098,27 @@ class FilestoreForm(forms.ModelForm):
 
     share_name = forms.CharField(
         label="Export Name",
-        max_length=16,
+        max_length=17,
         validators=[
             RegexValidator(
-                regex="^/[-a-zA-Z0-9_]{1,16}",
+                regex=r"^/[a-zA-Z](?:[a-zA-Z0-9_]{0,14}[a-zA-Z0-9])?\Z",
                 message=(
-                    "Share name must start with a '/' and be no more than 16 "
-                    "characters long, with no spaces"
+                    "Share name must start with '/' followed by a letter, "
+                    "contain only letters, numbers, and underscores, end with "
+                    "a letter or number, and be 1 to 16 characters after '/'"
                 ),
             ),
         ],
     )
+
+    def clean_cloud_zone(self):
+        zone = self.cleaned_data.get("cloud_zone")
+        if not zone:
+            raise ValidationError("Invalid cloud_zone: must be a valid GCP zone.")
+        err = image_manager.validate_image_identifier("cloud_zone", zone)
+        if err:
+            raise ValidationError(err)
+        return zone
 
     def _get_creds(self, kwargs):
         # We do this, because on Create views, there isn't an instance, so we
@@ -1388,9 +1409,18 @@ class ContainerRegistryForm(forms.ModelForm):
         return cleaned_data
 
 
+_CONTAINER_SOURCE_URI_RE = re.compile(
+    r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*(?::[0-9]{1,5})?/)?"
+    r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)*"
+    r"(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?\Z"
+)
+_CONTAINER_TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\Z")
+
+
 class PullContainerForm(forms.Form):
     source_uri = forms.CharField(
         required=True,
+        max_length=512,
         label="Remote Container URL",
         widget=forms.TextInput(attrs={
             "class": "form-control",
@@ -1399,6 +1429,7 @@ class PullContainerForm(forms.Form):
     )
     container_tag = forms.CharField(
         required=False,
+        max_length=128,
         label="Container Tag",
         widget=forms.TextInput(attrs={
             "class": "form-control",
@@ -1407,6 +1438,7 @@ class PullContainerForm(forms.Form):
     )
     repo_username = forms.CharField(
         required=False,
+        max_length=256,
         label="Repo Username",
         widget=forms.TextInput(attrs={
             "class": "form-control",
@@ -1415,9 +1447,62 @@ class PullContainerForm(forms.Form):
     )
     repo_password = forms.CharField(
         required=False,
+        max_length=1024,
         label="Repo Password",
         widget=forms.PasswordInput(attrs={
             "class": "form-control",
             "placeholder": "Repo password (if required)"
         })
     )
+
+    def clean_source_uri(self):
+        raw = (self.cleaned_data.get("source_uri") or "").strip()
+        if "://" in raw:
+            scheme, rest = raw.split("://", 1)
+            if scheme.lower() not in ("http", "https"):
+                raise ValidationError("Unsupported URI scheme in container URL.")
+            raw = rest
+        cleaned = raw.lstrip("/")
+        if not cleaned or "@" in cleaned or not _CONTAINER_SOURCE_URI_RE.match(cleaned):
+            raise ValidationError(
+                "Enter a valid container image reference without digests "
+                "(e.g., docker.io/pytorch/pytorch:latest)."
+            )
+        return cleaned
+
+    def clean_container_tag(self):
+        tag = (self.cleaned_data.get("container_tag") or "").strip()
+        if not tag:
+            return "latest"
+        if not _CONTAINER_TAG_RE.match(tag):
+            raise ValidationError(
+                "Container tag must start with a letter, digit, or underscore "
+                "and contain only letters, digits, dots, underscores, or hyphens."
+            )
+        return tag
+
+    def clean_repo_username(self):
+        username = self.cleaned_data.get("repo_username") or ""
+        if any(ch in username for ch in ("\r", "\n", "\x00")):
+            raise ValidationError("Invalid characters in repository username.")
+        return username
+
+    def clean_repo_password(self):
+        password = self.cleaned_data.get("repo_password") or ""
+        if "\x00" in password:
+            raise ValidationError("Invalid characters in repository password.")
+        return password
+
+    def clean(self):
+        cleaned_data = super().clean()
+        username = cleaned_data.get("repo_username")
+        password = cleaned_data.get("repo_password")
+        if (
+            username is not None
+            and password is not None
+            and bool(username) != bool(password)
+        ):
+            raise ValidationError(
+                "Both repository username and password must be provided together."
+            )
+        return cleaned_data

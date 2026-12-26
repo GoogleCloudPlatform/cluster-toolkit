@@ -1,0 +1,4989 @@
+{
+  "schema_version": "0.7",
+  "catalog_version": "v0.4.0-rc.1",
+  "timestamp": "2026-12-05T00:12:47.398425468Z",
+  "node_id": "test-node",
+  "trace_id": "00000000-0000-4000-8000-000000002000",
+  "severity_by_domain": {
+    "cpu": "CRITICAL",
+    "gpu": "CRITICAL",
+    "infiniband": "CRITICAL",
+    "node": "CRITICAL",
+    "nvlink": "CRITICAL",
+    "xid": "CRITICAL"
+  },
+  "affected_components": [
+    {
+      "checks": [
+        {
+          "check_id": "cpu_count"
+        },
+        {
+          "check_id": "numa_node_count"
+        }
+      ],
+      "category": "cpu",
+      "max_severity": "CRITICAL"
+    },
+    {
+      "checks": [
+        {
+          "check_id": "gpu_count"
+        }
+      ],
+      "category": "node",
+      "max_severity": "CRITICAL"
+    },
+    {
+      "checks": [
+        {
+          "check_id": "gpu_average_power_draw",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000001",
+            "GPU-00000000-0000-4000-8000-000000000003",
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_performance_state",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000001",
+            "GPU-00000000-0000-4000-8000-000000000003",
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_power_limit",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000001",
+            "GPU-00000000-0000-4000-8000-000000000003",
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_sensor_throttle",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000001",
+            "GPU-00000000-0000-4000-8000-000000000003",
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        }
+      ],
+      "category": "gpu",
+      "max_severity": "CRITICAL"
+    },
+    {
+      "checks": [
+        {
+          "check_id": "gpu_xid_109",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_110",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_119",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_120",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_140",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_142",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_143",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_144",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_145",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_146",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_147",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_148",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_149",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_149_4",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_150",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_155",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_156",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_158",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_46",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_48",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_62",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_64",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_79",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "gpu_xid_95",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        }
+      ],
+      "category": "xid",
+      "max_severity": "CRITICAL"
+    },
+    {
+      "checks": [
+        {
+          "check_id": "nvlink_active",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000001",
+            "GPU-00000000-0000-4000-8000-000000000003",
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "nvlink_bandwidth_count_speed",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000001",
+            "GPU-00000000-0000-4000-8000-000000000003",
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "nvlink_capabilities",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000001",
+            "GPU-00000000-0000-4000-8000-000000000003",
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "nvlink_fabric",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000001",
+            "GPU-00000000-0000-4000-8000-000000000003",
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "nvlink_fabric_health",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000001",
+            "GPU-00000000-0000-4000-8000-000000000003",
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        {
+          "check_id": "nvlink_p2p",
+          "entities": [
+            "GPU-00000000-0000-4000-8000-000000000001",
+            "GPU-00000000-0000-4000-8000-000000000003",
+            "GPU-00000000-0000-4000-8000-000000000004"
+          ]
+        }
+      ],
+      "category": "nvlink",
+      "max_severity": "CRITICAL"
+    },
+    {
+      "checks": [
+        {
+          "check_id": "rdma_linkflap_fatal"
+        }
+      ],
+      "category": "infiniband",
+      "max_severity": "CRITICAL"
+    }
+  ],
+  "check_results": [
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "online_cpu_count": 143,
+        "possible_cpu_count": 144
+      },
+      "check_id": "cpu_count",
+      "span_id": "00000000-0000-4000-8000-000000002001",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "Expected all 144 possible logical CPUs to be online; found 143 online."
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "cpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_count": 3
+      },
+      "thresholds": {
+        "expected_gpu_count": {
+          "value": 4,
+          "original_value": 4,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_count",
+      "span_id": "00000000-0000-4000-8000-000000002002",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "Expected 4 GPUs, found 3."
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "node",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "average_power_draw_w": 20,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001"
+      },
+      "thresholds": {
+        "max_power_w": {
+          "value": 1500,
+          "original_value": 1500,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_power_w": {
+          "value": 65,
+          "original_value": 65,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_average_power_draw",
+      "span_id": "00000000-0000-4000-8000-000000002003",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: average power draw 20 W is below minimum 65 W."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000001"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "average_power_draw_w": 20,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003"
+      },
+      "thresholds": {
+        "max_power_w": {
+          "value": 1500,
+          "original_value": 1500,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_power_w": {
+          "value": 65,
+          "original_value": 65,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_average_power_draw",
+      "span_id": "00000000-0000-4000-8000-000000002004",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: average power draw 20 W is below minimum 65 W."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000003"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "average_power_draw_w": 20,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004"
+      },
+      "thresholds": {
+        "max_power_w": {
+          "value": 1500,
+          "original_value": 1500,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_power_w": {
+          "value": 65,
+          "original_value": 65,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_average_power_draw",
+      "span_id": "00000000-0000-4000-8000-000000002005",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: average power draw 20 W is below minimum 65 W."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "compute_process_cmdlines": "",
+        "compute_process_count": 0,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001"
+      },
+      "check_id": "gpu_compute_apps",
+      "span_id": "00000000-0000-4000-8000-000000002006",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "compute_process_cmdlines": "",
+        "compute_process_count": 0,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003"
+      },
+      "check_id": "gpu_compute_apps",
+      "span_id": "00000000-0000-4000-8000-000000002007",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "compute_process_cmdlines": "",
+        "compute_process_count": 0,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004"
+      },
+      "check_id": "gpu_compute_apps",
+      "span_id": "00000000-0000-4000-8000-000000002008",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "gpu_pstate": 8
+      },
+      "thresholds": {
+        "max_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_performance_state",
+      "span_id": "00000000-0000-4000-8000-000000002009",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: performance state P8, expected P0 to P0."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000001"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "gpu_pstate": 8
+      },
+      "thresholds": {
+        "max_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_performance_state",
+      "span_id": "00000000-0000-4000-8000-000000002010",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: performance state P8, expected P0 to P0."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000003"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "gpu_pstate": 8
+      },
+      "thresholds": {
+        "max_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_performance_state",
+      "span_id": "00000000-0000-4000-8000-000000002011",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: performance state P8, expected P0 to P0."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "enforced_power_limit_w": 1200,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "power_limit_w": 1200
+      },
+      "thresholds": {
+        "expected_power_limit_w": {
+          "value": 1400,
+          "original_value": 1400,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_power_limit",
+      "span_id": "00000000-0000-4000-8000-000000002012",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: current power limit 1200 W, expected 1400 W.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: enforced power limit 1200 W, expected 1400 W."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000001"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "enforced_power_limit_w": 1200,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "power_limit_w": 1200
+      },
+      "thresholds": {
+        "expected_power_limit_w": {
+          "value": 1400,
+          "original_value": 1400,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_power_limit",
+      "span_id": "00000000-0000-4000-8000-000000002013",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: current power limit 1200 W, expected 1400 W.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: enforced power limit 1200 W, expected 1400 W."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000003"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "enforced_power_limit_w": 1200,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "power_limit_w": 1200
+      },
+      "thresholds": {
+        "expected_power_limit_w": {
+          "value": 1400,
+          "original_value": 1400,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_power_limit",
+      "span_id": "00000000-0000-4000-8000-000000002014",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: current power limit 1200 W, expected 1400 W.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: enforced power limit 1200 W, expected 1400 W."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "hw_power_brake_slowdown": true,
+        "hw_slowdown": true,
+        "hw_thermal_slowdown": true
+      },
+      "check_id": "gpu_sensor_throttle",
+      "span_id": "00000000-0000-4000-8000-000000002015",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: hardware thermal slowdown is active. GPU is throttling to avoid thermal damage.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: hardware power-brake slowdown is active. External power protection is clamping the GPU.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: hardware slowdown is active. GPU is being clamped by hardware protection logic."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000001"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "hw_power_brake_slowdown": true,
+        "hw_slowdown": true,
+        "hw_thermal_slowdown": true
+      },
+      "check_id": "gpu_sensor_throttle",
+      "span_id": "00000000-0000-4000-8000-000000002016",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: hardware thermal slowdown is active. GPU is throttling to avoid thermal damage.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: hardware power-brake slowdown is active. External power protection is clamping the GPU.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: hardware slowdown is active. GPU is being clamped by hardware protection logic."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000003"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "hw_power_brake_slowdown": true,
+        "hw_slowdown": true,
+        "hw_thermal_slowdown": true
+      },
+      "check_id": "gpu_sensor_throttle",
+      "span_id": "00000000-0000-4000-8000-000000002017",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: hardware thermal slowdown is active. GPU is throttling to avoid thermal damage.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: hardware power-brake slowdown is active. External power protection is clamping the GPU.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: hardware slowdown is active. GPU is being clamped by hardware protection logic."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_100",
+      "span_id": "00000000-0000-4000-8000-000000002018",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_101",
+      "span_id": "00000000-0000-4000-8000-000000002019",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_102",
+      "span_id": "00000000-0000-4000-8000-000000002020",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_103",
+      "span_id": "00000000-0000-4000-8000-000000002021",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_104",
+      "span_id": "00000000-0000-4000-8000-000000002022",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_105",
+      "span_id": "00000000-0000-4000-8000-000000002023",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 109, Synthetic fault test",
+            "xid_code": 109,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7869
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "109": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_109",
+      "span_id": "00000000-0000-4000-8000-000000002024",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 109 detected: context switch timeout error."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_11",
+      "span_id": "00000000-0000-4000-8000-000000002025",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 110, Synthetic fault test",
+            "xid_code": 110,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7870
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "110": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_110",
+      "span_id": "00000000-0000-4000-8000-000000002026",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 110 detected: security fault error."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 119, Synthetic fault test",
+            "xid_code": 119,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7871
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "119": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_119",
+      "span_id": "00000000-0000-4000-8000-000000002027",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 119 detected: GSP RPC timeout."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 120, Synthetic fault test",
+            "xid_code": 120,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7872
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "120": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_120",
+      "span_id": "00000000-0000-4000-8000-000000002028",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 120 detected: GSP error."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_126",
+      "span_id": "00000000-0000-4000-8000-000000002029",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_127",
+      "span_id": "00000000-0000-4000-8000-000000002030",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_128",
+      "span_id": "00000000-0000-4000-8000-000000002031",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_129",
+      "span_id": "00000000-0000-4000-8000-000000002032",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_13",
+      "span_id": "00000000-0000-4000-8000-000000002033",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_130",
+      "span_id": "00000000-0000-4000-8000-000000002034",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_131",
+      "span_id": "00000000-0000-4000-8000-000000002035",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_132",
+      "span_id": "00000000-0000-4000-8000-000000002036",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_133",
+      "span_id": "00000000-0000-4000-8000-000000002037",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_134",
+      "span_id": "00000000-0000-4000-8000-000000002038",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_135",
+      "span_id": "00000000-0000-4000-8000-000000002039",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_139",
+      "span_id": "00000000-0000-4000-8000-000000002040",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 140, Synthetic fault test",
+            "xid_code": 140,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7873
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "140": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_140",
+      "span_id": "00000000-0000-4000-8000-000000002041",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 140 detected: ECC unrecovered error."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 142, Synthetic fault test",
+            "xid_code": 142,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7874
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "142": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_142",
+      "span_id": "00000000-0000-4000-8000-000000002042",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 142 detected: NVENC3 error."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 143, Synthetic fault test",
+            "xid_code": 143,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7875
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "143": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_143",
+      "span_id": "00000000-0000-4000-8000-000000002043",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 143 detected: GPU initialization error."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "nvlink5": {
+              "sub_component": "NETIR_LINK_EVT",
+              "intr_info": "0x004505c6",
+              "error_status": "0x00000000",
+              "debug_data": [
+                "0x00000001",
+                "0x00000002"
+              ],
+              "link": 0,
+              "fatal": true
+            },
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 144, NETIR_LINK_EVT Fatal XC0 i0 Link 0 (0x004505c6 0x00000000 0x00000001 0x00000002)",
+            "xid_code": 144,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7879
+          }
+        ],
+        "fatal_xid_counts": {
+          "144": 1
+        },
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "144": 1
+        }
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_144",
+      "span_id": "00000000-0000-4000-8000-000000002044",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 144 detected: NVLink SAW error (Fatal)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "nvlink5": {
+              "sub_component": "NETIR_LINK_EVT",
+              "intr_info": "0x004505c6",
+              "error_status": "0x00000000",
+              "debug_data": [
+                "0x00000001",
+                "0x00000002"
+              ],
+              "link": 0,
+              "fatal": true
+            },
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 145, NETIR_LINK_EVT Fatal XC0 i0 Link 0 (0x004505c6 0x00000000 0x00000001 0x00000002)",
+            "xid_code": 145,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7880
+          }
+        ],
+        "fatal_xid_counts": {
+          "145": 1
+        },
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "145": 1
+        }
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_145",
+      "span_id": "00000000-0000-4000-8000-000000002045",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 145 detected: NVLink RLW error (Fatal)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "nvlink5": {
+              "sub_component": "NETIR_LINK_EVT",
+              "intr_info": "0x004505c6",
+              "error_status": "0x00000000",
+              "debug_data": [
+                "0x00000001",
+                "0x00000002"
+              ],
+              "link": 0,
+              "fatal": true
+            },
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 146, NETIR_LINK_EVT Fatal XC0 i0 Link 0 (0x004505c6 0x00000000 0x00000001 0x00000002)",
+            "xid_code": 146,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7881
+          }
+        ],
+        "fatal_xid_counts": {
+          "146": 1
+        },
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "146": 1
+        }
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_146",
+      "span_id": "00000000-0000-4000-8000-000000002046",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 146 detected: NVLink TLW error (Fatal)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "nvlink5": {
+              "sub_component": "NETIR_LINK_EVT",
+              "intr_info": "0x004505c6",
+              "error_status": "0x00000000",
+              "debug_data": [
+                "0x00000001",
+                "0x00000002"
+              ],
+              "link": 0,
+              "fatal": true
+            },
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 147, NETIR_LINK_EVT Fatal XC0 i0 Link 0 (0x004505c6 0x00000000 0x00000001 0x00000002)",
+            "xid_code": 147,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7882
+          }
+        ],
+        "fatal_xid_counts": {
+          "147": 1
+        },
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "147": 1
+        }
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_147",
+      "span_id": "00000000-0000-4000-8000-000000002047",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 147 detected: NVLink TREX error (Fatal)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "nvlink5": {
+              "sub_component": "NETIR_LINK_EVT",
+              "intr_info": "0x004505c6",
+              "error_status": "0x00000000",
+              "debug_data": [
+                "0x00000001",
+                "0x00000002"
+              ],
+              "link": 0,
+              "fatal": true
+            },
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 148, NETIR_LINK_EVT Fatal XC0 i0 Link 0 (0x004505c6 0x00000000 0x00000001 0x00000002)",
+            "xid_code": 148,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7883
+          }
+        ],
+        "fatal_xid_counts": {
+          "148": 1
+        },
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "148": 1
+        }
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_148",
+      "span_id": "00000000-0000-4000-8000-000000002048",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 148 detected: NVLink NVLPW_CTRL error (Fatal)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "nvlink5": {
+              "sub_component": "NETIR_LINK_EVT",
+              "intr_info": "0x004505c6",
+              "error_status": "0x00000000",
+              "debug_data": [
+                "0x00000001",
+                "0x00000002"
+              ],
+              "link": 0,
+              "fatal": true
+            },
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 149, NETIR_LINK_EVT Fatal XC0 i0 Link 0 (0x004505c6 0x00000000 0x00000001 0x00000002)",
+            "xid_code": 149,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7884
+          }
+        ],
+        "fatal_xid_counts": {
+          "149": 1
+        },
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "149": 1
+        }
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149",
+      "span_id": "00000000-0000-4000-8000-000000002049",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 149 detected: NVLink NETIR error (Fatal)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_1",
+      "span_id": "00000000-0000-4000-8000-000000002050",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_10",
+      "span_id": "00000000-0000-4000-8000-000000002051",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_11",
+      "span_id": "00000000-0000-4000-8000-000000002052",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_12",
+      "span_id": "00000000-0000-4000-8000-000000002053",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_15",
+      "span_id": "00000000-0000-4000-8000-000000002054",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_16",
+      "span_id": "00000000-0000-4000-8000-000000002055",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_2",
+      "span_id": "00000000-0000-4000-8000-000000002056",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_20",
+      "span_id": "00000000-0000-4000-8000-000000002057",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_21",
+      "span_id": "00000000-0000-4000-8000-000000002058",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_22",
+      "span_id": "00000000-0000-4000-8000-000000002059",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_23",
+      "span_id": "00000000-0000-4000-8000-000000002060",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_24",
+      "span_id": "00000000-0000-4000-8000-000000002061",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_25",
+      "span_id": "00000000-0000-4000-8000-000000002062",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_26",
+      "span_id": "00000000-0000-4000-8000-000000002063",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_28",
+      "span_id": "00000000-0000-4000-8000-000000002064",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_2a",
+      "span_id": "00000000-0000-4000-8000-000000002065",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_2b",
+      "span_id": "00000000-0000-4000-8000-000000002066",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "nvlink5": {
+              "sub_component": "NETIR_LINK_EVT",
+              "intr_info": "0x004505c6",
+              "error_status": "0x00000000",
+              "debug_data": [
+                "0x00000001",
+                "0x00000002"
+              ],
+              "link": 0,
+              "fatal": true
+            },
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 149, NETIR_LINK_EVT Fatal XC0 i0 Link 0 (0x004505c6 0x00000000 0x00000001 0x00000002)",
+            "xid_code": 149,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7884
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": {
+          "149.4": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_4",
+      "span_id": "00000000-0000-4000-8000-000000002067",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 149.4 (NETIR_LINK_EVT/NETIR_LINK_DOWN) detected. Investigatory guidance: INVESTIGATE_LINK_SI."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_a",
+      "span_id": "00000000-0000-4000-8000-000000002068",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_f",
+      "span_id": "00000000-0000-4000-8000-000000002069",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "nvlink5": {
+              "sub_component": "NETIR_LINK_EVT",
+              "intr_info": "0x004505c6",
+              "error_status": "0x00000000",
+              "debug_data": [
+                "0x00000001",
+                "0x00000002"
+              ],
+              "link": 0,
+              "fatal": true
+            },
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 150, NETIR_LINK_EVT Fatal XC0 i0 Link 0 (0x004505c6 0x00000000 0x00000001 0x00000002)",
+            "xid_code": 150,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7885
+          }
+        ],
+        "fatal_xid_counts": {
+          "150": 1
+        },
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "150": 1
+        }
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_150",
+      "span_id": "00000000-0000-4000-8000-000000002070",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 150 detected: NVLink MSE error (Fatal)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_151",
+      "span_id": "00000000-0000-4000-8000-000000002071",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "recovery_action_counts": {}
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_154",
+      "span_id": "00000000-0000-4000-8000-000000002072",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 155, Synthetic fault test",
+            "xid_code": 155,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7876
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "155": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_155",
+      "span_id": "00000000-0000-4000-8000-000000002073",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 155 detected: NVLink SW-defined error."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 156, Synthetic fault test",
+            "xid_code": 156,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7877
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "156": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_156",
+      "span_id": "00000000-0000-4000-8000-000000002074",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 156 detected: resource retirement event."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 158, Synthetic fault test",
+            "xid_code": 158,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7878
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "158": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_158",
+      "span_id": "00000000-0000-4000-8000-000000002075",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 158 detected: GPU fatal timeout."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_159",
+      "span_id": "00000000-0000-4000-8000-000000002076",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_25",
+      "span_id": "00000000-0000-4000-8000-000000002077",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_31",
+      "span_id": "00000000-0000-4000-8000-000000002078",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_32",
+      "span_id": "00000000-0000-4000-8000-000000002079",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_39",
+      "span_id": "00000000-0000-4000-8000-000000002080",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_40",
+      "span_id": "00000000-0000-4000-8000-000000002081",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_41",
+      "span_id": "00000000-0000-4000-8000-000000002082",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_45",
+      "span_id": "00000000-0000-4000-8000-000000002083",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 46, Synthetic fault test",
+            "xid_code": 46,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7863
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "46": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_46",
+      "span_id": "00000000-0000-4000-8000-000000002084",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 46 detected: GPU stopped processing."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 48, Synthetic fault test",
+            "xid_code": 48,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7864
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "48": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_48",
+      "span_id": "00000000-0000-4000-8000-000000002085",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 48 detected: double bit ECC error."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_60",
+      "span_id": "00000000-0000-4000-8000-000000002086",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 62, Synthetic fault test",
+            "xid_code": 62,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7865
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "62": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_62",
+      "span_id": "00000000-0000-4000-8000-000000002087",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 62 detected: internal micro-controller halt."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 64, Synthetic fault test",
+            "xid_code": 64,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7866
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "64": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_64",
+      "span_id": "00000000-0000-4000-8000-000000002088",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 64 detected: GPU memory remapping failure."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_68",
+      "span_id": "00000000-0000-4000-8000-000000002089",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_69",
+      "span_id": "00000000-0000-4000-8000-000000002090",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_70",
+      "span_id": "00000000-0000-4000-8000-000000002091",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_71",
+      "span_id": "00000000-0000-4000-8000-000000002092",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_72",
+      "span_id": "00000000-0000-4000-8000-000000002093",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_75",
+      "span_id": "00000000-0000-4000-8000-000000002094",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_76",
+      "span_id": "00000000-0000-4000-8000-000000002095",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_77",
+      "span_id": "00000000-0000-4000-8000-000000002096",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_78",
+      "span_id": "00000000-0000-4000-8000-000000002097",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 79, Synthetic fault test",
+            "xid_code": 79,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7867
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "79": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_79",
+      "span_id": "00000000-0000-4000-8000-000000002098",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 79 detected: GPU has fallen off the bus and is inaccessible over PCIe. Restart the host. Review system and kernel PCI event logs; contact support for further investigation."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_8",
+      "span_id": "00000000-0000-4000-8000-000000002099",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_82",
+      "span_id": "00000000-0000-4000-8000-000000002100",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_83",
+      "span_id": "00000000-0000-4000-8000-000000002101",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_84",
+      "span_id": "00000000-0000-4000-8000-000000002102",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_85",
+      "span_id": "00000000-0000-4000-8000-000000002103",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_86",
+      "span_id": "00000000-0000-4000-8000-000000002104",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_88",
+      "span_id": "00000000-0000-4000-8000-000000002105",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_89",
+      "span_id": "00000000-0000-4000-8000-000000002106",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_94",
+      "span_id": "00000000-0000-4000-8000-000000002107",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": [
+          {
+            "process_name": "",
+            "pci_address": "0008:06:00",
+            "message": "NVRM: Xid (PCI:0008:06:00): 95, Synthetic fault test",
+            "xid_code": 95,
+            "pid": 0,
+            "count": 1,
+            "sequence": 7868
+          }
+        ],
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": {
+          "95": 1
+        }
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_95",
+      "span_id": "00000000-0000-4000-8000-000000002108",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU Xid 95 detected: uncontained memory error."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_96",
+      "span_id": "00000000-0000-4000-8000-000000002109",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_97",
+      "span_id": "00000000-0000-4000-8000-000000002110",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_98",
+      "span_id": "00000000-0000-4000-8000-000000002111",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_99",
+      "span_id": "00000000-0000-4000-8000-000000002112",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "informational_xid_counts": null,
+        "pci_address": "0008:06:00"
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_informational",
+      "span_id": "00000000-0000-4000-8000-000000002113",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "pci_address": "0008:06:00",
+        "unknown_xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_unknown",
+      "span_id": "00000000-0000-4000-8000-000000002114",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "numa_node_count": 1
+      },
+      "thresholds": {
+        "expected_numa_node_count": {
+          "value": 34,
+          "original_value": 34,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "numa_node_count",
+      "span_id": "00000000-0000-4000-8000-000000002115",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "Expected 34 NUMA nodes online, found 1."
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "cpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "inactive_count": 1
+      },
+      "thresholds": {
+        "max_inactive_nvlinks": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_active",
+      "span_id": "00000000-0000-4000-8000-000000002116",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: 1 inactive NVLinks (allowed: 0)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000001"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "inactive_count": 1
+      },
+      "thresholds": {
+        "max_inactive_nvlinks": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_active",
+      "span_id": "00000000-0000-4000-8000-000000002117",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: 1 inactive NVLinks (allowed: 0)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000003"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "inactive_count": 1
+      },
+      "thresholds": {
+        "max_inactive_nvlinks": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_active",
+      "span_id": "00000000-0000-4000-8000-000000002118",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: 1 inactive NVLinks (allowed: 0)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "link_count": 16,
+        "speed_mbytes_per_sec": 26562
+      },
+      "thresholds": {
+        "expected_link_count": {
+          "value": 18,
+          "original_value": 18,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "expected_speed_mbytes_per_sec": {
+          "value": 53125,
+          "original_value": 53125,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_bandwidth_count_speed",
+      "span_id": "00000000-0000-4000-8000-000000002119",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: expected 18 NVLinks, found 16.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: expected 53125 MB/s per NVLink, found 26562 MB/s."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000001"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "link_count": 16,
+        "speed_mbytes_per_sec": 26562
+      },
+      "thresholds": {
+        "expected_link_count": {
+          "value": 18,
+          "original_value": 18,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "expected_speed_mbytes_per_sec": {
+          "value": 53125,
+          "original_value": 53125,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_bandwidth_count_speed",
+      "span_id": "00000000-0000-4000-8000-000000002120",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: expected 18 NVLinks, found 16.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: expected 53125 MB/s per NVLink, found 26562 MB/s."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000003"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "link_count": 16,
+        "speed_mbytes_per_sec": 26562
+      },
+      "thresholds": {
+        "expected_link_count": {
+          "value": 18,
+          "original_value": 18,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "expected_speed_mbytes_per_sec": {
+          "value": 53125,
+          "original_value": 53125,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_bandwidth_count_speed",
+      "span_id": "00000000-0000-4000-8000-000000002121",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: expected 18 NVLinks, found 16.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: expected 53125 MB/s per NVLink, found 26562 MB/s."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "all_links_support_link": false,
+        "all_links_support_p2p": false,
+        "all_links_support_p2p_atomics": false,
+        "all_links_support_sli": false,
+        "all_links_support_sysmem_access": false,
+        "all_links_support_sysmem_atomics": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001"
+      },
+      "check_id": "nvlink_capabilities",
+      "span_id": "00000000-0000-4000-8000-000000002122",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks do not support P2P.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks do not support system memory access.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks do not support P2P atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks do not support system memory atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks do not support SLI.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: one or more NVLinks are not reported as supported (Link capability)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000001"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "all_links_support_link": false,
+        "all_links_support_p2p": false,
+        "all_links_support_p2p_atomics": false,
+        "all_links_support_sli": false,
+        "all_links_support_sysmem_access": false,
+        "all_links_support_sysmem_atomics": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003"
+      },
+      "check_id": "nvlink_capabilities",
+      "span_id": "00000000-0000-4000-8000-000000002123",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks do not support P2P.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks do not support system memory access.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks do not support P2P atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks do not support system memory atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks do not support SLI.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: one or more NVLinks are not reported as supported (Link capability)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000003"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "all_links_support_link": false,
+        "all_links_support_p2p": false,
+        "all_links_support_p2p_atomics": false,
+        "all_links_support_sli": false,
+        "all_links_support_sysmem_access": false,
+        "all_links_support_sysmem_atomics": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004"
+      },
+      "check_id": "nvlink_capabilities",
+      "span_id": "00000000-0000-4000-8000-000000002124",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks do not support P2P.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks do not support system memory access.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks do not support P2P atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks do not support system memory atomics.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks do not support SLI.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: one or more NVLinks are not reported as supported (Link capability)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "fabric_registration_failed": true,
+        "fabric_registration_incomplete": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001"
+      },
+      "check_id": "nvlink_fabric",
+      "span_id": "00000000-0000-4000-8000-000000002125",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric registration completed with a failure status."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000001"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "fabric_registration_failed": true,
+        "fabric_registration_incomplete": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003"
+      },
+      "check_id": "nvlink_fabric",
+      "span_id": "00000000-0000-4000-8000-000000002126",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric registration completed with a failure status."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000003"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "fabric_registration_failed": true,
+        "fabric_registration_incomplete": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004"
+      },
+      "check_id": "nvlink_fabric",
+      "span_id": "00000000-0000-4000-8000-000000002127",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric registration completed with a failure status."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "fabric_access_timeout_recovery": true,
+        "fabric_bandwidth_degraded": true,
+        "fabric_route_recovery_in_progress": true,
+        "fabric_route_unhealthy": true,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001"
+      },
+      "check_id": "nvlink_fabric_health",
+      "span_id": "00000000-0000-4000-8000-000000002128",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric bandwidth is not Full.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric route recovery is in progress.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric has an unhealthy route.",
+        "GPU GPU-00000000-0000-4000-8000-000000000001: NVLink fabric access timeout recovery is active."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000001"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "hold"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "fabric_access_timeout_recovery": true,
+        "fabric_bandwidth_degraded": true,
+        "fabric_route_recovery_in_progress": true,
+        "fabric_route_unhealthy": true,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003"
+      },
+      "check_id": "nvlink_fabric_health",
+      "span_id": "00000000-0000-4000-8000-000000002129",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric bandwidth is not Full.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric route recovery is in progress.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric has an unhealthy route.",
+        "GPU GPU-00000000-0000-4000-8000-000000000003: NVLink fabric access timeout recovery is active."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000003"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "hold"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "fabric_access_timeout_recovery": true,
+        "fabric_bandwidth_degraded": true,
+        "fabric_route_recovery_in_progress": true,
+        "fabric_route_unhealthy": true,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004"
+      },
+      "check_id": "nvlink_fabric_health",
+      "span_id": "00000000-0000-4000-8000-000000002130",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric bandwidth is not Full.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric route recovery is in progress.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric has an unhealthy route.",
+        "GPU GPU-00000000-0000-4000-8000-000000000004: NVLink fabric access timeout recovery is active."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "hold"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "unhealthy_p2p_peer_count": 2
+      },
+      "thresholds": {
+        "max_unhealthy_p2p_peers": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_p2p",
+      "span_id": "00000000-0000-4000-8000-000000002131",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000001: 2 peer GPUs unreachable over NVLink P2P (allowed: 0)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000001"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "unhealthy_p2p_peer_count": 2
+      },
+      "thresholds": {
+        "max_unhealthy_p2p_peers": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_p2p",
+      "span_id": "00000000-0000-4000-8000-000000002132",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000003: 2 peer GPUs unreachable over NVLink P2P (allowed: 0)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000003"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "unhealthy_p2p_peer_count": 2
+      },
+      "thresholds": {
+        "max_unhealthy_p2p_peers": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_p2p",
+      "span_id": "00000000-0000-4000-8000-000000002133",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "GPU GPU-00000000-0000-4000-8000-000000000004: 2 peer GPUs unreachable over NVLink P2P (allowed: 0)."
+      ],
+      "affected_entities": [
+        "GPU-00000000-0000-4000-8000-000000000004"
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "observed_values": {
+        "outage_durations": [
+          33
+        ]
+      },
+      "thresholds": {
+        "fatal_flap_threshold": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_outage_seconds": {
+          "value": 30,
+          "original_value": 30,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "rdma_linkflap_fatal",
+      "span_id": "00000000-0000-4000-8000-000000002134",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "messages": [
+        "RDMA link outage(s) lasting at least 30s reached the fatal-flap threshold of 1. See flap_events for the affected interfaces."
+      ],
+      "recommended_action": {
+        "remediation_actions": [
+          "reset_gpu",
+          "restart_os",
+          "service_required"
+        ],
+        "operational_state": "drain"
+      },
+      "severity": "CRITICAL",
+      "category": "infiniband",
+      "condition_scope": "CLUSTER",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    }
+  ],
+  "skipped_checks": [
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "check_id": "gpu_xid_136",
+      "span_id": "00000000-0000-4000-8000-000000002135",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "skip_detail": "check requires [H100 H200], running on GB300",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "skip_reason": "SIGNAL_UNAVAILABLE_ARCHITECTURE",
+      "maturity_level": "stable",
+      "skipped": true,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "check_id": "gpu_xid_54",
+      "span_id": "00000000-0000-4000-8000-000000002136",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "skip_detail": "check requires [B200 B300 H100 H200 A100], running on GB300",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "skip_reason": "SIGNAL_UNAVAILABLE_ARCHITECTURE",
+      "maturity_level": "stable",
+      "skipped": true,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "check_id": "gpu_xid_80",
+      "span_id": "00000000-0000-4000-8000-000000002137",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "skip_detail": "check requires [H100 H200 A100], running on GB300",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "skip_reason": "SIGNAL_UNAVAILABLE_ARCHITECTURE",
+      "maturity_level": "stable",
+      "skipped": true,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:12:47.349748947Z",
+      "check_id": "ib_port_state",
+      "span_id": "00000000-0000-4000-8000-000000002138",
+      "trace_id": "00000000-0000-4000-8000-000000002000",
+      "skip_detail": "experimental check, off unless enabled",
+      "severity": "PASS",
+      "category": "infiniband",
+      "condition_scope": "CLUSTER",
+      "skip_reason": "CHECK_DISABLED",
+      "maturity_level": "experimental",
+      "skipped": true,
+      "nvidia_endorsed": true
+    }
+  ],
+  "recommended_action": {
+    "remediation_actions": [
+      "service_required"
+    ],
+    "operational_state": "drain"
+  },
+  "overall_severity": "CRITICAL"
+}

@@ -118,12 +118,12 @@ storage intact and b) you can build software before you deploy your cluster.
    objects (files) will not be deleted and the `./gcluster destroy` command will
    fail partway through.
 
-   If the data stored in the buckets should be preseverved, remove the
+   If the data stored in the buckets should be preserved, remove the
    `--vars bucket_force_destroy=true` portion of the command or set it to `false`
 
 1. Deploy the `enable_apis` group
 
-   Call the following gcluster command to deploy the the hcls blueprint.
+   Call the following gcluster command to deploy the hcls blueprint.
 
    ```bash
    ./gcluster deploy hcls-cluster-v6

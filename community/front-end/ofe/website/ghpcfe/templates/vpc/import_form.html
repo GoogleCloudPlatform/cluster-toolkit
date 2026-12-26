@@ -17,16 +17,15 @@
 {% extends "base_generic.html" %}
 
 {% block extrameta %}
+{{ vpc_sub_map|json_script:"vpc-sub-map-data" }}
 <script>
+  var subnets_info = JSON.parse(document.getElementById("vpc-sub-map-data").textContent);
   function vpcSelected() {
-    {% autoescape off %}
-    var subnets_info = {{ vpc_sub_map }};
-    {% endautoescape %}
     vpc_component = document.getElementById("id_vpc");
     subnet_element = document.getElementById("id_subnets");
     subnet_element.disabled = false;
     $("#id_subnets").find('option').remove().end();
-    subnets_info[vpc_component.value].forEach(function (item) {
+    (subnets_info[vpc_component.value] || []).forEach(function (item) {
       var el = document.createElement("option");
       el.text = item[0] + ' [CIDR: ' + item[2] + '] [region: ' + item[1] + ']';
       el.setAttribute("value", item[0]);

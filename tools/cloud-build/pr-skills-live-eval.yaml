@@ -95,14 +95,14 @@ steps:
       bash tools/cloud-build/images/test-runner/install-skills-deps.sh
     fi
     # Gemini CLI 0.68.0 activate_skill scans .gemini/skills and ~/.gemini/skills
-    # rather than skills/*/SKILL.md; excluding it prevents stale skill leakage.
+    # rather than skills/*/SKILL.md, and update_topic can trigger empty-response
+    # early exits in headless mode; deny both via Policy Engine rules.
     for gdir in "$HOME/.gemini" "/root/.gemini"; do
       mkdir -p "$gdir/policies"
       cat > "$gdir/settings.json" <<EOF
     {
       "security": {"auth": {"selectedType": "vertex-ai"}},
-      "model": {"name": "${_GEMINI_MODEL}"},
-      "tools": {"exclude": ["activate_skill"]}
+      "model": {"name": "${_GEMINI_MODEL}"}
     }
     EOF
       cat > "$gdir/trustedFolders.json" <<'EOF'
@@ -118,23 +118,25 @@ steps:
     priority = 999
     allowRedirection = true
     EOF
+      cat > "$gdir/policies/deny-eval-tools.toml" <<'EOF'
+    [[rule]]
+    toolName = "activate_skill"
+    decision = "deny"
+    priority = 999
+
+    [[rule]]
+    toolName = "update_topic"
+    decision = "deny"
+    priority = 999
+    EOF
     done
     make test-skills
     COMPARE_ARGS=()
     if [ -n "${_COMPARE_REF}" ]; then
       COMPARE_ARGS=(--compare "${_COMPARE_REF}")
     fi
-    # Backward-compatible translation if the provisioned trigger still passes
-    # the legacy 5-case list before Terraform apply updates it:
     EVAL_SKILL="${_EVAL_SKILL}"
-    if [ "${_EVAL_CASES}" = "case_1,case_4,case_6,case_15,case_16" ]; then
-      EVAL_CASES="smoke"
-      if [ "${EVAL_SKILL}" = "skills/cluster-blueprint-assistant" ]; then
-        EVAL_SKILL=""
-      fi
-    else
-      EVAL_CASES="${_EVAL_CASES}"
-    fi
+    EVAL_CASES="${_EVAL_CASES}"
     if [ -n "${EVAL_SKILL}" ]; then
       TARGET_ARGS=(--skill "${EVAL_SKILL}")
     elif [ "${EVAL_CASES}" = "all" ]; then
