@@ -24,10 +24,10 @@
 
 {% block extrameta %}
 {% load static %}
-<script type="text/javascript">
+<script type="text/javascript" nonce="{{ csp_nonce }}">
     window.csrfToken = "{{ csrf_token }}";
 </script>
-<script type="module">
+<script type="module" nonce="{{ csp_nonce }}">
     import { setupDropdownFilter } from "/static/js/views/shared/filter_and_refresh.js";
     document.addEventListener("DOMContentLoaded", () => {
       setupDropdownFilter("cluster-select", "image-list", "cluster");
@@ -57,9 +57,9 @@
 </p>
 
 <!-- Cluster Selector -->
-<div class="form-group">
+<div class="mb-3">
     <label for="cluster-select"><strong>Select Cluster:</strong></label>
-    <select id="cluster-select" class="form-control">
+    <select id="cluster-select" class="form-select">
         <option value="all">All Clusters</option>
         {% for cluster in cluster_list %}
             <option value="{{ cluster.id }}">{{ cluster.name }} (ID: {{ cluster.id }})</option>

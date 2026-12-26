@@ -32,7 +32,7 @@
     {% csrf_token %}
 
   {% for field in form.visible_fields %}
-    <div class="form-group">
+    <div class="mb-3">
       {{ field.label_tag }}
       {{ field.errors }}
       {{ field }}

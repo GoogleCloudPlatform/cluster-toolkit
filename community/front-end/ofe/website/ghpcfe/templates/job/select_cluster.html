@@ -33,9 +33,9 @@
     There are multiple clusters configured for which this application
     ({{ application.name }}) is valid.  Please select which cluster to use.
 
-    <div class="form-group">
+    <div class="mb-3">
       <label for="id_cluster">Cluster:</label>
-      <select name="cluster" class="form-control" required id="id_cluster">
+      <select name="cluster" class="form-select" required id="id_cluster">
         <option value="" selected>--------</option>
     {% for cluster in cluster_list %}
         <option value="{{ cluster.id }}" >{{ cluster.name }}</option>

@@ -39,6 +39,18 @@ from .models import *  # pylint: disable=wildcard-import,unused-wildcard-import
 logger = logging.getLogger(__name__)
 
 
+def _apply_bootstrap_widget_classes(fields):
+    """Apply Bootstrap 5 control classes matching each field's widget type."""
+    for field in fields.values():
+        if isinstance(field.widget, forms.Select):
+            css = "form-select"
+        elif isinstance(field.widget, forms.CheckboxInput):
+            css = "form-check-input"
+        else:
+            css = "form-control"
+        field.widget.attrs.update({"class": css})
+
+
 class UserCreationForm(BaseUserCreationForm):
     """Custom UserCreationForm"""
 
@@ -75,9 +87,9 @@ class UserAdminUpdateForm(forms.ModelForm):
         widgets = {
             "username": forms.TextInput(attrs={"class": "form-control"}),
             "email": forms.TextInput(attrs={"class": "form-control"}),
-            "roles": forms.SelectMultiple(attrs={"class": "form-control"}),
+            "roles": forms.SelectMultiple(attrs={"class": "form-select"}),
             "quota_type": forms.Select(
-                attrs={"class": "form-control", "disabled": False}
+                attrs={"class": "form-select", "disabled": False}
             ),
             "quota_amount": forms.NumberInput(attrs={"class": "form-control"}),
         }
@@ -192,39 +204,39 @@ class ClusterForm(forms.ModelForm):
         widgets = {
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "cloud_credential": forms.Select(
-                attrs={"class": "form-control"}
+                attrs={"class": "form-select"}
             ),
-            "subnet": forms.Select(attrs={"class": "form-control"}),
-            "cloud_region": forms.Select(attrs={"class": "form-control", "readonly": "readonly"}),
-            "cloud_zone": forms.Select(attrs={"class": "form-control"}),
-            "authorised_users": forms.SelectMultiple(attrs={"class": "form-control"}),
+            "subnet": forms.Select(attrs={"class": "form-select"}),
+            "cloud_region": forms.Select(attrs={"class": "form-select", "readonly": "readonly"}),
+            "cloud_zone": forms.Select(attrs={"class": "form-select"}),
+            "authorised_users": forms.SelectMultiple(attrs={"class": "form-select"}),
             "spackdir": forms.TextInput(attrs={"class": "form-control"}),
             "controller_instance_type": forms.Select(
-                attrs={"class": "form-control machine_type_select"}
+                attrs={"class": "form-select machine_type_select"}
             ),
             "controller_disk_size": forms.NumberInput(
                 attrs={"class": "form-control"}
             ),
             "controller_disk_type": forms.Select(
-                attrs={"class": "form-control disk_type_select"}
+                attrs={"class": "form-select disk_type_select"}
             ),
             "login_node_instance_type": forms.Select(
-                attrs={"class": "form-control machine_type_select"}
+                attrs={"class": "form-select machine_type_select"}
             ),
             "login_node_disk_size": forms.NumberInput(
                 attrs={"class": "form-control"}
             ),
             "login_node_disk_type": forms.Select(
-                attrs={"class": "form-control disk_type_select"}
+                attrs={"class": "form-select disk_type_select"}
             ),
             "num_login_nodes": forms.NumberInput(
                 attrs={"class": "form-control"}
             ),
-            "login_node_image": forms.Select(attrs={"class": "form-control",
+            "login_node_image": forms.Select(attrs={"class": "form-select",
                                                        "id": "login-node-image",
                                                        "name": "login_node_image",
                                                        "value": "",}),
-            "controller_node_image": forms.Select(attrs={"class": "form-control",
+            "controller_node_image": forms.Select(attrs={"class": "form-select",
                                                        "id": "controller-node-image",
                                                        "name": "controller_node_image",
                                                        "value": "",}),
@@ -244,8 +256,7 @@ class ClusterMountPointForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        for field in self.fields:
-            self.fields[field].widget.attrs.update({"class": "form-control"})
+        _apply_bootstrap_widget_classes(self.fields)
 
 
 class ClusterPartitionForm(forms.ModelForm):
@@ -281,15 +292,13 @@ class ClusterPartitionForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-        for field in self.fields:
-            self.fields[field].widget.attrs.update({"class": "form-control"})
-            if self.fields[field].help_text:
-                self.fields[field].widget.attrs.update(
-                    {"title": self.fields[field].help_text}
-                )
+        _apply_bootstrap_widget_classes(self.fields)
+        for field in self.fields.values():
+            if field.help_text:
+                field.widget.attrs.update({"title": field.help_text})
         
-        self.fields["boot_disk_type"].widget = forms.Select(attrs={"class": "form-control disk_type_select"})
-        self.fields["additional_disk_type"].widget = forms.Select(attrs={"class": "form-control disk_type_select"})
+        self.fields["boot_disk_type"].widget = forms.Select(attrs={"class": "form-select disk_type_select"})
+        self.fields["additional_disk_type"].widget = forms.Select(attrs={"class": "form-select disk_type_select"})
 
         self.fields["machine_type"].widget.attrs[
             "class"
@@ -579,13 +588,13 @@ class WorkbenchForm(forms.ModelForm):
         widgets = {
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "cloud_credential": forms.Select(
-                attrs={"class": "form-control", "disabled": True}
+                attrs={"class": "form-select", "disabled": True}
             ),
-            "subnet": forms.Select(attrs={"class": "form-control"}),
-            "machine_type": forms.Select(attrs={"class": "form-control"}),
-            "cloud_zone": forms.Select(attrs={"class": "form-control"}),
-            "trusted_user": forms.Select(attrs={"class": "form-control"}),
-            "attached_cluster": forms.Select(attrs={"class": "form-control"}),
+            "subnet": forms.Select(attrs={"class": "form-select"}),
+            "machine_type": forms.Select(attrs={"class": "form-select"}),
+            "cloud_zone": forms.Select(attrs={"class": "form-select"}),
+            "trusted_user": forms.Select(attrs={"class": "form-select"}),
+            "attached_cluster": forms.Select(attrs={"class": "form-select"}),
         }
 
 
@@ -628,7 +637,7 @@ class ApplicationForm(forms.ModelForm):
 
         widgets = {
             "cluster": forms.Select(
-                attrs={"class": "form-control", "disabled": True}
+                attrs={"class": "form-select", "disabled": True}
             ),
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "version": forms.TextInput(attrs={"class": "form-control"}),
@@ -669,12 +678,12 @@ class CustomInstallationApplicationForm(forms.ModelForm):
 
         widgets = {
             "cluster": forms.Select(
-                attrs={"class": "form-control", "disabled": True}
+                attrs={"class": "form-select", "disabled": True}
             ),
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "version": forms.TextInput(attrs={"class": "form-control"}),
             "description": forms.Textarea(attrs={"class": "form-control"}),
-            "install_partition": forms.Select(attrs={"class": "form-control"}),
+            "install_partition": forms.Select(attrs={"class": "form-select"}),
             "install_script": forms.URLInput(attrs={"class": "form-control"}),
             "module_name": forms.TextInput(attrs={"class": "form-control"}),
             "module_script": forms.Textarea(attrs={"class": "form-control"}),
@@ -707,7 +716,7 @@ class ContainerApplicationForm(forms.ModelForm):
     registry = forms.ModelChoiceField(
         queryset=ContainerRegistry.objects.all(),
         required=True,
-        widget=RegistrySelectWidget(attrs={"class": "form-control"}),
+        widget=RegistrySelectWidget(attrs={"class": "form-select"}),
     )
 
     def __init__(self, *args, **kwargs):
@@ -729,21 +738,21 @@ class ContainerApplicationForm(forms.ModelForm):
             self.fields["container_image"].choices = image_choices
         else:
             self.fields["container_image"].choices = [("", "--- Select a registry first ---")]
-        self.fields["container_image"].widget = forms.Select(attrs={"class": "form-control"})
+        self.fields["container_image"].widget = forms.Select(attrs={"class": "form-select"})
 
         self.helper = FormHelper()
         self.helper.form_method = "post"
-        self.helper.label_class = "font-weight-bold"
+        self.helper.label_class = "fw-bold"
         self.helper.field_class = ""
         self.helper.layout = Layout(
             # Handling bootstrap layout in forms instead of the template
             Div(
                 Div(Field("name", css_class="form-control mb-3"), css_class="col-md-6"),
-                Div(Field("registry", css_class="form-control mb-3"), css_class="col-md-6"),
+                Div(Field("registry", css_class="form-select mb-3"), css_class="col-md-6"),
                 css_class="row"
             ),
             Div(
-                Div(Field("container_image", css_class="form-control"), css_class="image-dropdown mb-3"),
+                Div(Field("container_image", css_class="form-select"), css_class="image-dropdown mb-3"),
                 Div(Field("container_image_remote", css_class="form-control"), css_class="image-remote mb-3", attrs={"style": "display:none;"}),
                 css_class="mb-3",
                 css_id="container-image-wrapper"
@@ -818,14 +827,14 @@ class SpackApplicationForm(forms.ModelForm):
 
         widgets = {
             "cluster": forms.Select(
-                attrs={"class": "form-control", "disabled": True}
+                attrs={"class": "form-select", "disabled": True}
             ),
             "spack_name": forms.TextInput(attrs={"class": "form-control"}),
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "spack_spec": forms.TextInput(attrs={"class": "form-control"}),
-            "version": forms.Select(attrs={"class": "form-control"}),
+            "version": forms.Select(attrs={"class": "form-select"}),
             "description": forms.Textarea(attrs={"class": "form-control"}),
-            "install_partition": forms.Select(attrs={"class": "form-control"}),
+            "install_partition": forms.Select(attrs={"class": "form-select"}),
         }
 
     def __init__(self, *args, **kwargs):
@@ -860,9 +869,9 @@ class JobForm(forms.ModelForm):
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "application": forms.HiddenInput(),
             "cluster": forms.Select(
-                attrs={"class": "form-control", "disabled": True}
+                attrs={"class": "form-select", "disabled": True}
             ),
-            "partition": forms.Select(attrs={"class": "form-control"}),
+            "partition": forms.Select(attrs={"class": "form-select"}),
             "number_of_nodes": forms.NumberInput(
                 attrs={"class": "form-control", "min": "1"}
             ),
@@ -878,8 +887,8 @@ class JobForm(forms.ModelForm):
             "run_script": forms.URLInput(attrs={"class": "form-control"}),
             "input_data": forms.URLInput(attrs={"class": "form-control"}),
             "result_data": forms.URLInput(attrs={"class": "form-control"}),
-            "cleanup_choice": forms.Select(attrs={"class": "form-control"}),
-            "benchmark": forms.Select(attrs={"class": "form-control"}),
+            "cleanup_choice": forms.Select(attrs={"class": "form-select"}),
+            "benchmark": forms.Select(attrs={"class": "form-select"}),
         }
 
     def __init__(self, *args, **kwargs):
@@ -961,7 +970,7 @@ class VPCForm(forms.ModelForm):
     """Custom form for VPC model implementing option filtering"""
 
     subnets = forms.MultipleChoiceField(
-        widget=forms.SelectMultiple(attrs={"class": "form-control"}),
+        widget=forms.SelectMultiple(attrs={"class": "form-select"}),
         help_text="Available Subnets",
         required=False,
     )
@@ -982,9 +991,9 @@ class VPCForm(forms.ModelForm):
 
         widgets = {
             "name": forms.TextInput(attrs={"class": "form-control"}),
-            "cloud_region": forms.Select(attrs={"class": "form-control"}),
+            "cloud_region": forms.Select(attrs={"class": "form-select"}),
             "cloud_credential": forms.Select(
-                attrs={"class": "form-control", "disabled": True}
+                attrs={"class": "form-select", "disabled": True}
             ),
         }
 
@@ -994,13 +1003,11 @@ class VPCImportForm(forms.ModelForm):
 
     subnets = forms.MultipleChoiceField(
         widget=forms.SelectMultiple(
-            attrs={"class": "form-control", "disabled": True}
+            attrs={"class": "form-select", "disabled": True}
         )
     )
     vpc = forms.ChoiceField(
-        widget=forms.Select(
-            attrs={"class": "form-control", "onchange": "vpcSelected()"}
-        )
+        widget=forms.Select(attrs={"class": "form-select"})
     )
 
     def __init__(self, *args, **kwargs):
@@ -1016,7 +1023,7 @@ class VPCImportForm(forms.ModelForm):
         widgets = {
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "cloud_credential": forms.Select(
-                attrs={"class": "form-control", "disabled": True}
+                attrs={"class": "form-select", "disabled": True}
             ),
         }
 
@@ -1031,8 +1038,8 @@ class VirtualSubnetForm(forms.ModelForm):
         widgets = {
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "cidr": forms.TextInput(attrs={"class": "form-control"}),
-            "cloud_region": forms.Select(attrs={"class": "form-control"}),
-            "private_google_access_enabled": forms.CheckboxInput(attrs={"class": "form-control"}),
+            "cloud_region": forms.Select(attrs={"class": "form-select"}),
+            "private_google_access_enabled": forms.CheckboxInput(attrs={"class": "form-check-input"}),
         }
 
 
@@ -1062,12 +1069,12 @@ class FilesystemImportForm(forms.ModelForm):
         widgets = {
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "cloud_credential": forms.Select(
-                attrs={"class": "form-control", "disabled": True}
+                attrs={"class": "form-select", "disabled": True}
             ),
-            "vpc": forms.Select(attrs={"class": "form-control"}),
-            "cloud_zone": forms.Select(attrs={"class": "form-control"}),
+            "vpc": forms.Select(attrs={"class": "form-select"}),
+            "cloud_zone": forms.Select(attrs={"class": "form-select"}),
             "hostname_or_ip": forms.TextInput(attrs={"class": "form-control"}),
-            "fstype": forms.Select(attrs={"class": "form-control"}),
+            "fstype": forms.Select(attrs={"class": "form-select"}),
         }
 
     def _get_creds(self, kwargs):
@@ -1174,12 +1181,12 @@ class FilestoreForm(forms.ModelForm):
         widgets = {
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "cloud_credential": forms.Select(
-                attrs={"class": "form-control", "disabled": True}
+                attrs={"class": "form-select", "disabled": True}
             ),
-            "vpc": forms.Select(attrs={"class": "form-control"}),
+            "vpc": forms.Select(attrs={"class": "form-select"}),
             "capacity": forms.NumberInput(attrs={"min": 2660, "default": 2660}),
             "share_name": forms.TextInput(attrs={"class": "form-control"}),
-            "cloud_zone": forms.Select(attrs={"class": "form-control"}),
+            "cloud_zone": forms.Select(attrs={"class": "form-select"}),
         }
 
 
@@ -1192,8 +1199,7 @@ class WorkbenchMountPointForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        for field in self.fields:
-            self.fields[field].widget.attrs.update({"class": "form-control"})
+        _apply_bootstrap_widget_classes(self.fields)
 
 class StartupScriptForm(forms.ModelForm):
     """
@@ -1227,7 +1233,7 @@ class StartupScriptForm(forms.ModelForm):
         widgets = {
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "description": forms.Textarea(attrs={"class": "form-control"}),
-            "type": forms.Select(attrs={"class": "form-control"}),
+            "type": forms.Select(attrs={"class": "form-select"}),
             "content": forms.ClearableFileInput(attrs={"class": "form-control"}),
         }
 
@@ -1252,17 +1258,17 @@ class ImageForm(forms.ModelForm):
         )
 
         widgets = {
-            "cloud_credential": forms.Select(attrs={"class": "form-control"}),
+            "cloud_credential": forms.Select(attrs={"class": "form-select"}),
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "family": forms.TextInput(attrs={"class": "form-control"}),
-            "cloud_region": forms.Select(attrs={"class": "form-control"}),
-            "cloud_zone": forms.Select(attrs={"class": "form-control"}),
+            "cloud_region": forms.Select(attrs={"class": "form-select"}),
+            "cloud_zone": forms.Select(attrs={"class": "form-select"}),
             "source_image_project": forms.TextInput(attrs={"class": "form-control"}),
             "source_image_family": forms.TextInput(attrs={"class": "form-control"}),
-            "startup_script": forms.SelectMultiple(attrs={"class": "form-control"}),
+            "startup_script": forms.SelectMultiple(attrs={"class": "form-select"}),
             "enable_os_login": forms.RadioSelect(),
             "block_project_ssh_keys": forms.RadioSelect(),
-            "authorised_users": forms.SelectMultiple(attrs={"class": "form-control"}),
+            "authorised_users": forms.SelectMultiple(attrs={"class": "form-select"}),
         }
 
     def __init__(self, *args, **kwargs):
@@ -1310,13 +1316,13 @@ class ImageImportForm(forms.ModelForm):
         )
 
         widgets = {
-            "cloud_credential": forms.Select(attrs={"class": "form-control"}),
+            "cloud_credential": forms.Select(attrs={"class": "form-select"}),
             #"name": forms.HiddenInput,#TextInput(attrs={"class": "form-control"}),
             #"family": forms.HiddenInput,#(attrs={"class": "form-control"}),
-            "startup_script": forms.SelectMultiple(attrs={"class": "form-control"}),
+            "startup_script": forms.SelectMultiple(attrs={"class": "form-select"}),
             "enable_os_login": forms.RadioSelect(),
             "block_project_ssh_keys": forms.RadioSelect(),
-            "authorised_users": forms.SelectMultiple(attrs={"class": "form-control"}),
+            "authorised_users": forms.SelectMultiple(attrs={"class": "form-select"}),
         }
 
         help_texts = {
@@ -1356,8 +1362,8 @@ class ContainerRegistryForm(forms.ModelForm):
         ]
         widgets = {
             'repo_password': forms.PasswordInput(attrs={'class': 'form-control'}),
-            'format': forms.Select(attrs={'class': 'form-control'}),
-            'repo_mode': forms.Select(attrs={'class': 'form-control'}),
+            'format': forms.Select(attrs={'class': 'form-select'}),
+            'repo_mode': forms.Select(attrs={'class': 'form-select'}),
             'use_public_repository': forms.CheckboxInput(),
             'repo_mirror_url': forms.URLInput(attrs={'class': 'form-control'}),
             'use_upstream_credentials': forms.CheckboxInput(),

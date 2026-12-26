@@ -20,7 +20,7 @@
 {{ subnet_regions|json_script:"subnet-regions-data" }}
 {{ region_info|json_script:"region-info-data" }}
 {{ cluster_subnets|json_script:"cluster-subnets-data" }}
-<script>
+<script nonce="{{ csp_nonce }}">
 var subnet_map = JSON.parse(document.getElementById("subnet-regions-data").textContent);
 var region_info = JSON.parse(document.getElementById("region-info-data").textContent);
 var cluster_subnets = JSON.parse(document.getElementById("cluster-subnets-data").textContent);
@@ -96,56 +96,56 @@ window.onload=initPage;
     {% csrf_token %}
 
     <input type="hidden" name="cloud_credential" class="form-control" id="id_cloud_credential" value="{{ form.cloud_credential.value }}">
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.name.errors }}
       {{ form.name.label_tag }}
       {{ form.name }}
         <small class="form-text text-muted">{{ form.name.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.cloud_credential.errors }}
       {{ form.cloud_credential.label_tag }}
       {{ form.cloud_credential }}
         <small class="form-text text-muted">{{ form.cloud_credential.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.subnet.errors }}
       {{ form.subnet.label_tag }}
       {{ form.subnet }}
         <small class="form-text text-muted">{{ form.subnet.help_text }} - Please note user-managed workbenches are not available in all regions, see <a href="https://cloud.google.com/vertex-ai/docs/general/locations#vertex-ai-workbench-locations" target="_blank" rel="noopener noreferrer"> Workbench Documentation</a> for more detail on currently available regions</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.cloud_zone.errors }}
       {{ form.cloud_zone.label_tag }}
       {{ form.cloud_zone }}
         <small class="form-text text-muted">{{ form.cloud_zone.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.trusted_user.errors }}
       {{ form.trusted_user.label_tag }}
       {{ form.trusted_user }}
         <small class="form-text text-muted">{{ form.trusted_user.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.machine_type.errors }}
       {{ form.machine_type.label_tag }}
       {{ form.machine_type }}
         <small class="form-text text-muted">{{ form.machine_type.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.boot_disk_type.errors }}
       {{ form.boot_disk_type.label_tag }}
       {{ form.boot_disk_type }}
         <small class="form-text text-muted">{{ form.boot_disk_type.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.boot_disk_capacity.errors }}
       {{ form.boot_disk_capacity.label_tag }}
       {{ form.boot_disk_capacity }}
         <small class="form-text text-muted">{{ form.boot_disk_capacity.help_text }}</small>
     </div>
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.attached_cluster.errors }}
       {{ form.attached_cluster.label_tag }}
       {{ form.attached_cluster }}

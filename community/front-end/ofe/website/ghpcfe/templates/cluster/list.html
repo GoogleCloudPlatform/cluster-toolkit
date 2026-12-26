@@ -83,7 +83,7 @@
         </td>
         <td>
           <div class="dropdown">
-            <button class="btn btn-outline-secondary dropdown-toggle" type="button" id="dropdownMenuButton" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
+            <button class="btn btn-outline-secondary dropdown-toggle" type="button" id="dropdownMenuButton" data-bs-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
               Actions
             </button>
             <div class="dropdown-menu" aria-labelledby="dropdownMenuButton">
@@ -146,7 +146,7 @@
 {% endblock %}
 
 {% block tailscript %}
-<script language="javascript">
+<script language="javascript" nonce="{{ csp_nonce }}">
 function filterTable() {
     var toggle = document.getElementById("id_show_destroyed").checked;
     setCookie("cluster_list_show_destroyed", toggle, {path: "{% url 'clusters' %}", sameSite: "Strict", expires: 10});

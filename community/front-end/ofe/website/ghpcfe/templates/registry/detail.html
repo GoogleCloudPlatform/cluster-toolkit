@@ -18,12 +18,12 @@
 
 {% block extrameta %}
 {% load static %}
-<script type="text/javascript">
+<script type="text/javascript" nonce="{{ csp_nonce }}">
     // Define the registryId and loading variables from Django context.
     const registryId = {{ object.id }};
     const loading = {{ loading|yesno:"1,0" }};
 </script>
-<script type="module">
+<script type="module" nonce="{{ csp_nonce }}">
     import { startContainerAutoRefresh, refreshContainers } from "/static/js/views/containers/refresh_containers.js";
 
     document.addEventListener("DOMContentLoaded", () => {
@@ -53,16 +53,16 @@
 <p style="text-decoration: underline; font-size: large;">Pull Container from Remote Repository</p>
 <form id="pull-form" method="post" action="{% url 'pull-container' object.id %}">
     {% csrf_token %}
-    <div class="form-group">
+    <div class="mb-3">
         {{ pull_form.source_uri }}
     </div>
-    <div class="form-group mt-2">
+    <div class="mb-3 mt-2">
         {{ pull_form.container_tag }}
     </div>
-    <div class="form-group mt-2">
+    <div class="mb-3 mt-2">
         {{ pull_form.repo_username }}
     </div>
-    <div class="form-group mt-2">
+    <div class="mb-3 mt-2">
         {{ pull_form.repo_password }}
     </div>
     <button type="submit" class="btn btn-primary mt-2">Pull to Artifact Registry</button>
@@ -105,7 +105,7 @@
             <td>
                 <div class="btn-group">
                     {% if image.builds|length > 1 %}
-                        <button type="button" class="btn btn-outline-secondary btn-sm dropdown-toggle" data-toggle="dropdown">
+                        <button type="button" class="btn btn-outline-secondary btn-sm dropdown-toggle" data-bs-toggle="dropdown">
                             Actions
                         </button>
                         <ul class="dropdown-menu">
@@ -124,7 +124,7 @@
                             <li>
                                 <form method="post"
                                     action="{% url 'delete-container' object.id image.resource_name %}"
-                                    onsubmit="return confirm('This will remove ALL versions of {{ image.name|escapejs }}. Proceed?');"
+                                    data-confirm="This will remove ALL versions of {{ image.name }}. Proceed?"
                                     style="display:inline;">
                                         {% csrf_token %}
                                         <button type="submit" class="dropdown-item text-danger">Delete</button>
@@ -150,7 +150,7 @@
                         <form method="post"
                               action="{% url 'delete-container' object.id image.resource_name %}"
                               style="display:inline;"
-                              onsubmit="return confirm('This will remove ALL versions of {{ image.name|escapejs }}. Proceed?');">
+                              data-confirm="This will remove ALL versions of {{ image.name }}. Proceed?">
                             {% csrf_token %}
                             <button type="submit" class="btn btn-danger btn-sm ms-1">
                                 Delete
@@ -169,7 +169,7 @@
                         <form method="post"
                               action="{% url 'delete-container' object.id image.resource_name %}"
                               style="display:inline;"
-                              onsubmit="return confirm('This will remove ALL versions of {{ image.name|escapejs }}. Proceed?');">
+                              data-confirm="This will remove ALL versions of {{ image.name }}. Proceed?">
                             {% csrf_token %}
                             <button type="submit" class="btn btn-danger btn-sm ms-1">
                                 Delete

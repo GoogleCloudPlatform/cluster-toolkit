@@ -15,9 +15,25 @@
 """ Grafana integration views """
 
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.utils.csp import CSP
+from django.utils.decorators import method_decorator
+from django.views.decorators.csp import csp_override
 from django.views.generic import base
 from revproxy.views import ProxyView
 
+# Apply a minimal fallback policy when upstream Grafana omits its own
+# Content-Security-Policy header; ContentSecurityPolicyMiddleware preserves
+# any header already returned by Grafana.
+@method_decorator(
+    csp_override(
+        {
+            "frame-ancestors": [CSP.SELF],
+            "object-src": [CSP.NONE],
+            "base-uri": [CSP.SELF],
+        }
+    ),
+    name="dispatch",
+)
 class GrafanaProxyView(LoginRequiredMixin, ProxyView):
     """Proxy View"""
     upstream = "http://127.0.0.1:3000/grafana"
