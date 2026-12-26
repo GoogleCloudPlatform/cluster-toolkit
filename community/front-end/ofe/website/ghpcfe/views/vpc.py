@@ -45,7 +45,6 @@ from ..views.asyncview import BackendAsyncView
 from ..serializers import VirtualNetworkSerializer, VirtualSubnetSerializer
 from ..permissions import ClusterAdminPermission, SuperUserRequiredMixin
 from collections import defaultdict
-import json
 
 import logging
 
@@ -209,6 +208,12 @@ class VPCCreateView2(SuperUserRequiredMixin, CreateView):
         self.object = form.save(commit=False)
         self.object.save()
         form.save_m2m()
+        BackendAsyncView.start_background_task(
+            self.request.user,
+            "Create VPC",
+            BackendCreateVPC().cmd,
+            self.object,
+        )
         return HttpResponseRedirect(self.get_success_url())
 
     def get_context_data(self, **kwargs):
@@ -218,8 +223,7 @@ class VPCCreateView2(SuperUserRequiredMixin, CreateView):
         return context
 
     def get_success_url(self):
-        # Redirect to backend view that creates cluster files
-        return reverse("backend-create-vpc", kwargs={"pk": self.object.pk})
+        return reverse("vpc-detail", kwargs={"pk": self.object.pk})
 
 
 class VPCImportView2(SuperUserRequiredMixin, CreateView):
@@ -285,7 +289,7 @@ class VPCImportView2(SuperUserRequiredMixin, CreateView):
     def get_context_data(self, **kwargs):
         """Perform extra query to populate instance types data"""
         context = super().get_context_data(**kwargs)
-        context["vpc_sub_map"] = json.dumps(self.vpc_sub_map)
+        context["vpc_sub_map"] = dict(self.vpc_sub_map)
         context["navtab"] = "vpc"
         return context
 
@@ -544,12 +548,12 @@ class BackendCreateVPC(BackendAsyncView):
     def cmd(self, unused_task_id, unused_token, vpc):
         create_vpc(vpc)
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
-        await self.test_user_is_cluster_admin(request.user)
+            return redirect_to_login(reverse("vpc-detail", kwargs={"pk": pk}))
+        await self.test_user_is_superuser(request.user)
 
         args = await self.get_orm(pk)
         await self.create_task("Create VPC", *args)
@@ -557,7 +561,7 @@ class BackendCreateVPC(BackendAsyncView):
 
 
 class BackendStartVPC(BackendAsyncView):
-    """A view to make async call to create a new VirtualNetwork"""
+    """A view to make async call to start a VirtualNetwork"""
 
     @sync_to_async
     def get_orm(self, vpc_id):
@@ -571,12 +575,12 @@ class BackendStartVPC(BackendAsyncView):
         vpc.cloud_state = "m"
         vpc.save()
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
-        await self.test_user_is_cluster_admin(request.user)
+            return redirect_to_login(reverse("vpc-detail", kwargs={"pk": pk}))
+        await self.test_user_is_superuser(request.user)
 
         args = await self.get_orm(pk)
         await self.create_task("Start VPC", *args)
@@ -620,7 +624,7 @@ class BackendDestroyVPC(BackendAsyncView):
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
             return redirect_to_login(reverse("vpc-destroy", kwargs={"pk": pk}))
-        await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_is_superuser(request.user)
 
         args = await self.get_orm(pk)
         await self.create_task("Destroy VPC", *args)

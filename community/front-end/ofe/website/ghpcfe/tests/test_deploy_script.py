@@ -30,9 +30,11 @@ under both `python3 -m pytest` and `python3 -m unittest`.
 """
 
 import json
+import os
 import re
 import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -732,3 +734,198 @@ class DeployStateBucketNameTests(StateBucketSandbox):
         self.assertEqual(len(name), 63)
         res = self._sandbox_run(sa_exists=True, bucket="absent", computed_name=name)
         self.assertEqual(res["rc"], 0, res["out"])
+
+
+class TarballPackagingTests(unittest.TestCase):
+    """Run build_deployment_tarball() and hcl_escape() against temp trees."""
+
+    FUNCTION_BODY = "\n".join(
+        [
+            _extract_bash_function(DEPLOY_SH, "error"),
+            _extract_bash_function(DEPLOY_SH, "build_deployment_tarball"),
+        ]
+    )
+    HCL_ESCAPE_BODY = _extract_bash_function(DEPLOY_SH, "hcl_escape")
+
+    def _run_tarball_builder(self, script_dir: Path) -> subprocess.CompletedProcess:
+        cmd = (
+            f'SCRIPT_DIR="{script_dir}"\n'
+            f"{self.FUNCTION_BODY}\n"
+            "build_deployment_tarball\n"
+        )
+        # Strip host git identity and global/system config so tests match CI.
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))
+            and k != "EMAIL"
+        }
+        clean_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        clean_env["GIT_CONFIG_NOSYSTEM"] = "1"
+        return subprocess.run(
+            ["bash", "-c", cmd],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _init_repo(self, repo: Path) -> Path:
+        ofe_dir = repo / "community" / "front-end" / "ofe"
+        (ofe_dir / "tf").mkdir(parents=True)
+        (repo / ".gitignore").write_text("credential.json\n", encoding="utf-8")
+        (ofe_dir / "README.md").write_text("original\n", encoding="utf-8")
+        # Tracked golden tfvars outside OFE must not fail the OFE guard.
+        golden = repo / "tools" / "validate_configs" / "golden" / "terraform.tfvars"
+        golden.parent.mkdir(parents=True)
+        golden.write_text('region = "us-central1"\n', encoding="utf-8")
+
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-qm",
+                "init",
+            ],
+            check=True,
+        )
+        return ofe_dir
+
+    def test_packages_clean_repo_and_modified_tracked_files_excluding_untracked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            ofe_dir = self._init_repo(repo)
+            tracked = ofe_dir / "README.md"
+
+            # Clean tree (ref empty -> archives HEAD)
+            res_clean = self._run_tarball_builder(ofe_dir)
+            self.assertEqual(res_clean.returncode, 0, res_clean.stderr + res_clean.stdout)
+            archive = ofe_dir / "tf" / "deployment.tar.gz"
+            with tarfile.open(archive, "r:gz") as tf:
+                self.assertEqual(
+                    tf.extractfile(
+                        "cluster-toolkit/community/front-end/ofe/README.md"
+                    ).read().decode("utf-8"),
+                    "original\n",
+                )
+
+            # Modify tracked file without committing and drop untracked/ignored files.
+            tracked.write_text("local tracked edit\n", encoding="utf-8")
+            (ofe_dir / "credential.json").write_text('{"private_key": "k"}\n', encoding="utf-8")
+            (ofe_dir / "config.yaml").write_text("django_superuser_password: secret\n", encoding="utf-8")
+
+            res = self._run_tarball_builder(ofe_dir)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+            self.assertTrue(archive.is_file())
+            self.assertEqual(stat.S_IMODE(archive.stat().st_mode), 0o600)
+
+            with tarfile.open(archive, "r:gz") as tf:
+                names = tf.getnames()
+                self.assertIn("cluster-toolkit/community/front-end/ofe/README.md", names)
+                content = tf.extractfile(
+                    "cluster-toolkit/community/front-end/ofe/README.md"
+                ).read().decode("utf-8")
+                self.assertEqual(content, "local tracked edit\n")
+                for name in names:
+                    self.assertNotIn("credential.json", name)
+                    self.assertNotIn("config.yaml", name)
+                    self.assertNotIn("/.git/", name)
+                    self.assertFalse(name.endswith("/.git"))
+
+    def test_rejects_tracked_credential_or_tfvars_inside_ofe(self):
+        for rel_path in ("credential.json", "tf/terraform.tfvars"):
+            with self.subTest(rel_path=rel_path), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp) / "repo"
+                ofe_dir = self._init_repo(repo)
+                sensitive = ofe_dir / rel_path
+                sensitive.write_text("placeholder\n", encoding="utf-8")
+                subprocess.run(
+                    ["git", "-C", str(repo), "add", "-f", str(sensitive)], check=True
+                )
+                subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(repo),
+                        "-c",
+                        "user.name=test",
+                        "-c",
+                        "user.email=test@example.com",
+                        "commit",
+                        "-qm",
+                        "track file",
+                    ],
+                    check=True,
+                )
+                res = self._run_tarball_builder(ofe_dir)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("Refusing to package", res.stderr + res.stdout)
+
+    def test_hcl_escape_handles_quotes_backslashes_templates_and_newlines(self):
+        cases = [
+            ("plain-value", "plain-value"),
+            ('a"b\\c', r'a\"b\\c'),
+            ("${var.x}%{if true}", "$${var.x}%%{if true}"),
+            ("line1\nline2\rline3", r"line1\nline2\rline3"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                res = subprocess.run(
+                    ["bash", "-c", f'{self.HCL_ESCAPE_BODY}\nhcl_escape "$1"\n', "_", raw],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(res.stdout, expected)
+
+    def test_fails_outside_git_repo_and_on_unborn_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            non_git = Path(tmp) / "plain"
+            (non_git / "tf").mkdir(parents=True)
+            res = self._run_tarball_builder(non_git)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("git checkout", res.stdout + res.stderr)
+
+            unborn = Path(tmp) / "unborn"
+            (unborn / "tf").mkdir(parents=True)
+            subprocess.run(["git", "-C", str(unborn), "init", "-q"], check=True)
+            res_unborn = self._run_tarball_builder(unborn)
+            self.assertNotEqual(res_unborn.returncode, 0)
+            self.assertIn("commit", res_unborn.stdout + res_unborn.stderr)
+
+    def test_daily_test_pipeline_creates_commit_and_deploy_uses_private_umask(self):
+        deploy_src = DEPLOY_SH.read_text(encoding="utf-8")
+        self.assertIn('CREDENTIAL_FILE="${CREDENTIAL_FILE:-${SCRIPT_DIR}/credential.json}"', deploy_src)
+        self.assertIn("umask 077", deploy_src)
+        self.assertIn("rm -f terraform.tfvars", deploy_src)
+        self.assertNotIn("/tmp/cluster-toolkit", deploy_src)
+        deploy_body = _extract_bash_function(DEPLOY_SH, "deploy")
+        self.assertLess(
+            deploy_body.index("build_deployment_tarball"),
+            deploy_body.index("deploy_state_bucket"),
+        )
+
+        daily_cfg = (
+            OFE_DIR.parents[2]
+            / "tools"
+            / "cloud-build"
+            / "daily-tests"
+            / "builds"
+            / "ofe-deployment.yaml"
+        ).read_text(encoding="utf-8")
+        init_idx = daily_cfg.index("git init .")
+        commit_idx = daily_cfg.index("commit --allow-empty -qm")
+        binary_idx = daily_cfg.index("bash tools/get_binary.sh")
+        ansible_idx = daily_cfg.index("ansible-playbook")
+        self.assertLess(init_idx, commit_idx)
+        self.assertLess(commit_idx, binary_idx)
+        self.assertLess(binary_idx, ansible_idx)

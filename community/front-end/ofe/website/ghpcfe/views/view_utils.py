@@ -301,7 +301,12 @@ class RegistryDataHelper:
     def normalize_image(image_str):
         if not image_str:
             return ""
-        return image_str.split("@")[0].split(":")[0]
+        ref = image_str.split("://", 1)[-1].split("@", 1)[0]
+        last_colon = ref.rfind(":")
+        last_slash = ref.rfind("/")
+        if last_colon > last_slash:
+            return ref[:last_colon]
+        return ref
 
     @staticmethod
     def match_artifact(build_dest, artifact_uri):

@@ -45,10 +45,13 @@
     <div class="alert alert-info">This workbench is destroyed and its settings archived. No further change is possible.</div>
     {% endif %}
     {% if object.status == "n" and admin_view == 1 %}
-      <a href="{% url 'backend-start-workbench' object.id %}" class="btn btn-primary">Create</a>
+      <form method="post" action="{% url 'backend-start-workbench' object.id %}" class="d-inline">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-primary">Create</button>
+      </form>
     {% endif %}
     {% if object.status == "r" %}
-      <a href="https://{{ object.proxy_uri }}" class="btn btn-primary" target="_blank">Open JupyterLab</a>
+      <a href="https://{{ object.proxy_uri }}" class="btn btn-primary" target="_blank" rel="noopener noreferrer">Open JupyterLab</a>
       {% if admin_view == 1 %}
         <a href="{% url 'workbench-destroy' object.id %}" class="btn btn-primary">Destroy</a>
       {% endif %}
@@ -58,7 +61,10 @@
         <a href="{% url 'workbench-delete' object.id %}" class="btn btn-primary">Delete</a>
       {% endif %}
       {% if object.status == "d" %}
-        <a href="{% url 'backend-start-workbench' object.id %}" class="btn btn-primary">Recreate</a>
+        <form method="post" action="{% url 'backend-start-workbench' object.id %}" class="d-inline">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-primary">Recreate</button>
+        </form>
       {% endif %}
     {% endif %}
 

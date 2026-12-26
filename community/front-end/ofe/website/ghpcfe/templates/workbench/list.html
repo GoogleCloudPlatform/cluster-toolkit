@@ -77,7 +77,10 @@
                     {% if not workbench.status == "d" %}
                       <div class="dropdown-divider"></div>
                     {% endif %}
-                    <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'backend-start-workbench' workbench.id %}">Start Workbench</a>
+                    <form method="post" action="{% url 'backend-start-workbench' workbench.id %}">
+                      {% csrf_token %}
+                      <button type="submit" class="dropdown-item btn btn-sm btn-secondary">Start Workbench</button>
+                    </form>
                   {% endif %}
                   {% if workbench.status == "r" or workbench.status == "i" or workbench.status == "s"  %}
                     <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'workbench-destroy' workbench.id %}">Destroy</a>
@@ -85,7 +88,7 @@
                 {% endif %}
                 {% if workbench.status == "r" %}
                   <div class="dropdown-divider"></div>
-                  <a class="dropdown-item btn btn-sm btn-secondary" href="https://{{ workbench.proxy_uri }}" target="_blank">Open JupyterLab </a>
+                  <a class="dropdown-item btn btn-sm btn-secondary" href="https://{{ workbench.proxy_uri }}" target="_blank" rel="noopener noreferrer">Open JupyterLab </a>
                 {% endif %}
               </div>
             </div>

@@ -377,8 +377,7 @@
 
     const cloudZoneInput = document.getElementById('id_cloud_zone');
     cloudZoneInput.addEventListener('change', function() {
-        updateMachineAvailability();
-        updateDiskAvailability();
+        updateMachineAvailability().always(updateDiskAvailability);
     });
 
     populateRegionsAndZones();
@@ -393,7 +392,10 @@
       });
   }
 
+  var machAvailReqId = 0;
+
   function updateMachineAvailability() {
+    var reqId = ++machAvailReqId;
     // Get machine Info
     // For each select of class 'machine_type_select'...
     //     Save it's value
@@ -402,6 +404,7 @@
     //     Restore it's value
     var cloudZoneInput = document.getElementById('id_cloud_zone');
     var cloudRegionInput = document.getElementById('id_cloud_region');
+    var zone, region;
 
     if (!cloudZoneInput.readOnly) {
       // If the field is not read-only, use select options
@@ -413,12 +416,15 @@
       region = cloudRegionInput.value;
     }
 
-    machine_info = $.ajax({
-      url: "{% url 'api-instancetype-list' %}" + "?cluster={{ object.id }}&region=" + region + "&zone=" + zone,
+    return $.ajax({
+      url: "{% url 'api-instancetype-list' %}",
+      data: { cluster: "{{ object.id }}", region: region, zone: zone },
       type: "GET",
-      dataType: "json",
-      headers: { 'X-CSRFToken': getCookie("csrftoken") }
+      dataType: "json"
     }).done(function (data) {
+      if (reqId !== machAvailReqId || !data || !Array.isArray(data.machine_types)) {
+        return;
+      }
       $(".machine_type_select:visible").each(function (pos, selObj) {
         var curVal = selObj.value;
         $(selObj).empty();
@@ -434,11 +440,14 @@
         selObj.onchange = function () {
           var newMachType = selObj.value;
           machine_data = $.ajax({
-            url: "{% url 'api-instancetype-list' %}" + newMachType + "/?cluster={{ object.id }}&region=" + region + "&zone=" + zone,
+            url: "{% url 'api-instancetype-list' %}" + encodeURIComponent(newMachType) + "/",
+            data: { cluster: "{{ object.id }}", region: region, zone: zone },
             type: "GET",
-            dataType: "json",
-            headers: { 'X-CSRFToken': getCookie("csrftoken") }
+            dataType: "json"
           }).done(function (data) {
+            if (reqId !== machAvailReqId || selObj.value !== newMachType || !data || !data.accelerators) {
+              return;
+            }
             oldGPUType = gpuType.value;
             $(gpuType).empty();
             accelerators = new Map(Object.entries(data.accelerators));
@@ -495,16 +504,25 @@
             gpuType.readOnly = (accelerators.size == 0);
           });
         };
-        selObj.value = curVal;
-        selObj.onchange();
+        var hasCurVal = Array.prototype.some.call(selObj.options, function (opt) {
+          return opt.value === curVal;
+        });
+        selObj.value = hasCurVal ? curVal : (selObj.options.length ? selObj.options[0].value : "");
+        if (selObj.value) {
+          selObj.onchange();
+        }
 
       });
     });
   }
 
+  var diskAvailReqId = 0;
+
   function updateDiskAvailability() {
+    var reqId = ++diskAvailReqId;
     var cloudZoneInput = document.getElementById('id_cloud_zone');
     var cloudRegionInput = document.getElementById('id_cloud_region');
+    var zone, region;
 
     if (!cloudZoneInput.readOnly) {
         zone = cloudZoneInput.options[cloudZoneInput.selectedIndex].text;
@@ -515,82 +533,99 @@
     }
 
     $.ajax({
-        url: "{% url 'api-disktype-list' %}" + "?cluster={{ object.id }}&region=" + region + "&zone=" + zone,
+        url: "{% url 'api-disktype-list' %}",
+        data: { cluster: "{{ object.id }}", region: region, zone: zone },
         type: "GET",
-        dataType: "json",
-        headers: { 'X-CSRFToken': getCookie("csrftoken") }
+        dataType: "json"
     }).done(function (data) {
+        if (reqId !== diskAvailReqId || !data || !Array.isArray(data.disks)) {
+            return;
+        }
+        var machineTypeRequests = {};
         $(".part_formset_row, .login_row, .controller_row").each(function () {
             var formRow = $(this);
             var machineTypeSelect = formRow.find('.machine_type_select');
             var machineType = machineTypeSelect.val();
-            
-            var invalidDiskTypes = [];
 
-            // Fetch the invalid disk types for the selected machine type
-            $.ajax({
-                url: "{% url 'api-instancetype-list' %}" + machineType + "/?cluster={{ object.id }}&region=" + region + "&zone=" + zone,
-                type: "GET",
-                dataType: "json",
-                async: false, // To ensure we get the data before proceeding
-                headers: { 'X-CSRFToken': getCookie("csrftoken") }
-            }).done(function(machineData) {
-                invalidDiskTypes = machineData.invalid_disk_types || [];
-            });
-
-            formRow.find(".disk_type_select").each(function (pos, selObj) {
-              var curVal = selObj.value;
-              $(selObj).empty();
-
-              if (machineType && 
-              (machineType.startsWith('c4-') ||
-               machineType.startsWith('n4-') ||
-               machineType.startsWith('x4-'))) {
-                  var option = document.createElement("option");
-                  option.text = "Hyperdisk Balanced Persistent Disk";
-                  option.setAttribute("value", "hyperdisk-balanced");
-                  selObj.appendChild(option);
-              } else {
-                  var additionalDisk = selObj.id.slice(0, selObj.id.lastIndexOf("_disk_type"));
-                  if (additionalDisk.endsWith("additional")) {
-                      $.each(data.disks, function (i, disk_info) {
-                          if (invalidDiskTypes.indexOf(disk_info.name) === -1) {
-                              var option = document.createElement("option");
-                              option.text = disk_info.description;
-                              option.setAttribute("value", disk_info.name);
-                              selObj.appendChild(option);
-                          }
-                      });
-                  } else {
-                      $.each(data.disks, function (i, disk_info) {
-                          if ((disk_info.name === 'local-ssd' ||
-                               disk_info.name.startsWith("pd-")) &&
-                               invalidDiskTypes.indexOf(disk_info.name) === -1) {
-                              var option = document.createElement("option");
-                              option.text = disk_info.description;
-                              option.setAttribute("value", disk_info.name);
-                              selObj.appendChild(option);
-                          }
-                      });
-                  }
+            function populateDisks(invalidDiskTypes) {
+              if (reqId !== diskAvailReqId || formRow.find('.machine_type_select').val() !== machineType) {
+                  return;
               }
+              formRow.find(".disk_type_select").each(function (pos, selObj) {
+                var curVal = selObj.value;
+                $(selObj).empty();
 
-                var id_prefix = selObj.id.slice(0, selObj.id.lastIndexOf("_disk_type"));
-                var disk_size_sel = $(selObj).parentsUntil("tbody").find("#" + id_prefix + "_disk_size")[0];
-                selObj.onchange = function () {
-                    var disk = data.disks.find(d => d.name == selObj.value);
-                    if (disk) {
-                        disk_size_sel.min = disk.minSizeGB;
-                        disk_size_sel.max = disk.maxSizeGB;
-                        if (Number(disk_size_sel.value) < disk_size_sel.min) {
-                            disk_size_sel.value = disk_size_sel.min;
-                        } else if (Number(disk_size_sel.value) > disk_size_sel.max) {
-                            disk_size_sel.value = disk_size_sel.max;
-                        }
+                if (machineType &&
+                (machineType.startsWith('c4-') ||
+                 machineType.startsWith('n4-') ||
+                 machineType.startsWith('x4-'))) {
+                    var option = document.createElement("option");
+                    option.text = "Hyperdisk Balanced Persistent Disk";
+                    option.setAttribute("value", "hyperdisk-balanced");
+                    selObj.appendChild(option);
+                } else {
+                    var additionalDisk = selObj.id.slice(0, selObj.id.lastIndexOf("_disk_type"));
+                    if (additionalDisk.endsWith("additional")) {
+                        $.each(data.disks, function (i, disk_info) {
+                            if (invalidDiskTypes.indexOf(disk_info.name) === -1) {
+                                var option = document.createElement("option");
+                                option.text = disk_info.description;
+                                option.setAttribute("value", disk_info.name);
+                                selObj.appendChild(option);
+                            }
+                        });
+                    } else {
+                        $.each(data.disks, function (i, disk_info) {
+                            if ((disk_info.name === 'local-ssd' ||
+                                 disk_info.name.startsWith("pd-")) &&
+                                 invalidDiskTypes.indexOf(disk_info.name) === -1) {
+                                var option = document.createElement("option");
+                                option.text = disk_info.description;
+                                option.setAttribute("value", disk_info.name);
+                                selObj.appendChild(option);
+                            }
+                        });
                     }
-                };
-                selObj.value = curVal;
-                selObj.onchange();
+                }
+
+                  var id_prefix = selObj.id.slice(0, selObj.id.lastIndexOf("_disk_type"));
+                  var disk_size_sel = $(selObj).parentsUntil("tbody").find("#" + id_prefix + "_disk_size")[0];
+                  selObj.onchange = function () {
+                      var disk = data.disks.find(d => d.name == selObj.value);
+                      if (disk) {
+                          disk_size_sel.min = disk.minSizeGB;
+                          disk_size_sel.max = disk.maxSizeGB;
+                          if (Number(disk_size_sel.value) < disk_size_sel.min) {
+                              disk_size_sel.value = disk_size_sel.min;
+                          } else if (Number(disk_size_sel.value) > disk_size_sel.max) {
+                              disk_size_sel.value = disk_size_sel.max;
+                          }
+                      }
+                  };
+                  var hasCurVal = Array.prototype.some.call(selObj.options, function (opt) {
+                      return opt.value === curVal;
+                  });
+                  selObj.value = hasCurVal ? curVal : (selObj.options.length ? selObj.options[0].value : "");
+                  selObj.onchange();
+              });
+            }
+
+            if (!machineType) {
+                populateDisks([]);
+                return;
+            }
+            if (!machineTypeRequests[machineType]) {
+                machineTypeRequests[machineType] = $.ajax({
+                    url: "{% url 'api-instancetype-list' %}" + encodeURIComponent(machineType) + "/",
+                    data: { cluster: "{{ object.id }}", region: region, zone: zone },
+                    type: "GET",
+                    dataType: "json"
+                });
+            }
+            machineTypeRequests[machineType].done(function(machineData) {
+                populateDisks(machineData.invalid_disk_types || []);
+            }).fail(function() {
+                populateDisks([]);
             });
         });
     });
@@ -606,7 +641,7 @@
 
     // Make the request to the backend
     var xhr = new XMLHttpRequest();
-    xhr.open('GET', '/backend/get-regions/' + selectedCredential, true);
+    xhr.open('GET', '/backend/get-regions/' + encodeURIComponent(selectedCredential), true);
     xhr.onreadystatechange = function () {
       if (xhr.readyState === 4 && xhr.status === 200) {
         // Parse the response as JSON
@@ -651,8 +686,7 @@
           }
 
           //Update node types and disk based on zone
-          updateMachineAvailability();
-          updateDiskAvailability();
+          updateMachineAvailability().always(updateDiskAvailability);
 
         });
 
@@ -668,7 +702,7 @@
 
 function deletePartition(partitionId, row) {
     $.ajax({
-        url: '/clusters/partition-delete/' + partitionId,
+        url: '/clusters/partition-delete/' + encodeURIComponent(partitionId),
         type: 'POST',
         data: {
             'csrfmiddlewaretoken': '{{ csrf_token }}',
@@ -717,8 +751,7 @@ function deletePartition(partitionId, row) {
     prefix: 'partitions',
     formCssClass: 'dynamic-part',
     added: function(row) {
-        updateMachineAvailability();
-        updateDiskAvailability();
+        updateMachineAvailability().always(updateDiskAvailability);
         }, // Called each time a new form is added
     removed: function(row) {
         var partitionId = $(row).children('td').eq(0).data('partition-id');
@@ -808,8 +841,7 @@ function deletePartition(partitionId, row) {
       elements[i].style.display = 'none';
     }
 
-    updateDiskAvailability();
-    updateMachineAvailability();
+    updateMachineAvailability().always(updateDiskAvailability);
   });
 </script>
 {% endif %}

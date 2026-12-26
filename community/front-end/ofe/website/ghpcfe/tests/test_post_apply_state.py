@@ -108,6 +108,11 @@ def _load_clusterinfo():
     stubs.update(
         {
             "django": _package("django"),
+            "django.core": _package("django.core"),
+            "django.core.exceptions": _module(
+                "django.core.exceptions",
+                ValidationError=type("ValidationError", (Exception,), {}),
+            ),
             "django.template": _module(
                 "django.template", engines=mock.MagicMock()
             ),

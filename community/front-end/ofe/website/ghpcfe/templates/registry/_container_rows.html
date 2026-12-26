@@ -57,7 +57,7 @@
                     <li>
                         <form method="post"
                             action="{% url 'delete-container' object.id image.resource_name %}"
-                            onsubmit="return confirm('This will remove ALL versions of {{ image.name }}. Proceed?');"
+                            onsubmit="return confirm('This will remove ALL versions of {{ image.name|escapejs }}. Proceed?');"
                             style="display:inline;">
                                 {% csrf_token %}
                                 <button type="submit" class="dropdown-item text-danger">Delete</button>
@@ -83,7 +83,7 @@
                 <form method="post"
                     action="{% url 'delete-container' object.id image.resource_name %}"
                     style="display:inline;"
-                    onsubmit="return confirm('This will remove ALL versions of {{ image.name }}. Proceed?');">
+                    onsubmit="return confirm('This will remove ALL versions of {{ image.name|escapejs }}. Proceed?');">
                     {% csrf_token %}
                     <button type="submit" class="btn btn-danger btn-sm ms-1">
                         Delete
@@ -102,7 +102,7 @@
                 <form method="post"
                       action="{% url 'delete-container' object.id image.resource_name %}"
                       style="display:inline;"
-                      onsubmit="return confirm('This will remove ALL versions of {{ image.name }}. Proceed?');">
+                      onsubmit="return confirm('This will remove ALL versions of {{ image.name|escapejs }}. Proceed?');">
                     {% csrf_token %}
                     <button type="submit" class="btn btn-danger btn-sm ms-1">
                         Delete

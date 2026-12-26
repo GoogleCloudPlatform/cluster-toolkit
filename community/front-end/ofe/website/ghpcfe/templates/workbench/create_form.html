@@ -17,14 +17,15 @@
 {% extends "base_generic.html" %}
 
 {% block extrameta %}
+{{ subnet_regions|json_script:"subnet-regions-data" }}
+{{ region_info|json_script:"region-info-data" }}
+{{ cluster_subnets|json_script:"cluster-subnets-data" }}
 <script>
-function subnetSelected() {
-    {% autoescape off %}
-    var subnet_map = {{ subnet_regions }};
-    var region_info = {{ region_info }};
-    var cluster_subnets = {{ cluster_subnets }};
-    {% endautoescape %}
+var subnet_map = JSON.parse(document.getElementById("subnet-regions-data").textContent);
+var region_info = JSON.parse(document.getElementById("region-info-data").textContent);
+var cluster_subnets = JSON.parse(document.getElementById("cluster-subnets-data").textContent);
 
+function subnetSelected() {
     subnet_element = document.getElementById("id_subnet");
     zone_element = document.getElementById("id_cloud_zone");
     cluster_element = document.getElementById("id_attached_cluster");
@@ -38,10 +39,10 @@ function subnetSelected() {
       cluster_element.disabled = false;
 
       $("#id_cloud_zone").find('option').remove().end();
-      region_info[subnet_map[subnet_element.value]].forEach(function (item) {
+      (region_info[subnet_map[subnet_element.value]] || []).forEach(function (item) {
         var el = document.createElement("option");
         el.text = item;
-        el.setAttribute("value", item) 
+        el.setAttribute("value", item);
         zone_element.appendChild(el);
       });
       
@@ -49,7 +50,7 @@ function subnetSelected() {
       el.text = "---";
       el.setAttribute("value", "");
       cluster_element.appendChild(el);
-      Object.entries(cluster_subnets[subnet_element.value]).forEach(function (item) {
+      Object.entries(cluster_subnets[subnet_element.value] || {}).forEach(function (item) {
         const [cid, cname] = item;
         var el = document.createElement("option");
         el.text = "Cluster " + cid + " '" + cname + "'";
@@ -111,7 +112,7 @@ window.onload=initPage;
       {{ form.subnet.errors }}
       {{ form.subnet.label_tag }}
       {{ form.subnet }}
-        <small class="form-text text-muted">{{ form.subnet.help_text }} - Please note user-managed workbenches are not available in all regions, see <a href="https://cloud.google.com/vertex-ai/docs/general/locations#vertex-ai-workbench-locations" target="_blank"> Workbench Documentation</a> for more detail on currently available regions</small>
+        <small class="form-text text-muted">{{ form.subnet.help_text }} - Please note user-managed workbenches are not available in all regions, see <a href="https://cloud.google.com/vertex-ai/docs/general/locations#vertex-ai-workbench-locations" target="_blank" rel="noopener noreferrer"> Workbench Documentation</a> for more detail on currently available regions</small>
     </div>
     <div class="form-group">
       {{ form.cloud_zone.errors }}

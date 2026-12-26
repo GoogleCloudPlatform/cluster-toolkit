@@ -68,7 +68,7 @@
 
   <p><b>Registry Console URL:</b>
     {% if registry_console_url %}
-        <a href="{{ registry_console_url }}" target="_blank">Open in GCP</a>
+        <a href="{{ registry_console_url }}" target="_blank" rel="noopener noreferrer">Open in GCP</a>
     {% else %}
         <em>Not available</em>
     {% endif %}
@@ -85,7 +85,6 @@
   {% if admin_view == 1 and object.status == "n" %}
     <a href="{% url 'application-update' object.id %}" class="btn btn-primary">Edit</a>
     <a href="{% url 'application-delete' object.id %}" class="btn btn-primary">Delete</a>
-    <a href="{% url 'backend-container-install' object.id %}" class="btn btn-primary">Install</a>
   {% endif %}
 
   {% if object.status == "r" %}

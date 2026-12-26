@@ -289,7 +289,7 @@ class BackendDestroyFilesystem(BackendAsyncView):
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
             return redirect_to_login(reverse("fs-destroy", kwargs={"pk": pk}))
-        await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_is_superuser(request.user)
 
         args = await self.get_orm(pk)
         await self.create_task("Destroy Filesystem", *args)
@@ -314,7 +314,7 @@ class BackendCreateFilesystem(BackendAsyncView):
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
             return redirect_to_login(reverse("fs-detail", kwargs={"pk": pk}))
-        await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_is_superuser(request.user)
 
         args = await self.get_orm(pk)
         await self.create_task("Create Filestore", *args)
@@ -337,7 +337,7 @@ class BackendUpdateFilesystem(BackendAsyncView):
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
             return redirect_to_login(reverse("fs-detail", kwargs={"pk": pk}))
-        await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_is_superuser(request.user)
 
         args = await self.get_orm(pk)
         await self.create_task("Update Filestore TF Vars", *args)
@@ -364,7 +364,7 @@ class BackendStartFilesystem(BackendAsyncView):
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
             return redirect_to_login(reverse("fs-detail", kwargs={"pk": pk}))
-        await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_is_superuser(request.user)
 
         args = await self.get_orm(pk)
         await self.create_task("Start Filestore", *args)
