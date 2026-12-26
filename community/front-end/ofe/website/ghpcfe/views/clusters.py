@@ -55,7 +55,6 @@ from ..models import (
     FilesystemImpl,
     ClusterPartition,
     VirtualSubnet,
-    Task,
     User,
     ContainerRegistry,
 )

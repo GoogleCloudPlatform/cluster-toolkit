@@ -168,6 +168,9 @@ class PullToArtifactRegistryView(BackendAsyncView):
                     credentials=scoped_credentials
                 )
                 secret_id = f"ofe-pull-{uuid.uuid4().hex[:16]}"
+                # Secret expires automatically after 3h (covering queue time
+                # plus the 1h build timeout) and is deleted immediately below
+                # if starting the build fails.
                 created = sm_client.create_secret(
                     parent=f"projects/{project_id}",
                     secret_id=secret_id,

@@ -133,11 +133,16 @@ class WebserverStartupScriptTests(unittest.TestCase):
         self.assertLess(tar_local_rm_idx, setup_complete_idx)
         self.assertLess(setup_complete_idx, tar_gcs_rm_idx)
 
-        # Early-exit reboot branch uses setup_complete/service guard and split cleanup.
+        # Early-exit reboot branch uses .setup_complete, preserving the
+        # legacy gcluster.service check only when no mid-boot marker exists.
         self.assertIn(
-            "if [[ -f /opt/gcluster/.setup_complete || -f /etc/systemd/system/gcluster.service ]]; then",
+            "if [[ -f /opt/gcluster/.setup_complete || (-f /etc/systemd/system/gcluster.service && ! -f /var/lib/gcluster-setup.started) ]]; then",
             lines,
         )
+        setup_started_idx = lines.index("touch /var/lib/gcluster-setup.started")
+        setup_started_rm_idx = lines.index("rm -f /var/lib/gcluster-setup.started")
+        self.assertLess(setup_started_idx, setup_complete_idx)
+        self.assertLess(setup_complete_idx, setup_started_rm_idx)
         self.assertIn(
             'gcloud storage rm "gs://${config_bucket}/webserver/config" 2>/dev/null || true',
             lines,
@@ -155,6 +160,8 @@ class WebserverStartupScriptTests(unittest.TestCase):
         self.assertIn("sha256sum --check --status", src)
         self.assertNotIn("shellcheck-stable", src)
         self.assertNotIn("go.dev/dl/?mode=json", src)
+        self.assertIn("github.com/google/addlicense@v1.2.0", src)
+        self.assertNotIn("addlicense@latest", src)
 
         for var in ("YQ_SHA256", "SHELLCHECK_SHA256", "GO_SHA256"):
             match = re.search(rf'^{var}="([0-9a-f]{{64}})"$', src, re.MULTILINE)

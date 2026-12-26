@@ -183,7 +183,11 @@ parameters, to configure TKFE.
      FrontEnd (see below). In `tarball` deployment mode, `deploy.sh` packages
      tracked repository files (including uncommitted edits to tracked files)
      using `git archive`, so untracked local files such as `credential.json`
-     and `config.yaml` are excluded automatically.
+     and `config.yaml` are excluded automatically. Note that both
+     `webserver/config` and `webserver/deployment.tar.gz` remain
+     Terraform-managed bucket objects, so re-running `deploy.sh` or
+     `terraform apply` against an already-initialized VM recreates them until
+     the next VM reboot or manual removal with `gcloud storage rm`.
 1. Confirm the parameters are correct when prompted and the deployment can
    proceed.
    - If confirmed, the VM instance will be created.  This can take a few

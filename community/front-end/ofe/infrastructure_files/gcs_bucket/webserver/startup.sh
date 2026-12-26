@@ -37,12 +37,14 @@ deployment_name=$(curl --silent --show-error http://metadata/computeMetadata/v1/
 
 # Exit if deployment already exists to stop startup script running on reboots
 #
-if [[ -f /opt/gcluster/.setup_complete || -f /etc/systemd/system/gcluster.service ]]; then
+if [[ -f /opt/gcluster/.setup_complete || (-f /etc/systemd/system/gcluster.service && ! -f /var/lib/gcluster-setup.started) ]]; then
 	printf "It appears gcluster has already been deployed. Exiting...\n"
 	gcloud storage rm "gs://${config_bucket}/webserver/config" 2>/dev/null || true
 	gcloud storage rm "gs://${config_bucket}/webserver/deployment.tar.gz" 2>/dev/null || true
 	exit 0
 fi
+
+touch /var/lib/gcluster-setup.started
 
 WORKDIR=$(umask 077 && mktemp -d) || exit 1
 trap 'rm -rf -- "${WORKDIR}"' EXIT
@@ -231,6 +233,7 @@ printf "Adding gcluster user...\n"
 #    so it is better to recreate it as one, rather than just usermod it).
 #
 if id gcluster >/dev/null 2>&1; then
+	systemctl stop gcluster.service supervisord.service 2>/dev/null || true
 	userdel -r gcluster 2>/dev/null
 fi
 useradd -r -m -d /opt/gcluster gcluster
@@ -290,7 +293,7 @@ GCP_PROJECT="${GCP_PROJECT}" \
 
   printf "\nDownloading ghpc dependencies...\n"
   go install github.com/terraform-docs/terraform-docs@v0.16.0
-  go install github.com/google/addlicense@latest
+  go install github.com/google/addlicense@v1.2.0
   pushd /opt/gcluster/cluster-toolkit
   make
   popd
@@ -441,6 +444,7 @@ fi
 rm -f "${tmpcron}"
 
 touch /opt/gcluster/.setup_complete
+rm -f /var/lib/gcluster-setup.started
 if ! gcloud storage rm "gs://${config_bucket}/webserver/config"; then
 	echo "WARNING: Failed to remove gs://${config_bucket}/webserver/config" >&2
 fi

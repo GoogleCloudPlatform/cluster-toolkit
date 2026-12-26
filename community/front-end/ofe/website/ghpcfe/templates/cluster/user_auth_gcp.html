@@ -150,8 +150,10 @@ function startAuth() {
             }
             pollForURL();
         },
-        error: function() {
-            status_text.textContent = "Failed to start authorization. Please try again.";
+        error: function(xhr) {
+            status_text.textContent = xhr.status === 501
+                ? "Google Cloud Storage authentication is not currently supported."
+                : "Failed to start authorization. Please try again.";
             start_button.disabled = false;
         }
     });
