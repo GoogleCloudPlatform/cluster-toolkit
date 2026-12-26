@@ -33,7 +33,7 @@ vars:
   zone:
 
   # Cidr block containing the IP of the machine calling terraform.
-  # The following line must be updated for this example to work.
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:
 
   # Enable DWS Flex Start.

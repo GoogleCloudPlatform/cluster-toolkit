@@ -2552,6 +2552,140 @@ func TestCIDRValidator(t *testing.T) {
 			t.Fatal("expected invalid CIDR master_ipv4_cidr_block to fail, got nil")
 		}
 	})
+
+	t.Run("multi_cidr_split_comma_and_list", func(t *testing.T) {
+		csvRule := modulereader.ValidationRule{
+			Validator:    "cidr",
+			ErrorMessage: "authorized_cidrs must contain valid CIDR blocks.",
+			Inputs: map[string]interface{}{
+				"vars":        []interface{}{"authorized_cidrs"},
+				"split_comma": true,
+			},
+		}
+
+		bp := createBaseTestBlueprint()
+		bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{
+			"authorized_cidrs": cty.StringVal("10.0.0.0/8, 192.168.1.0/24"),
+		})
+		if err := validator.Validate(bp, bp.Groups[0].Modules[0], csvRule, bp.Groups[0], 0); err != nil {
+			t.Fatalf("expected valid comma-separated CIDRs to pass, got: %v", err)
+		}
+
+		bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{
+			"authorized_cidrs": cty.TupleVal([]cty.Value{
+				cty.StringVal("10.0.0.0/8"),
+				cty.StringVal("192.168.1.0/24"),
+			}),
+		})
+		if err := validator.Validate(bp, bp.Groups[0].Modules[0], csvRule, bp.Groups[0], 0); err != nil {
+			t.Fatalf("expected valid list of CIDRs to pass, got: %v", err)
+		}
+
+		bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{
+			"authorized_cidrs": cty.StringVal("10.0.0.0/8, bad-cidr"),
+		})
+		if err := validator.Validate(bp, bp.Groups[0].Modules[0], csvRule, bp.Groups[0], 0); err == nil {
+			t.Fatal("expected invalid CIDR inside comma-separated string to fail, got nil")
+		}
+
+		bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{
+			"authorized_cidrs": cty.StringVal(" , "),
+		})
+		if err := validator.Validate(bp, bp.Groups[0].Modules[0], csvRule, bp.Groups[0], 0); err == nil {
+			t.Fatal("expected blank comma-separated string to fail when allow_null is false, got nil")
+		}
+	})
+}
+
+func TestCIDRValidator_MultiCIDREdgeCases(t *testing.T) {
+	validator := &CIDRValidator{}
+	ruleWith := func(inputs map[string]interface{}) modulereader.ValidationRule {
+		return modulereader.ValidationRule{
+			Validator:    "cidr",
+			ErrorMessage: "authorized_cidrs must contain valid CIDR blocks.",
+			Inputs:       inputs,
+		}
+	}
+	cases := []struct {
+		name    string
+		inputs  map[string]interface{}
+		val     cty.Value
+		wantErr bool
+	}{
+		{
+			name:    "split_comma_false_rejects_csv",
+			inputs:  map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": false},
+			val:     cty.StringVal("10.0.0.0/8, 192.168.1.0/24"),
+			wantErr: true,
+		},
+		{
+			name:    "invalid_non_bool_split_comma",
+			inputs:  map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": "yes"},
+			val:     cty.StringVal("10.0.0.0/8"),
+			wantErr: true,
+		},
+		{
+			name:    "split_comma_allow_null_accepts_blank_csv",
+			inputs:  map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true, "allow_null": true},
+			val:     cty.StringVal(" , "),
+			wantErr: false,
+		},
+		{
+			name:    "split_comma_allow_null_accepts_null",
+			inputs:  map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true, "allow_null": true},
+			val:     cty.NullVal(cty.String),
+			wantErr: false,
+		},
+		{
+			name:    "split_comma_disallow_null_rejects_null",
+			inputs:  map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
+			val:     cty.NullVal(cty.String),
+			wantErr: true,
+		},
+		{
+			name:    "list_containing_csv_passes",
+			inputs:  map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
+			val:     cty.TupleVal([]cty.Value{cty.StringVal("10.0.0.0/8, 192.168.1.0/24")}),
+			wantErr: false,
+		},
+		{
+			name:    "empty_tuple_passes",
+			inputs:  map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
+			val:     cty.EmptyTupleVal,
+			wantErr: false,
+		},
+		{
+			name:    "empty_string_list_passes",
+			inputs:  map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
+			val:     cty.ListValEmpty(cty.String),
+			wantErr: false,
+		},
+		{
+			name:    "list_with_empty_string_fails",
+			inputs:  map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
+			val:     cty.TupleVal([]cty.Value{cty.StringVal("10.0.0.0/8"), cty.StringVal("")}),
+			wantErr: true,
+		},
+		{
+			name:    "list_with_null_fails",
+			inputs:  map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
+			val:     cty.TupleVal([]cty.Value{cty.NullVal(cty.String)}),
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bp := createBaseTestBlueprint()
+			bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{"authorized_cidrs": tc.val})
+			err := validator.Validate(bp, bp.Groups[0].Modules[0], ruleWith(tc.inputs), bp.Groups[0], 0)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
 }
 
 func runModuleRules(bp config.Blueprint, rules []modulereader.ValidationRule) error {

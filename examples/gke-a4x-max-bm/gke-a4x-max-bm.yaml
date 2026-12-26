@@ -33,6 +33,7 @@ vars:
   # Cidr block containing the IP of the machine calling terraform.
   # To allow all (IAM restrictions still enforced), use 0.0.0.0/0
   # To allow only your IP address, use <YOUR-IP-ADDRESS>/32
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:
 
   # The number of nodes to be created
@@ -147,9 +148,7 @@ deployment_groups:
       enable_shielded_nodes: false
       configure_workload_identity_sa: true
       k8s_service_account_name: $(vars.k8s_service_account_name)
-      master_authorized_networks:
-      - cidr_block: $(vars.authorized_cidr)
-        display_name: "kubectl-access-network"
+      authorized_cidrs: $(vars.authorized_cidr)
       version_prefix: $(vars.version_prefix)
       release_channel: REGULAR
       maintenance_exclusions:

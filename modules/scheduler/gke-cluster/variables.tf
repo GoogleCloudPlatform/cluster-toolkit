@@ -407,6 +407,53 @@ variable "master_authorized_networks" {
 
 }
 
+variable "authorized_cidrs" {
+  description = "CIDR block(s) allowed to access the Kubernetes master through HTTPS. Accepts a single CIDR string, a comma-separated string of CIDRs, or a list of CIDR strings (including `[]`). Combined with `master_authorized_networks`."
+  type        = any
+  default     = []
+
+  validation {
+    condition = (
+      var.authorized_cidrs != null &&
+      (
+        try(
+          var.authorized_cidrs == tostring(var.authorized_cidrs) &&
+          length([
+            for s in split(",", tostring(var.authorized_cidrs)) : trimspace(s)
+            if trimspace(s) != ""
+          ]) > 0 &&
+          can([
+            for s in split(",", tostring(var.authorized_cidrs)) : cidrhost(trimspace(s), 0)
+            if trimspace(s) != ""
+          ]),
+          false
+        ) ||
+        try(
+          alltrue([
+            for item in tolist(var.authorized_cidrs) : (
+              item != null &&
+              try(
+                item == tostring(item) &&
+                length([
+                  for s in split(",", tostring(item)) : trimspace(s)
+                  if trimspace(s) != ""
+                ]) > 0 &&
+                can([
+                  for s in split(",", tostring(item)) : cidrhost(trimspace(s), 0)
+                  if trimspace(s) != ""
+                ]),
+                false
+              )
+            )
+          ]),
+          false
+        )
+      )
+    )
+    error_message = "Validation failed due to invalid CIDR IP address in 'authorized_cidrs'. All values must be a non-empty string (single or comma-separated CIDRs) or a list of non-empty valid CIDR strings (e.g. 1.2.3.4/32); [] is also allowed."
+  }
+}
+
 variable "service_account_email" {
   description = "Service account e-mail address to use with the system node pool"
   type        = string

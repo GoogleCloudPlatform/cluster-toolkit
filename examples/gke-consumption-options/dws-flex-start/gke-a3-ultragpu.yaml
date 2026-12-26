@@ -20,7 +20,7 @@ vars:
   region:
   zone:
   # Cidr block containing the IP of the machine calling terraform.
-  # The following line must be updated for this example to work.
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:
   # Installs NCCL library and Google NCCL plugin
   # Runs an init container on all H200 GPU nodes with the NCCL plugin image
@@ -127,9 +127,7 @@ deployment_groups:
       enable_gcsfuse_csi: true
       enable_private_endpoint: false # Allows access from authorized public IPs
       configure_workload_identity_sa: true
-      master_authorized_networks:
-      - cidr_block: $(vars.authorized_cidr) # Allows your machine to run the kubectl command. Required for multi network setup.
-        display_name: "kubectl-access-network"
+      authorized_cidrs: $(vars.authorized_cidr) # Allows your machine to run the kubectl command. Required for multi network setup.
       additional_networks:
         $(concat(
           [{

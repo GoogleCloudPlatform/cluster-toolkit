@@ -234,7 +234,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network1, gpunets, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_inference_gateway, enable_private_endpoint, gcp_public_cidrs_access_enabled, k8s_network_names, master_authorized_networks]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_inference_gateway, enable_private_endpoint, gcp_public_cidrs_access_enabled, k8s_network_names]
   - id: a3_highgpu_pool
     source: modules/compute/gke-node-pool
     use: [gke_cluster, gpunets, node_pool_service_account]
@@ -296,7 +296,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network1, gpunets, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_private_endpoint, gcp_public_cidrs_access_enabled, k8s_network_names, maintenance_exclusions, master_authorized_networks, release_channel, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_private_endpoint, gcp_public_cidrs_access_enabled, k8s_network_names, maintenance_exclusions, release_channel, version_prefix]
   - id: a3_highgpu_pool
     source: modules/compute/gke-node-pool
     use: [gke_cluster, gpunets, node_pool_service_account]
@@ -356,7 +356,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network1, gpunets, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_gcsfuse_csi, enable_parallelstore_csi, enable_private_endpoint, gcp_public_cidrs_access_enabled, k8s_network_names, master_authorized_networks, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_gcsfuse_csi, enable_parallelstore_csi, enable_private_endpoint, gcp_public_cidrs_access_enabled, k8s_network_names, version_prefix]
   - id: a3_megagpu_pool
     source: modules/compute/gke-node-pool
     use: [gke_cluster, gpunets, node_pool_service_account]
@@ -419,7 +419,7 @@ blueprints:
   - id: a3-ultragpu-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-a3-ultra-net-0, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_private_endpoint, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_private_endpoint, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: a3-ultragpu-pool
     source: modules/compute/gke-node-pool
     use: [a3-ultragpu-cluster, node_pool_service_account]
@@ -500,7 +500,7 @@ blueprints:
   - id: a4-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-a4-net-0, workload_service_account]
-    settings: [auto_monitoring_scope, configure_workload_identity_sa, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcsfuse_csi, enable_inference_gateway, enable_managed_lustre_csi, enable_private_endpoint, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, auto_monitoring_scope, configure_workload_identity_sa, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcsfuse_csi, enable_inference_gateway, enable_managed_lustre_csi, enable_private_endpoint, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: a4-pool
     source: modules/compute/gke-node-pool
     use: [a4-cluster, node_pool_service_account]
@@ -567,7 +567,7 @@ blueprints:
   - id: a4x-max-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-a4x-max-net-0, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_private_endpoint, enable_shielded_nodes, k8s_service_account_name, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dataplane_v2, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_private_endpoint, enable_shielded_nodes, k8s_service_account_name, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: workload_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]
@@ -648,7 +648,7 @@ blueprints:
   - id: a4x-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-a4x-net-0, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcsfuse_csi, enable_k8s_beta_apis, enable_managed_lustre_csi, enable_private_endpoint, k8s_service_account_name, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcsfuse_csi, enable_k8s_beta_apis, enable_managed_lustre_csi, enable_private_endpoint, k8s_service_account_name, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: workload_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]
@@ -725,7 +725,7 @@ blueprints:
   - id: a5x-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-a5x-net-0, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_gcsfuse_csi, enable_private_endpoint, enable_shielded_nodes, k8s_service_account_name, maintenance_exclusions, master_authorized_networks, monitoring_components, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dataplane_v2, enable_gcsfuse_csi, enable_private_endpoint, enable_shielded_nodes, k8s_service_account_name, maintenance_exclusions, monitoring_components, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: workload_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]
@@ -794,7 +794,7 @@ blueprints:
   - id: h4d-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-h4d-net, gke-h4d-rdma-net, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dcgm_monitoring, enable_filestore_csi, enable_multi_networking, enable_private_endpoint, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dcgm_monitoring, enable_filestore_csi, enable_multi_networking, enable_private_endpoint, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: workload_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]
@@ -849,7 +849,7 @@ blueprints:
   - id: a3-ultragpu-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-a3-ultra-net-0, workload_service_account]
-    settings: [additional_networks, configure_workload_identity_sa, enable_dcgm_monitoring, enable_gcsfuse_csi, enable_private_endpoint, master_authorized_networks, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [additional_networks, authorized_cidrs, configure_workload_identity_sa, enable_dcgm_monitoring, enable_gcsfuse_csi, enable_private_endpoint, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: a3-ultragpu-pool
     source: modules/compute/gke-node-pool
     use: [a3-ultragpu-cluster, node_pool_service_account]
@@ -906,7 +906,7 @@ blueprints:
   - id: gke-tpu-7x-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-7x-net-0, workload_service_account]
-    settings: [additional_networks, configure_workload_identity_sa, enable_gcsfuse_csi, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [additional_networks, authorized_cidrs, configure_workload_identity_sa, enable_gcsfuse_csi, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, release_channel, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: workload_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]
@@ -977,7 +977,7 @@ blueprints:
   - id: gke-tpu-v6e-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-v6e-net-0, workload_service_account]
-    settings: [additional_networks, configure_workload_identity_sa, enable_gcsfuse_csi, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [additional_networks, authorized_cidrs, configure_workload_identity_sa, enable_gcsfuse_csi, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: gke-tpu-v6e-pool
     source: modules/compute/gke-node-pool
     use: [gke-tpu-v6e-cluster, node_pool_service_account]
@@ -1033,7 +1033,7 @@ blueprints:
   - id: a3-ultragpu-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-a3-ultra-net-0, workload_service_account]
-    settings: [additional_networks, configure_workload_identity_sa, enable_dcgm_monitoring, enable_gcsfuse_csi, enable_private_endpoint, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [additional_networks, authorized_cidrs, configure_workload_identity_sa, enable_dcgm_monitoring, enable_gcsfuse_csi, enable_private_endpoint, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: a3-ultragpu-pool
     source: modules/compute/gke-node-pool
     use: [a3-ultragpu-cluster, node_pool_service_account]
@@ -1089,7 +1089,7 @@ blueprints:
   - id: gke-tpu-7x-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-7x-net-0, workload_service_account]
-    settings: [additional_networks, configure_workload_identity_sa, enable_gcsfuse_csi, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [additional_networks, authorized_cidrs, configure_workload_identity_sa, enable_gcsfuse_csi, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, release_channel, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: workload_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]
@@ -1163,7 +1163,7 @@ blueprints:
   - id: gke-tpu-v6-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-v6-net-0, workload_service_account]
-    settings: [additional_networks, configure_workload_identity_sa, enable_gcsfuse_csi, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [additional_networks, authorized_cidrs, configure_workload_identity_sa, enable_gcsfuse_csi, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: gke-tpu-v6-pool
     source: modules/compute/gke-node-pool
     use: [gke-tpu-v6-cluster, node_pool_service_account]
@@ -1228,7 +1228,7 @@ blueprints:
   - id: g4-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-g4-net-0, workload_service_account]
-    settings: [additional_networks, boot_disk_kms_key, cluster_availability_type, cluster_reference_type, confidential_instance_type, configure_workload_identity_sa, enable_confidential_nodes, enable_confidential_storage, enable_dcgm_monitoring, enable_private_endpoint, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [additional_networks, authorized_cidrs, boot_disk_kms_key, cluster_availability_type, cluster_reference_type, confidential_instance_type, configure_workload_identity_sa, enable_confidential_nodes, enable_confidential_storage, enable_dcgm_monitoring, enable_private_endpoint, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: g4-pool
     source: modules/compute/gke-node-pool
     use: [g4-cluster, node_pool_service_account]
@@ -1295,7 +1295,7 @@ blueprints:
   - id: g4-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-g4-net-0, workload_service_account]
-    settings: [additional_networks, configure_workload_identity_sa, enable_dcgm_monitoring, enable_private_endpoint, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [additional_networks, authorized_cidrs, configure_workload_identity_sa, enable_dcgm_monitoring, enable_private_endpoint, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: g4-pool
     source: modules/compute/gke-node-pool
     use: [g4-cluster, node_pool_service_account]
@@ -1355,7 +1355,7 @@ blueprints:
   - id: h4d-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-h4d-net, gke-h4d-rdma-net, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dcgm_monitoring, enable_filestore_csi, enable_multi_networking, enable_private_endpoint, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dcgm_monitoring, enable_filestore_csi, enable_multi_networking, enable_private_endpoint, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: h4d-pool
     source: modules/compute/gke-node-pool
     use: [h4d-cluster, gke-h4d-rdma-net, node_pool_service_account]
@@ -1417,7 +1417,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network1, workload_service_account]
-    settings: [configure_workload_identity_sa, default_max_pods_per_node, deletion_protection, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcfs, enable_gcsfuse_csi, enable_node_local_dns_cache, enable_private_endpoint, gcp_public_cidrs_access_enabled, master_authorized_networks, system_node_pool_disk_size_gb, system_node_pool_disk_type, system_node_pool_machine_type, system_node_pool_node_count, system_node_pool_zones, timeout_create, timeout_delete, timeout_update, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, default_max_pods_per_node, deletion_protection, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcfs, enable_gcsfuse_csi, enable_node_local_dns_cache, enable_private_endpoint, gcp_public_cidrs_access_enabled, system_node_pool_disk_size_gb, system_node_pool_disk_type, system_node_pool_machine_type, system_node_pool_node_count, system_node_pool_zones, timeout_create, timeout_delete, timeout_update, version_prefix]
   - id: compute_pools
     source: modules/compute/gke-node-pool
     use: [gke_cluster, node_pool_service_account]
@@ -1466,7 +1466,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network1, workload_service_account]
-    settings: [configure_workload_identity_sa, default_max_pods_per_node, deletion_protection, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcfs, enable_gcsfuse_csi, enable_node_local_dns_cache, enable_private_endpoint, gcp_public_cidrs_access_enabled, master_authorized_networks, system_node_pool_disk_size_gb, system_node_pool_disk_type, system_node_pool_machine_type, system_node_pool_node_count, system_node_pool_zones, timeout_create, timeout_delete, timeout_update, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, default_max_pods_per_node, deletion_protection, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcfs, enable_gcsfuse_csi, enable_node_local_dns_cache, enable_private_endpoint, gcp_public_cidrs_access_enabled, system_node_pool_disk_size_gb, system_node_pool_disk_type, system_node_pool_machine_type, system_node_pool_node_count, system_node_pool_zones, timeout_create, timeout_delete, timeout_update, version_prefix]
   - id: compute_pools
     source: modules/compute/gke-node-pool
     use: [gke_cluster, node_pool_service_account]
@@ -1533,7 +1533,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network1, secondary_vpcs, workload_service_account]
-    settings: [configure_workload_identity_sa, default_max_pods_per_node, deletion_protection, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcfs, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_node_local_dns_cache, enable_private_endpoint, gcp_public_cidrs_access_enabled, master_authorized_networks, system_node_pool_disk_size_gb, system_node_pool_disk_type, system_node_pool_machine_type, system_node_pool_node_count, system_node_pool_zones, timeout_create, timeout_delete, timeout_update, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, default_max_pods_per_node, deletion_protection, enable_dataplane_v2, enable_dcgm_monitoring, enable_gcfs, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_node_local_dns_cache, enable_private_endpoint, gcp_public_cidrs_access_enabled, system_node_pool_disk_size_gb, system_node_pool_disk_type, system_node_pool_machine_type, system_node_pool_node_count, system_node_pool_zones, timeout_create, timeout_delete, timeout_update, version_prefix]
   - id: lustre_pvc
     source: modules/file-system/gke-persistent-volume
     use: [managed_lustre, gke_cluster]
@@ -1575,7 +1575,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_persistent_disk_csi, enable_private_endpoint, maintenance_exclusions, master_authorized_networks, release_channel]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_persistent_disk_csi, enable_private_endpoint, maintenance_exclusions, release_channel]
   - id: hyperdisk-balanced-setup
     source: modules/file-system/gke-storage
     use: [gke_cluster]
@@ -1641,7 +1641,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_managed_lustre_csi, enable_private_endpoint, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_machine_type, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_managed_lustre_csi, enable_private_endpoint, maintenance_exclusions, release_channel, system_node_pool_machine_type, version_prefix]
   - id: lustre-pv
     source: modules/file-system/gke-persistent-volume
     use: [managed-lustre, gke_cluster]
@@ -1705,7 +1705,7 @@ blueprints:
   - id: gke-tpu-7x-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-7x-net-0, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_filestore_csi, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_persistent_disk_csi, enable_private_endpoint, enable_private_ipv6_google_access, enable_slice_controller, maintenance_exclusions, master_authorized_networks, namespace, release_channel, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dataplane_v2, enable_filestore_csi, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_persistent_disk_csi, enable_private_endpoint, enable_private_ipv6_google_access, enable_slice_controller, maintenance_exclusions, namespace, release_channel, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: workload_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]
@@ -1778,7 +1778,7 @@ blueprints:
   - id: gke-tpu-7x-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-7x-net, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, enable_slice_controller, maintenance_exclusions, master_authorized_networks, namespace, release_channel, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dataplane_v2, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, enable_slice_controller, maintenance_exclusions, namespace, release_channel, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: workload_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]
@@ -1829,7 +1829,7 @@ blueprints:
   - id: gke-tpu-v4-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-v4-net, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, master_authorized_networks, namespace, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, namespace, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: gke-tpu-v4-pool
     source: modules/compute/gke-node-pool
     use: [gke-tpu-v4-cluster, node_pool_service_account]
@@ -1877,7 +1877,7 @@ blueprints:
   - id: gke-tpu-v5e-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-v5e-net, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, master_authorized_networks, namespace, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, namespace, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: gke-tpu-v5e-pool
     source: modules/compute/gke-node-pool
     use: [gke-tpu-v5e-cluster, node_pool_service_account]
@@ -1936,7 +1936,7 @@ blueprints:
   - id: gke-tpu-v5p-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-v5p-net, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, master_authorized_networks, namespace, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, namespace, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: gke-tpu-v5p-pool
     source: modules/compute/gke-node-pool
     use: [gke-tpu-v5p-cluster, node_pool_service_account]
@@ -2002,7 +2002,7 @@ blueprints:
   - id: gke-tpu-v6e-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-v6e-net-0, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_filestore_csi, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_multi_tier_checkpointing, enable_pathways_for_tpus, enable_persistent_disk_csi, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, master_authorized_networks, namespace, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dataplane_v2, enable_filestore_csi, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_multi_tier_checkpointing, enable_pathways_for_tpus, enable_persistent_disk_csi, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, namespace, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: gke-tpu-v6e-pool
     source: modules/compute/gke-node-pool
     use: [gke-tpu-v6e-cluster, node_pool_service_account]
@@ -2073,7 +2073,7 @@ blueprints:
   - id: gke-tpu-v6e-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-tpu-v6e-net-0, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, master_authorized_networks, namespace, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dataplane_v2, enable_ml_diagnostics, enable_ml_diagnostics_daemon, enable_pathways_for_tpus, enable_private_endpoint, enable_private_ipv6_google_access, maintenance_exclusions, namespace, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: gke-tpu-v6e-pool
     source: modules/compute/gke-node-pool
     use: [gke-tpu-v6e-cluster, node_pool_service_account]
@@ -2376,7 +2376,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network1, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_private_endpoint, gcp_public_cidrs_access_enabled, master_authorized_networks]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_private_endpoint, gcp_public_cidrs_access_enabled]
   - id: compute_pool
     source: modules/compute/gke-node-pool
     use: [gke_cluster, node_pool_service_account]
@@ -3512,7 +3512,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network1, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_private_endpoint, gcp_public_cidrs_access_enabled, master_authorized_networks]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_private_endpoint, gcp_public_cidrs_access_enabled]
   - id: g2_pool
     source: modules/compute/gke-node-pool
     use: [gke_cluster, node_pool_service_account]
@@ -4052,7 +4052,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network1, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_filestore_csi, enable_gcsfuse_csi, enable_multi_tier_checkpointing, enable_private_endpoint, gcp_public_cidrs_access_enabled, master_authorized_networks, system_node_pool_machine_type, system_node_pool_zones]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_filestore_csi, enable_gcsfuse_csi, enable_multi_tier_checkpointing, enable_private_endpoint, gcp_public_cidrs_access_enabled, system_node_pool_machine_type, system_node_pool_zones]
   - id: debug_pool
     source: modules/compute/gke-node-pool
     use: [gke_cluster, node_pool_service_account]
@@ -4292,7 +4292,7 @@ blueprints:
   - id: cluster
     source: modules/scheduler/gke-cluster
     use: [network]
-    settings: [enable_dcgm_monitoring, enable_gateway_api, enable_inference_gateway, enable_private_endpoint, enable_private_nodes, gcp_public_cidrs_access_enabled, master_authorized_networks, release_channel, service_account_email, system_node_pool_disk_size_gb, system_node_pool_disk_type, system_node_pool_machine_type, system_node_pool_node_count, system_node_pool_taints, version_prefix]
+    settings: [authorized_cidrs, enable_dcgm_monitoring, enable_gateway_api, enable_inference_gateway, enable_private_endpoint, enable_private_nodes, gcp_public_cidrs_access_enabled, release_channel, service_account_email, system_node_pool_disk_size_gb, system_node_pool_disk_type, system_node_pool_machine_type, system_node_pool_node_count, system_node_pool_taints, version_prefix]
   - id: load_balancer_firewall
     source: modules/network/firewall-rules
     use: [network]
@@ -4924,7 +4924,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network, gke_node_pool_sa]
-    settings: [enable_private_endpoint, master_authorized_networks, system_node_pool_machine_type]
+    settings: [authorized_cidrs, enable_private_endpoint, system_node_pool_machine_type]
   - id: gke_compute_pool
     source: modules/compute/gke-node-pool
     use: [gke_cluster, gke_node_pool_sa]
@@ -4997,7 +4997,7 @@ blueprints:
   - id: g4-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-g4-net-0, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_dcgm_monitoring, enable_filestore_csi, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_private_endpoint, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, system_node_pool_zones, version_prefix]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dataplane_v2, enable_dcgm_monitoring, enable_filestore_csi, enable_gcsfuse_csi, enable_managed_lustre_csi, enable_private_endpoint, maintenance_exclusions, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, system_node_pool_zones, version_prefix]
   - id: g4-spot-pool
     source: modules/compute/gke-node-pool
     use: [g4-cluster, node_pool_service_account]
@@ -5118,7 +5118,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_private_endpoint, gcp_public_cidrs_access_enabled, master_authorized_networks, system_node_pool_enabled]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_private_endpoint, gcp_public_cidrs_access_enabled, system_node_pool_enabled]
   - id: base_pool
     source: modules/compute/gke-node-pool
     use: [gke_cluster, node_pool_service_account]
@@ -6382,7 +6382,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network, gke_service_account]
-    settings: [configure_workload_identity_sa, enable_dcgm_monitoring, enable_filestore_csi, enable_gcsfuse_csi, enable_private_endpoint, master_authorized_networks, system_node_pool_enabled]
+    settings: [authorized_cidrs, configure_workload_identity_sa, enable_dcgm_monitoring, enable_filestore_csi, enable_gcsfuse_csi, enable_private_endpoint, system_node_pool_enabled]
   - id: gke_base_pool
     source: modules/compute/gke-node-pool
     use: [gke_cluster, gke_service_account]
@@ -6738,7 +6738,7 @@ blueprints:
   - id: gke_cluster
     source: modules/scheduler/gke-cluster
     use: [network]
-    settings: [enable_filestore_csi, enable_private_endpoint, gcp_public_cidrs_access_enabled, maintenance_exclusions, master_authorized_networks, release_channel, system_node_pool_machine_type, system_node_pool_node_count, version_prefix]
+    settings: [authorized_cidrs, enable_filestore_csi, enable_private_endpoint, gcp_public_cidrs_access_enabled, maintenance_exclusions, release_channel, system_node_pool_machine_type, system_node_pool_node_count, version_prefix]
   - id: cpu_pool
     source: modules/compute/gke-node-pool
     use: [gke_cluster]
