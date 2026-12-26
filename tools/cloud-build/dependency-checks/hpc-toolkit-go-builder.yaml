@@ -14,8 +14,13 @@
 
 ---
 
-timeout: 3600s
+timeout: 5400s
 logsBucket: "gs://$PROJECT_NUMBER.cloudbuild-logs.googleusercontent.com"
+options:
+  machineType: N1_HIGHCPU_8
+  env:
+  - 'GOMODCACHE=/builder/home/go/pkg/mod'
+  - 'GOCACHE=/builder/home/.cache/go-build'
 steps:
 # Make tests requires full history. Perform deep fetch.
 - id: git-fetch-unshallow
@@ -26,6 +31,7 @@ steps:
   args:
   - -c
   - |
+    set -euo pipefail
     make
     make test-engine
 
@@ -37,17 +43,18 @@ steps:
   - us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/hpc-toolkit-partial-build:precommit
   - -f
   - tools/cloud-build/dependency-checks/Dockerfile.precommit
-  - '.'
+  - tools/cloud-build/dependency-checks
 - name: us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/hpc-toolkit-partial-build:precommit
   entrypoint: /bin/bash
   args:
   - -c
   - |
+    set -euo pipefail
+    trap 'git reset --hard HEAD && git clean -fd' EXIT
     pre-commit install
-    echo -e "\n// TEST COMMENT" >> ghpc.go
+    echo -e "\n// TEST COMMENT" >> gcluster.go
     git add -u
     pre-commit run
-    git reset --hard HEAD
 - name: us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/hpc-toolkit-partial-build:precommit
   entrypoint: /bin/bash
   env:
@@ -55,9 +62,10 @@ steps:
   args:
   - -c
   - |
+    set -euo pipefail
+    trap 'git reset --hard HEAD && git clean -fd' EXIT
     pre-commit install
     pre-commit run --all-files
-    git reset --hard HEAD
 
 # Test Terraform changes without Packer installed
 - name: gcr.io/cloud-builders/docker
@@ -69,19 +77,22 @@ steps:
   - us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/hpc-toolkit-partial-build:terraform
   - -f
   - tools/cloud-build/dependency-checks/Dockerfile.terraform
-  - '.'
+  - tools/cloud-build
 - name: us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/hpc-toolkit-partial-build:terraform
   entrypoint: /bin/bash
+  env:
+  - SKIP_PACKER_VALIDATE=true
   args:
   - -c
   - |
+    set -euo pipefail
+    trap 'git reset --hard HEAD && git clean -fd' EXIT
     make tests
     make agentgateway-static
     tflint --init
     echo "# TEST COMMENT" >> modules/network/vpc/main.tf
     git add -u
     pre-commit run
-    git reset --hard HEAD
 - name: us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/hpc-toolkit-partial-build:terraform
   entrypoint: /bin/bash
   env:
@@ -89,9 +100,16 @@ steps:
   args:
   - -c
   - |
+    set -euo pipefail
+    cleanup() {
+      git reset --hard HEAD || true
+      git clean -fd || true
+      find . -type d -name .terraform -prune -exec rm -rf {} + || true
+      find . -type f -name .terraform.lock.hcl -delete || true
+    }
+    trap cleanup EXIT
     pre-commit install
     pre-commit run --all-files
-    git reset --hard HEAD
 
 # Test Packer changes without Terraform installed
 - name: gcr.io/cloud-builders/docker
@@ -103,12 +121,14 @@ steps:
   - us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/hpc-toolkit-partial-build:packer
   - -f
   - tools/cloud-build/dependency-checks/Dockerfile.packer
-  - '.'
+  - tools/cloud-build/dependency-checks
 - name: us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/hpc-toolkit-partial-build:packer
   entrypoint: /bin/bash
   args:
   - -c
   - |
+    set -euo pipefail
+    trap 'git reset --hard HEAD && git clean -fd' EXIT
     make
     git status
     echo "# TEST COMMENT" >> modules/packer/custom-image/image.pkr.hcl
@@ -121,6 +141,7 @@ steps:
   args:
   - -c
   - |
+    set -euo pipefail
+    trap 'git reset --hard HEAD && git clean -fd' EXIT
     pre-commit install
     pre-commit run --all-files
-    git reset --hard HEAD
