@@ -46,12 +46,12 @@ const (
 
 func templateFuncs() yamltemplate.FuncMap {
 	return yamltemplate.FuncMap{
-		"reindent": reindentYAML,
+		"reindent": ReindentYAML,
 	}
 }
 
-// reindentYAML strips the common leading indentation of s and indents its non-blank lines by indent spaces.
-func reindentYAML(indent int, s string) string {
+// ReindentYAML strips the common leading indentation of s and indents its non-blank lines by indent spaces.
+func ReindentYAML(indent int, s string) string {
 	lines := strings.Split(strings.Trim(s, "\n"), "\n")
 	minIndent := -1
 	for _, line := range lines {
@@ -145,10 +145,41 @@ func parseTextTemplate(customDir, name string, quiet bool) (*template.Template, 
 	return template.New(name).Parse(string(data))
 }
 
+// HasCustomWorkloadTemplate reports whether customDir contains a custom override entry for template name.
+// It returns (false, nil) when customDir is empty/whitespace or exists as a directory without name,
+// (true, nil) when name exists, and a non-nil error when customDir is missing, is not a directory,
+// or cannot be stat'd (including non-ENOENT stat errors on name).
+func HasCustomWorkloadTemplate(customDir, name string) (bool, error) {
+	dir := strings.TrimSpace(customDir)
+	if dir == "" {
+		return false, nil
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return false, fmt.Errorf("custom template directory %q (--gke-custom-templates-path) could not be accessed: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("custom template path %q (--gke-custom-templates-path) is not a directory", dir)
+	}
+	localFile := filepath.Join(dir, name)
+	if _, err := os.Stat(localFile); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("custom template %q could not be accessed: %w", localFile, err)
+	}
+	return true, nil
+}
+
 // LoadWorkloadTemplate parses the workload template name together with the base.tmpl blocks it renders via
 // .RenderBlock, each overlaid with any override found in customDir.
 func LoadWorkloadTemplate(customDir, name string) (*yamltemplate.Template, map[string]*yamltemplate.Template, error) {
 	return loadWorkloadTemplate(customDir, name, false)
+}
+
+// LoadWorkloadTemplateQuiet loads a workload template and its base.tmpl blocks without logging loading or legacy messages.
+func LoadWorkloadTemplateQuiet(customDir, name string) (*yamltemplate.Template, map[string]*yamltemplate.Template, error) {
+	return loadWorkloadTemplate(customDir, name, true)
 }
 
 func loadWorkloadTemplate(customDir, name string, quiet bool) (*yamltemplate.Template, map[string]*yamltemplate.Template, error) {

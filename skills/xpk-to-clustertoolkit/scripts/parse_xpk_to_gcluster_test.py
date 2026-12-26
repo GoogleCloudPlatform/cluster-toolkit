@@ -78,6 +78,54 @@ class ParseXpkToGclusterTest(unittest.TestCase):
     self.assertIn("--pathways-headless", output)
     self.assertIn("--pathways-gcs-location gs://my-bucket/tmp", output)
 
+  def test_parse_workload_create_pathways_headless_omits_storage_without_sidecar(
+      self,
+  ):
+    for extra in (
+        "",
+        ' --colocated-python-sidecar-image ""',
+        ' --colocated-python-sidecar-image "   "',
+        ' --gke-custom-templates-path "   "',
+    ):
+      with self.subTest(extra=extra):
+        cmd = (
+            "xpk workload create-pathways --workload my-pw --tpu-type v6e-8"
+            " --headless --pathways-gcs-location gs://my-bucket/tmp"
+            f"{extra} --storage gs://bkt;/data"
+        )
+        output = parse_xpk_to_gcluster.parse_xpk_command(cmd)
+        self.assertIn("--pathways-headless", output)
+        self.assertIn("Omitted `--storage`", output)
+        self.assertNotIn("--mount", output.splitlines()[-1])
+
+  def test_parse_workload_create_pathways_headless_keeps_storage_with_sidecar(
+      self,
+  ):
+    cmd = (
+        "xpk workload create-pathways --workload my-pw --tpu-type v6e-8"
+        " --headless --pathways-gcs-location gs://my-bucket/tmp"
+        " --colocated-python-sidecar-image gcr.io/my-proj/sidecar:v1"
+        " --storage gs://bkt;/data"
+    )
+    output = parse_xpk_to_gcluster.parse_xpk_command(cmd)
+    self.assertIn("--pathways-headless", output)
+    self.assertIn("--mount 'gs://bkt;/data'", output.splitlines()[-1])
+    self.assertNotIn("Omitted `--storage`", output)
+
+  def test_parse_workload_create_pathways_headless_keeps_storage_with_custom_templates(
+      self,
+  ):
+    cmd = (
+        "xpk workload create-pathways --workload my-pw --tpu-type v6e-8"
+        " --headless --pathways-gcs-location gs://my-bucket/tmp"
+        " --gke-custom-templates-path /tmp/custom-templates"
+        " --storage gs://bkt;/data"
+    )
+    output = parse_xpk_to_gcluster.parse_xpk_command(cmd)
+    self.assertIn("--pathways-headless", output)
+    self.assertIn("--mount 'gs://bkt;/data'", output.splitlines()[-1])
+    self.assertNotIn("Omitted `--storage`", output)
+
   def test_parse_workload_create_omits_num_nodes_for_tpu(self):
     cmd = (
         "xpk workload create --workload tpu-job --tpu-type tpu7x-128"
