@@ -21,12 +21,34 @@ from .models import Cluster, VirtualNetwork
 # Pylint misses the sender decorator behaviour here
 #pylint: disable=unused-argument
 
+def subnet_cloud_state(vpc_state, subnet):
+    """The state a subnet takes when its network moves to vpc_state.
+
+    A subnet mostly follows its network, but subnets can be added to a
+    deployed network, so they are not all deployed: one never deployed (no
+    cloud_id) is not offered as deployed ("m"), and a deployed one stays
+    deployed while the network's changes are applied or after they fail,
+    which keeps it usable and its range and region locked
+    (forms.VirtualSubnetForm).
+    """
+    if vpc_state in ("m", "um", "dm") and not subnet.cloud_id:
+        return "nm"
+    if vpc_state in ("cm", "um") and subnet.cloud_state == "m":
+        return "m"
+    return vpc_state
+
+
+def sync_subnet_states(vpc):
+    for sn in vpc.subnets.all():
+        state = subnet_cloud_state(vpc.cloud_state, sn)
+        if sn.cloud_state != state:
+            sn.cloud_state = state
+            sn.save()
+
+
 @receiver(post_save, sender=VirtualNetwork)
 def sync_vnet_subnet_state(sender, **kwargs):
-    vpc = kwargs["instance"]
-    for sn in vpc.subnets.all():
-        sn.cloud_state = vpc.cloud_state
-        sn.save()
+    sync_subnet_states(kwargs["instance"])
 
 
 @receiver(post_delete, sender=Cluster)

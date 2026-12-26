@@ -28,6 +28,7 @@ from django.contrib import messages
 from django.shortcuts import reverse
 
 from ..cluster_manager import cloud_info
+from ..cluster_manager.utils import GCLUSTER_LOG
 
 import logging
 import json
@@ -59,16 +60,29 @@ class LocalFile:
 
 
 class TerraformLogFile(LocalFile):
-    """Terraform log file helper"""
+    """Deployment log helper.
 
-    def __init__(self, prefix):
+    base_dir is the resource's folder, holding the gcluster.log written by
+    cluster_manager.utils.run_gcluster. prefix is a deployment group folder
+    (<base>/<deployment>/<group>): resources deployed by earlier OFE
+    versions fall back to the Terraform logs there. base_dir is given rather
+    than derived from prefix, whose deployment part may be empty or (for an
+    invalid name gcluster refused) not a single folder.
+    """
+
+    def __init__(self, prefix, *, base_dir):
         self.prefix = Path(prefix)
+        self.base_dir = Path(base_dir)
         super().__init__("terraform.log")
 
     def set_prefix(self, prefix):
         self.prefix = Path(prefix)
 
     def get_file(self):
+        gcluster_log = self.base_dir / GCLUSTER_LOG
+        if gcluster_log.exists():
+            return gcluster_log
+
         for phase in ["destroy", "apply", "plan", "init"]:
             tf_log = self.prefix / f"terraform_{phase}_log.stderr"
 
@@ -86,7 +100,8 @@ class TerraformLogFile(LocalFile):
         return tf_log
 
     def get_filename(self):
-        return "terraform.log"
+        name = self.get_file().name
+        return name if name == GCLUSTER_LOG else "terraform.log"
 
 
 class GCSFile:
