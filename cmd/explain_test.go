@@ -636,6 +636,10 @@ func (s *MySuite) TestExplainWorkloadAcceleratorsAndOtherExactMatches(c *C) {
 	c.Assert(err, IsNil)
 	c.Check(strings.Contains(outTPU7xAlias, "Blueprint: examples/gke-tpu-7x/gke-tpu-7x.yaml"), Equals, true)
 
+	outRL, err := runExplainForTest("rl")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outRL, "Blueprint: examples/gke-rl-tpu/gke-rl-tpu.yaml"), Equals, true)
+
 	outN2, err := runExplainForTest("n2")
 	c.Assert(err, IsNil)
 	c.Check(strings.Contains(outN2, "Blueprint: examples/batch.yaml"), Equals, true)
