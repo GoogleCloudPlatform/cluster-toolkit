@@ -37,11 +37,15 @@ while true; do
 	# To extract the exported variables, we have the subshell write them to a file.
 	set +e
 	(
+		set +x
 		source /workspace/tools/cloud-build/find_available_zone.sh
 		# If it succeeds, these lines will execute and save the exports.
-		echo "export ZONE=\"${ZONE}\"" >"$ZONE_EXPORT"
-		echo "export REGION=\"${ZONE%-*}\"" >>"$ZONE_EXPORT"
-		echo "export PROVISIONING_MODEL=\"${PROVISIONING_MODEL}\"" >>"$ZONE_EXPORT"
+		printf 'export ZONE=%q\n' "${ZONE}" >"$ZONE_EXPORT"
+		printf 'export REGION=%q\n' "${ZONE%-*}" >>"$ZONE_EXPORT"
+		printf 'export LUSTRE_ZONE=%q\n' "${LUSTRE_ZONE:-}" >>"$ZONE_EXPORT"
+		if [[ -n "${PROVISIONING_MODEL:-}" ]]; then
+			printf 'export PROVISIONING_MODEL=%q\n' "${PROVISIONING_MODEL}" >>"$ZONE_EXPORT"
+		fi
 	) 2>&1 | tee "$ZONE_OUTPUT"
 
 	EXIT_CODE=${PIPESTATUS[0]}
