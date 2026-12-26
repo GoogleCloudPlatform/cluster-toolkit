@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # The instructions for installing HTCondor may change with time, although we
-# anticipate that they will stay fixed for the 25.0 releases. Find up-to-date
+# anticipate that they will stay fixed for the 26.0 releases. Find up-to-date
 # recommendations at:
 ## https://htcondor.readthedocs.io/en/latest/getting-htcondor/from-our-repositories.html
 
@@ -22,7 +22,7 @@
   hosts: all
   vars:
     enable_docker: true
-    htcondor_key: https://research.cs.wisc.edu/htcondor/repo/keys/HTCondor-25.0-Key
+    htcondor_key: https://htcss-downloads.chtc.wisc.edu/repo/keys/HTCondor-26.0-Key
     docker_key: https://download.docker.com/linux/centos/gpg
   become: true
   module_defaults:
@@ -47,17 +47,36 @@
   - name: Enable HTCondor LTS Release repository
     ansible.builtin.yum_repository:
       name: htcondor-feature
-      description: HTCondor LTS Release (25.0)
+      description: HTCondor LTS Release (26.0)
       file: htcondor
-      baseurl: https://research.cs.wisc.edu/htcondor/repo/25.0/el$releasever/$basearch/release
+      baseurl: https://htcss-downloads.chtc.wisc.edu/repo/26.0/el$releasever/$basearch/release
       gpgkey: "{{ htcondor_key }}"
       gpgcheck: true
       repo_gpgcheck: true
       priority: "90"
   - name: Install HTCondor
     ansible.builtin.yum:
-      name: condor-{{ condor_version | default("25.*") | string }}
-      state: present
+      name: condor-{{ condor_version | default("26.*") | string }}
+      state: "{{ 'latest' if (condor_version | default('26.*') | string) == '26.*' else 'present' }}"
+      update_cache: true
+  - name: Query installed HTCondor version
+    ansible.builtin.command:
+      argv:
+      - rpm
+      - -q
+      - --qf
+      - "%{VERSION}"
+      - condor
+    register: condor_installed_version
+    changed_when: false
+  - name: Verify installed HTCondor version is in [26.0.3, 26.1.0)
+    ansible.builtin.assert:
+      that:
+      - condor_installed_version.stdout is version('26.0.3', '>=')
+      - condor_installed_version.stdout is version('26.1.0', '<')
+      fail_msg: >-
+        Installed HTCondor version {{ condor_installed_version.stdout }} is
+        outside the required 26.0 LTS range [26.0.3, 26.1.0).
   - name: Ensure token directory
     ansible.builtin.file:
       path: /etc/condor/tokens.d

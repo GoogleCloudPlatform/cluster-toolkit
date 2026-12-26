@@ -41,9 +41,14 @@
     - oauth2client
     - google-api-python-client
     - absl-py
-    - htcondor
     ansible.builtin.pip:
       name: "{{ item }}"
       state: present  # rely on pip resolver to pick latest compatible releases
+      virtualenv: /usr/local/htcondor
+      virtualenv_command: "{{ htcondor_venv_cmd }}"
+  - name: Install HTCondor 26.0 LTS Python bindings (26.0.3+)
+    ansible.builtin.pip:
+      name: "htcondor>=26.0.3,<26.1"
+      state: latest
       virtualenv: /usr/local/htcondor
       virtualenv_command: "{{ htcondor_venv_cmd }}"
