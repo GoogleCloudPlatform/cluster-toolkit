@@ -1497,7 +1497,11 @@ class PullContainerForm(forms.Form):
         cleaned_data = super().clean()
         username = cleaned_data.get("repo_username")
         password = cleaned_data.get("repo_password")
-        if bool(username) != bool(password):
+        if (
+            username is not None
+            and password is not None
+            and bool(username) != bool(password)
+        ):
             raise ValidationError(
                 "Both repository username and password must be provided together."
             )

@@ -15,10 +15,12 @@
 """Tests for the OFE webserver VM startup.sh script and Terraform config."""
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -85,8 +87,9 @@ class WebserverStartupScriptTests(unittest.TestCase):
             '"gs://${config_bucket}/webserver/config" "${CONFIG_FILE}") || exit 1'
         )
         gcs_rm_idx = lines.index(
-            'gcloud storage rm "gs://${config_bucket}/webserver/config"'
+            'if ! gcloud storage rm "gs://${config_bucket}/webserver/config"; then'
         )
+        setup_complete_idx = lines.index("touch /opt/gcluster/.setup_complete")
         yq_indices = [
             i for i, line in enumerate(lines) if "/usr/local/bin/yq e " in line
         ]
@@ -100,7 +103,8 @@ class WebserverStartupScriptTests(unittest.TestCase):
         self.assertLess(config_file_idx, cp_idx)
         self.assertLess(cp_idx, min(yq_indices))
         self.assertLess(max(yq_indices), rm_cfg_idx)
-        self.assertLess(rm_cfg_idx, gcs_rm_idx)
+        self.assertLess(rm_cfg_idx, setup_complete_idx)
+        self.assertLess(setup_complete_idx, gcs_rm_idx)
 
         useradd_idx = lines.index("useradd -r -m -d /opt/gcluster gcluster")
         chown_idx = lines.index("chown gcluster:gcluster -R /opt/gcluster")
@@ -126,7 +130,8 @@ class WebserverStartupScriptTests(unittest.TestCase):
         self.assertLess(chown_idx, tar_cp_idx)
         self.assertLess(tar_cp_idx, tar_extract_idx)
         self.assertLess(tar_extract_idx, tar_local_rm_idx)
-        self.assertLess(tar_local_rm_idx, tar_gcs_rm_idx)
+        self.assertLess(tar_local_rm_idx, setup_complete_idx)
+        self.assertLess(setup_complete_idx, tar_gcs_rm_idx)
 
         # Early-exit reboot branch uses setup_complete/service guard and split cleanup.
         self.assertIn(
@@ -200,6 +205,19 @@ class WebserverStartupScriptTests(unittest.TestCase):
                 encoding="utf-8",
             )
             stub_curl.chmod(0o755)
+            if shutil.which("sha256sum") is None:
+                stub_sha = bin_dir / "sha256sum"
+                stub_sha.write_text(
+                    f"#!{sys.executable}\n"
+                    "import hashlib, pathlib, sys\n"
+                    "for line in sys.stdin:\n"
+                    "    expected, path = line.rstrip('\\n').split('  ', 1)\n"
+                    "    actual = hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()\n"
+                    "    if actual.lower() != expected.lower():\n"
+                    "        sys.exit(1)\n",
+                    encoding="utf-8",
+                )
+                stub_sha.chmod(0o755)
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
 
             dest_ok = tmp_path / "ok.bin"
@@ -256,7 +274,7 @@ class WebserverStartupScriptTests(unittest.TestCase):
         )
         self.assertIn("yaml.safe_dump", src)
         self.assertIn("su -w GCP_PROJECT,", src)
-        self.assertIn("- gcluster -c /bin/bash <<'EOF' || exit 1", src)
+        self.assertIn("- gcluster -c /bin/bash <<'EOF' || exit 1\n  set -eo pipefail", src)
         self.assertIn(") || exit 1", src)
         self.assertIn("su -w DJANGO_EMAIL - gcluster -c /bin/bash <<'EOF'", src)
 
@@ -290,7 +308,7 @@ class WebserverStartupScriptTests(unittest.TestCase):
             )
             # Valid hostname replaces SERVER_NAME
             subprocess.run(
-                ["python3", "-c", nginx_block],
+                [sys.executable, "-c", nginx_block],
                 cwd=tmp_path,
                 env={**os.environ, "SERVER_HOSTNAME": "ofe.example.com"},
                 check=True,
@@ -303,7 +321,7 @@ class WebserverStartupScriptTests(unittest.TestCase):
                 encoding="utf-8",
             )
             subprocess.run(
-                ["python3", "-c", nginx_block],
+                [sys.executable, "-c", nginx_block],
                 cwd=tmp_path,
                 env={**os.environ, "SERVER_HOSTNAME": ""},
                 check=True,
@@ -315,7 +333,7 @@ class WebserverStartupScriptTests(unittest.TestCase):
                 "server {\n    server_name SERVER_NAME;\n}\n", encoding="utf-8"
             )
             bad_res = subprocess.run(
-                ["python3", "-c", nginx_block],
+                [sys.executable, "-c", nginx_block],
                 cwd=tmp_path,
                 env={**os.environ, "SERVER_HOSTNAME": "ofe.example.com; bad"},
                 capture_output=True,
@@ -324,28 +342,44 @@ class WebserverStartupScriptTests(unittest.TestCase):
             )
             self.assertNotEqual(bad_res.returncode, 0)
 
-            # configuration.yaml snippet safely serializes special chars via PyYAML if installed
+            # configuration.yaml snippet serializes special chars via yaml.safe_dump
+            orig_py = os.environ.get("PYTHONPATH", "")
             try:
-                import yaml  # noqa: F401
+                import yaml
+
+                load_cfg = yaml.safe_load
+                py_path = orig_py
             except ImportError:
-                pass
-            else:
-                cfg_env = {
-                    **os.environ,
-                    "GCP_PROJECT": "proj-1",
-                    "config_bucket": "bkt-1",
-                    "state_bucket": "state-1",
-                    "c2_topic": "topic: with 'quotes' & $var",
-                    "deployment_name": "ofe-1",
-                }
-                subprocess.run(
-                    ["python3", "-c", cfg_block], cwd=tmp_path, env=cfg_env, check=True
+                stub_dir = tmp_path / "py_stubs"
+                stub_dir.mkdir()
+                (stub_dir / "yaml.py").write_text(
+                    "import json\n"
+                    "def safe_dump(data, fp, **kwargs):\n"
+                    "    json.dump(data, fp)\n",
+                    encoding="utf-8",
                 )
-                parsed = yaml.safe_load((tmp_path / "configuration.yaml").read_text(encoding="utf-8"))
-                self.assertEqual(
-                    parsed["config"]["server"]["c2_topic"],
-                    "topic: with 'quotes' & $var",
-                )
+                py_path = f"{stub_dir}:{orig_py}" if orig_py else str(stub_dir)
+                load_cfg = json.loads
+
+            cfg_env = {
+                **os.environ,
+                "GCP_PROJECT": "proj-1",
+                "config_bucket": "bkt-1",
+                "state_bucket": "state-1",
+                "c2_topic": "topic: with 'quotes' & $var",
+                "deployment_name": "ofe-1",
+                "PYTHONPATH": py_path,
+            }
+            subprocess.run(
+                [sys.executable, "-c", cfg_block], cwd=tmp_path, env=cfg_env, check=True
+            )
+            parsed = load_cfg(
+                (tmp_path / "configuration.yaml").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                parsed["config"]["server"]["c2_topic"],
+                "topic: with 'quotes' & $var",
+            )
 
     def test_https_flag_gated_on_certbot_success_and_tf_uses_yamlencode(self):
         src = STARTUP_SH.read_text(encoding="utf-8")
@@ -358,6 +392,10 @@ class WebserverStartupScriptTests(unittest.TestCase):
         self.assertIn("supervisorctl update", src)
         self.assertIn('crontab -u root -l >"${tmpcron}" 2>/dev/null || true', src)
         self.assertIn('if ! grep -Fq "/usr/bin/certbot renew" "${tmpcron}"; then', src)
+        self.assertLess(
+            src.index("WARNING: certbot failed for"),
+            src.index('if ! grep -Fq "/usr/bin/certbot renew"'),
+        )
         self.assertIn(
             'curl --fail -sSL --proto \'=https\' --tlsv1.2 --output "${WORKDIR}/grafana-gpg.key"',
             src,

@@ -58,11 +58,23 @@ def validate_grafana_dashboard_url(value):
         )
 
 
-machine_type_validator = RegexValidator(
-    regex=r"^[a-z][a-z0-9-]{0,39}\Z",
-    message=(
-        "Machine type must start with a lowercase letter and contain only "
-        "lowercase letters, digits, and hyphens."
+# What else would I call it?
+def RFC1035Validator(maxLength, message):  # pylint: disable=invalid-name
+    if not maxLength:
+        regex = re.compile(r"^[a-z]([-a-z0-9]*[a-z0-9])?\Z")
+    elif maxLength < 2:
+        raise ValueError("Max Length must be >= 2")
+    else:
+        regex = rf"^[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])?\Z"
+    return RegexValidator(regex, message=message)
+
+
+machine_type_validator = RFC1035Validator(
+    40,
+    (
+        "Machine type must start with a lowercase letter, end with a "
+        "lowercase letter or digit, and contain only lowercase letters, "
+        "digits, and hyphens."
     ),
 )
 
@@ -99,17 +111,6 @@ def RESTRICT_IF_CLOUD_ACTIVE(
             restrict_objs.append(obj)
     models.RESTRICT(collector, field, restrict_objs, using)
     models.SET_NULL(collector, field, set_null_objs, using)
-
-
-# What else would I call it?
-def RFC1035Validator(maxLength, message):  # pylint: disable=invalid-name
-    if not maxLength:
-        regex = re.compile(r"^[a-z]([-a-z0-9]*[a-z0-9])?\Z")
-    elif maxLength < 2:
-        raise ValueError("Max Length must be >= 2")
-    else:
-        regex = rf"^[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])?\Z"
-    return RegexValidator(regex, message=message)
 
 
 def CIDRValidator(value):

@@ -1449,19 +1449,24 @@ class RemainingBackendPostViewTests(unittest.TestCase):
         admin = _StubUser("admin", is_authenticated=True, admin_role=True, is_superuser=False)
         superuser = _StubUser("super", is_authenticated=True, is_superuser=True)
 
-        for cls, expected_login in (
-            (mod.BackendCreateVPC, "/vpc-detail/"),
-            (mod.BackendStartVPC, "/vpc-detail/"),
-            (mod.BackendDestroyVPC, "/vpc-destroy/"),
+        for cls, expected_login, expected_title in (
+            (mod.BackendCreateVPC, "/vpc-detail/", "Create VPC"),
+            (mod.BackendStartVPC, "/vpc-detail/", "Start VPC"),
+            (mod.BackendDestroyVPC, "/vpc-destroy/", "Destroy VPC"),
         ):
             self.assertIsNone(getattr(cls, "get", None))
             view = cls()
+            vpc_obj.save.reset_mock()
             resp = asyncio.run(view.post(types.SimpleNamespace(user=anon), pk=4))
             self.assertTrue(resp.login_next.startswith(expected_login))
             with self.assertRaises(_PermissionDenied):
                 asyncio.run(view.post(types.SimpleNamespace(user=admin), pk=4))
+            self.assertEqual(view.created_tasks, [])
+            vpc_obj.save.assert_not_called()
             resp_ok = asyncio.run(view.post(types.SimpleNamespace(user=superuser), pk=4))
             self.assertIn("vpc-detail", resp_ok.url)
+            self.assertEqual(len(view.created_tasks), 1)
+            self.assertEqual(view.created_tasks[0][0], expected_title)
 
         create_view = mod.VPCCreateView2()
         create_view.request = types.SimpleNamespace(user=superuser)
@@ -1542,19 +1547,25 @@ class RemainingBackendPostViewTests(unittest.TestCase):
         normal = _StubUser("normal", is_authenticated=True, admin_role=False)
         admin = _StubUser("admin", is_authenticated=True, admin_role=True)
 
-        for cls, expected_login in (
-            (wb_mod.BackendCreateWorkbench, "/workbench-update/"),
-            (wb_mod.BackendStartWorkbench, "/workbench-detail/"),
-            (wb_mod.BackendUpdateWorkbench, "/workbench-detail/"),
-            (wb_mod.BackendDestroyWorkbench, "/workbench-destroy/"),
+        for cls, expected_login, expected_title, expected_redirect in (
+            (wb_mod.BackendCreateWorkbench, "/workbench-update/", "Create Workbench", "workbench-update"),
+            (wb_mod.BackendStartWorkbench, "/workbench-detail/", "Start Workbench", "workbench-detail"),
+            (wb_mod.BackendUpdateWorkbench, "/workbench-detail/", "Update Workbench", "workbench-detail"),
+            (wb_mod.BackendDestroyWorkbench, "/workbench-destroy/", "Destroy workbench", "workbench-detail"),
         ):
             self.assertIsNone(getattr(cls, "get", None))
             view = cls()
+            wb_obj.save.reset_mock()
             resp = asyncio.run(view.post(types.SimpleNamespace(user=anon), pk=5))
             self.assertTrue(resp.login_next.startswith(expected_login))
             with self.assertRaises(_PermissionDenied):
                 asyncio.run(view.post(types.SimpleNamespace(user=normal), pk=5))
-            asyncio.run(view.post(types.SimpleNamespace(user=admin), pk=5))
+            self.assertEqual(view.created_tasks, [])
+            wb_obj.save.assert_not_called()
+            resp_ok = asyncio.run(view.post(types.SimpleNamespace(user=admin), pk=5))
+            self.assertIn(expected_redirect, resp_ok.url)
+            self.assertEqual(len(view.created_tasks), 1)
+            self.assertEqual(view.created_tasks[0][0], expected_title)
 
         # WorkbenchCreateView2.form_valid starts background task with exact args
         async_base.start_background_task.reset_mock()

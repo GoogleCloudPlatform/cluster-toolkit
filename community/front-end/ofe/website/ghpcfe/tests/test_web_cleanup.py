@@ -293,6 +293,7 @@ class ModelAndWriterValidatorTests(unittest.TestCase):
         ns = {
             "ValidationError": _ValidationError,
             "RegexValidator": _StubRegexValidator,
+            "re": __import__("re"),
             "urlsplit": __import__("urllib.parse", fromlist=["urlsplit"]).urlsplit,
         }
         exec(compile(src[start:end], str(GHPCFE_DIR / "models.py"), "exec"), ns)
@@ -330,7 +331,16 @@ class ModelAndWriterValidatorTests(unittest.TestCase):
         _, validate_mt, validate_proxy = self._extract_model_validators()
         for valid_mt in ("n2-standard-8", "c3-highcpu-176", "a3-highgpu-8g"):
             validate_mt(valid_mt)
-        for bad_mt in ("", 'n2"\\;bad', "N2-STANDARD-4", "1bad", "a" * 41, "n2_std"):
+        for bad_mt in (
+            "",
+            'n2"\\;bad',
+            "N2-STANDARD-4",
+            "1bad",
+            "a" * 41,
+            "n2_std",
+            "n2-standard-",
+            "-n2",
+        ):
             with self.subTest(bad_mt=bad_mt):
                 with self.assertRaises(_ValidationError):
                     validate_mt(bad_mt)
@@ -1046,6 +1056,13 @@ class ContainerFormAndViewTests(unittest.TestCase):
             f.cleaned_data = bad_pair
             with self.assertRaises(_ValidationError):
                 f.clean()
+        # Missing keys indicate prior field-level validation failure; skip pair error
+        for partial_after_field_error in (
+            {"repo_username": "alice"},
+            {"repo_password": "secret"},
+        ):
+            f.cleaned_data = partial_after_field_error
+            self.assertEqual(f.clean(), partial_after_field_error)
         f.cleaned_data = {"repo_username": "alice\nbad"}
         with self.assertRaises(_ValidationError):
             f.clean_repo_username()

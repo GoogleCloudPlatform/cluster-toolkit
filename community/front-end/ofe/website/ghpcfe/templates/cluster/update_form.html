@@ -392,7 +392,10 @@
       });
   }
 
+  var machAvailReqId = 0;
+
   function updateMachineAvailability() {
+    var reqId = ++machAvailReqId;
     // Get machine Info
     // For each select of class 'machine_type_select'...
     //     Save it's value
@@ -419,6 +422,9 @@
       type: "GET",
       dataType: "json"
     }).done(function (data) {
+      if (reqId !== machAvailReqId || !data || !Array.isArray(data.machine_types)) {
+        return;
+      }
       $(".machine_type_select:visible").each(function (pos, selObj) {
         var curVal = selObj.value;
         $(selObj).empty();
@@ -439,6 +445,9 @@
             type: "GET",
             dataType: "json"
           }).done(function (data) {
+            if (reqId !== machAvailReqId || selObj.value !== newMachType || !data || !data.accelerators) {
+              return;
+            }
             oldGPUType = gpuType.value;
             $(gpuType).empty();
             accelerators = new Map(Object.entries(data.accelerators));
@@ -529,7 +538,7 @@
         type: "GET",
         dataType: "json"
     }).done(function (data) {
-        if (reqId !== diskAvailReqId) {
+        if (reqId !== diskAvailReqId || !data || !Array.isArray(data.disks)) {
             return;
         }
         var machineTypeRequests = {};

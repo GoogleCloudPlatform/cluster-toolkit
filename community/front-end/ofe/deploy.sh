@@ -931,22 +931,22 @@ deploy() {
 		esac
 	fi
 
-	# -- The state bucket must exist before the server is created, because the
-	#    server's configuration carries its name.
-	#
-	if ! deploy_state_bucket; then
-		exit 1
-	fi
-
-	# -- Collect deployment files
-	#
-	#    For a tarball deployment, the archive uses a 'cluster-toolkit/' prefix
-	#    so the extracted root directory matches what startup.sh expects.
+	# -- Collect deployment files before creating the state bucket so local
+	#    packaging validation failures do not leave a prevent_destroy bucket
+	#    behind. For a tarball deployment, the archive uses a 'cluster-toolkit/'
+	#    prefix so the extracted root directory matches what startup.sh expects.
 	#
 	if [ "${deployment_mode}" == "tarball" ]; then
 		if ! build_deployment_tarball; then
 			exit 1
 		fi
+	fi
+
+	# -- The state bucket must exist before the server is created, because the
+	#    server's configuration carries its name.
+	#
+	if ! deploy_state_bucket; then
+		exit 1
 	fi
 
 	# -- All Terraform operations to be done in tf subdir

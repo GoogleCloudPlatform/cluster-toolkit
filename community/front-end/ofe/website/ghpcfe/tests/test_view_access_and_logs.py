@@ -1252,7 +1252,7 @@ class ClusterViewsAccessTests(unittest.TestCase):
         # Unrouted BackendAuthUserGCP2 has been removed
         self.assertFalse(hasattr(mod, "BackendAuthUserGCP2"))
 
-        # BackendAuthUserGCP is POST-only, enforces auth/cluster access, and returns 501 for verify_key
+        # BackendAuthUserGCP is POST-only, enforces auth/cluster access, and returns 501
         self.assertIsNone(getattr(mod.BackendAuthUserGCP, "get", None))
         self.assertTrue(callable(getattr(mod.BackendAuthUserGCP, "post", None)))
         mod.Cluster.objects.get = lambda pk=None: types.SimpleNamespace(pk=pk)
@@ -1282,10 +1282,8 @@ class ClusterViewsAccessTests(unittest.TestCase):
         start_resp = asyncio.run(
             auth_post.post(types.SimpleNamespace(user=normal, POST={}), pk=9)
         )
-        self.assertEqual(start_resp.status_code, 200)
-        self.assertEqual(start_resp.data, {"taskid": 77})
-        self.assertEqual(len(auth_post.created_tasks), 1)
-        self.assertEqual(auth_post.created_tasks[0][0], "Auth User GCP")
+        self.assertEqual(start_resp.status_code, 501)
+        self.assertEqual(auth_post.created_tasks, [])
 
 
 class StreamingFileAndLogTemplatesTests(unittest.TestCase):

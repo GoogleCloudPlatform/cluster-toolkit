@@ -158,9 +158,13 @@ parameters, to configure TKFE.
      TLS certificate will automatically be requested via
      [LetsEncrypt](https://letsencrypt.org/) and HTTPS settings
      (`OFE_HTTPS_ENABLED=1`) will be enabled once certificate setup succeeds.
-     If DNS is configured after initial deployment and `certbot` is run
-     manually later, append `,OFE_HTTPS_ENABLED=1` to the `environment=` line
-     in `/etc/supervisord.d/gcluster.ini` and run
+     If DNS is configured after initial deployment, ensure
+     `server_name <hostname>;` is present in
+     `/opt/gcluster/cluster-toolkit/community/front-end/ofe/website/nginx.conf`,
+     run
+     `sudo /usr/bin/certbot --nginx --nginx-server-root=/opt/gcluster/cluster-toolkit/community/front-end/ofe/website -d <hostname>`,
+     append `,OFE_HTTPS_ENABLED=1` to the `environment=` line in
+     `/etc/supervisord.d/gcluster.ini`, and run
      `sudo supervisorctl reread && sudo supervisorctl update`.
    - For dev and testing purposes, the domain name and static IP address and
      domain name can be left blank. The system can still be successfully

@@ -908,6 +908,11 @@ class TarballPackagingTests(unittest.TestCase):
         self.assertIn("umask 077", deploy_src)
         self.assertIn("rm -f terraform.tfvars", deploy_src)
         self.assertNotIn("/tmp/cluster-toolkit", deploy_src)
+        deploy_body = _extract_bash_function(DEPLOY_SH, "deploy")
+        self.assertLess(
+            deploy_body.index("build_deployment_tarball"),
+            deploy_body.index("deploy_state_bucket"),
+        )
 
         daily_cfg = (
             OFE_DIR.parents[2]

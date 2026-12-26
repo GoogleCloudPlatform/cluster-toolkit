@@ -1332,33 +1332,15 @@ class BackendClusterStatus(LoginRequiredMixin, generic.View):
 class BackendAuthUserGCP(BackendAsyncView):
     """Backend handler to authorise GCP users on the cluster"""
 
-    @sync_to_async
-    def get_orm(self, cluster_id):
-        cluster = Cluster.objects.get(pk=cluster_id)
-        return cluster
-
-    def cmd(self, task_id, token, cluster, username):
-        # from ..cluster_manager.update_cluster import auth_user_gcloud
-        # auth_user_gcloud(cluster, token, username, task_id)
-        raise NotImplementedError()
-
     async def post(self, request, pk):
-        """this will invoke the background tasks and return immediately"""
+        """Return 501 after verifying authentication and cluster access."""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
             return redirect_to_login(
                 reverse("user-gcp-auth", kwargs={"pk": pk})
             )
         await self.test_user_access_to_cluster(request.user, pk)
-
-        if "verify_key" in request.POST:
-            return JsonResponse({"error": "Not implemented"}, status=501)
-
-        cluster = await self.get_orm(pk)
-        record = await self.create_task(
-            "Auth User GCP", cluster, request.user.username
-        )
-        return JsonResponse({"taskid": record.id})
+        return JsonResponse({"error": "Not implemented"}, status=501)
 
 
 class AuthUserGCP(LoginRequiredMixin, generic.View):

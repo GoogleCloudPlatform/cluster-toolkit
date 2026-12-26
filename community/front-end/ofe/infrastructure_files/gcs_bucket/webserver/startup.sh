@@ -198,7 +198,6 @@ GOOGLE_CLIENT_SECRET=$(/usr/local/bin/yq e '.google_client_secret' "${CONFIG_FIL
 repo_fork=$(/usr/local/bin/yq e '.git_fork' "${CONFIG_FILE}") || exit 1
 repo_branch=$(/usr/local/bin/yq e '.git_branch' "${CONFIG_FILE}") || exit 1
 rm -f -- "${CONFIG_FILE}"
-gcloud storage rm "gs://${config_bucket}/webserver/config"
 
 printf "\n####################\n#### Creating firewall & SELinux rules\n####################\n"
 printf "Adding rule for port 22 (ssh): "
@@ -249,9 +248,6 @@ elif [ "${deploy_mode}" == "tarball" ]; then
 	# shellcheck disable=SC2024
 	sudo -u gcluster -H tar -C /opt/gcluster -xzf - <"${TARBALL_FILE}" || exit 1
 	rm -f -- "${TARBALL_FILE}"
-	if ! gcloud storage rm "gs://${config_bucket}/webserver/deployment.tar.gz"; then
-		echo "WARNING: Failed to remove gs://${config_bucket}/webserver/deployment.tar.gz" >&2
-	fi
 fi
 
 # Install pinned Go toolchain (kept >= go.mod version)
@@ -280,6 +276,7 @@ GCP_PROJECT="${GCP_PROJECT}" \
 	SERVER_IP_ADDRESS="${SERVER_IP_ADDRESS}" \
 	su -w GCP_PROJECT,config_bucket,state_bucket,c2_topic,deployment_name,DJANGO_USERNAME,DJANGO_PASSWORD,DJANGO_EMAIL,GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET,SERVER_HOSTNAME,SERVER_IP_ADDRESS \
 	- gcluster -c /bin/bash <<'EOF' || exit 1
+  set -eo pipefail
   export -n DJANGO_PASSWORD GOOGLE_CLIENT_SECRET
   cd /opt/gcluster/cluster-toolkit/community/front-end/ofe
 
@@ -429,21 +426,29 @@ if [ -n "${SERVER_HOSTNAME}" ]; then
 		fi
 		supervisorctl reread
 		supervisorctl update
-
-		printf "Installing Cron entry to keep Cert up to date\n"
-		tmpcron="${WORKDIR}/root.cron"
-		crontab -u root -l >"${tmpcron}" 2>/dev/null || true
-		if ! grep -Fq "/usr/bin/certbot renew" "${tmpcron}"; then
-			echo "0 12 * * * /usr/bin/certbot renew --quiet" >>"${tmpcron}"
-			crontab -u root "${tmpcron}"
-		fi
-		rm -f "${tmpcron}"
 	else
 		echo "WARNING: certbot failed for ${SERVER_HOSTNAME}; keeping HTTP mode enabled." >&2
 	fi
 fi
 
+printf "Installing Cron entry to keep Cert up to date\n"
+tmpcron="${WORKDIR}/root.cron"
+crontab -u root -l >"${tmpcron}" 2>/dev/null || true
+if ! grep -Fq "/usr/bin/certbot renew" "${tmpcron}"; then
+	echo "0 12 * * * /usr/bin/certbot renew --quiet" >>"${tmpcron}"
+	crontab -u root "${tmpcron}"
+fi
+rm -f "${tmpcron}"
+
 touch /opt/gcluster/.setup_complete
+if ! gcloud storage rm "gs://${config_bucket}/webserver/config"; then
+	echo "WARNING: Failed to remove gs://${config_bucket}/webserver/config" >&2
+fi
+if [ "${deploy_mode}" == "tarball" ]; then
+	if ! gcloud storage rm "gs://${config_bucket}/webserver/deployment.tar.gz"; then
+		echo "WARNING: Failed to remove gs://${config_bucket}/webserver/deployment.tar.gz" >&2
+	fi
+fi
 
 #set +v
 
