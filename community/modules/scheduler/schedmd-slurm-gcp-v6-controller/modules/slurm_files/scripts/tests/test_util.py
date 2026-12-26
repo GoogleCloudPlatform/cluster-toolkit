@@ -2651,3 +2651,290 @@ def test_reservation_lookups_retry_via_ensure_execute(mocker):
     assert res_req.execute.call_count == 2
     assert lkp._get_future_reservation("p", "us-central1-a", "fut-1") == {"name": "fut-1"}
     assert fut_req.execute.call_count == 2
+
+
+def test_template_info_prefetches_uncached_nodeset_templates_and_strips_metadata(mocker, tmp_path):
+    import file_cache
+
+    cache = file_cache.FileCache(tmp_path)
+    mocker.patch("file_cache.cache", return_value=cache)
+    mocker.patch("file_cache._chown_slurm")
+
+    ns_without_tpl = NSDict(nodeset_name="notpl")
+    cfg = TstCfg(
+        project="hpc-proj",
+        nodeset={
+            "ns0": TstNodeset("ns0", instance_template="projects/hpc-proj/global/instanceTemplates/tpl-0"),
+            "ns1": TstNodeset("ns1", instance_template="projects/hpc-proj/regions/us-central1/instanceTemplates/tpl-1"),
+            "notpl": ns_without_tpl,  # type: ignore[dict-item]
+        },
+    )
+    lkp = util.Lookup(cfg)
+    lkp.hybrid_setup = True
+    lkp.machine_type = Mock(  # type: ignore[method-assign]
+        return_value=util.MachineType(name="c2d-standard-2", guest_cpus=2, memory_mb=8192, accelerators=[])
+    )
+    lkp.machine_types = Mock(return_value={})  # type: ignore[method-assign]
+    mock_compute = Mock()
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=mock_compute)
+
+    batch_mock = mocker.patch(
+        "util.batch_execute",
+        return_value=(
+            {
+                "tpl-0": {"properties": {"machineType": "c2d-standard-2", "metadata": {"items": [{"key": "startup-script", "value": "x" * 1000}]}}},
+                "tpl-1": {"properties": {"machineType": "c2d-standard-2", "metadata": {"items": [{"key": "startup-script", "value": "y" * 1000}]}}},
+            },
+            {},
+        ),
+    )
+    single_mock = mocker.patch("util.ensure_execute")
+
+    t0 = lkp.template_info("projects/hpc-proj/global/instanceTemplates/tpl-0")
+    cache_get = mocker.spy(cache, "get")
+    t1 = lkp.template_info("projects/hpc-proj/regions/us-central1/instanceTemplates/tpl-1")
+    cache_get.assert_not_called()  # tpl-1 is served from memory, not read back from the file cache
+
+    # one request per template, keyed by template name; a failed request is only a warning
+    batch_mock.assert_called_once_with(
+        {
+            "tpl-0": mock_compute.instanceTemplates.return_value.get.return_value,
+            "tpl-1": mock_compute.regionInstanceTemplates.return_value.get.return_value,
+        },
+        log_err=util.log.warning,
+    )
+    single_mock.assert_not_called()
+    mock_compute.instanceTemplates().get.assert_called_once_with(
+        project="hpc-proj", instanceTemplate="tpl-0"
+    )
+    mock_compute.regionInstanceTemplates().get.assert_called_once_with(
+        project="hpc-proj", region="us-central1", instanceTemplate="tpl-1"
+    )
+    assert "instance_template" not in ns_without_tpl
+    assert t0.name == "tpl-0"
+    assert t1.name == "tpl-1"
+    assert "metadata" not in t0
+    assert "metadata" not in t1
+
+    # Fresh Lookup reloads both templates from FileCache without any API calls.
+    batch_mock.reset_mock()
+    lkp2 = util.Lookup(cfg)
+    lkp2.hybrid_setup = True
+    lkp2.machine_type = lkp.machine_type  # type: ignore[method-assign]
+    t0_cached = lkp2.template_info("projects/hpc-proj/global/instanceTemplates/tpl-0")
+    t1_cached = lkp2.template_info("projects/hpc-proj/regions/us-central1/instanceTemplates/tpl-1")
+    batch_mock.assert_not_called()
+    single_mock.assert_not_called()
+    assert t0_cached.name == "tpl-0"
+    assert t1_cached.name == "tpl-1"
+    assert "metadata" not in t0_cached
+
+
+def test_prefetch_nodeset_templates_isolates_broken_template(tmp_path, mocker):
+    import file_cache
+
+    cache = file_cache.FileCache(tmp_path)
+    mocker.patch("file_cache.cache", return_value=cache)
+    mocker.patch("file_cache._chown_slurm")
+    tpl_base = "projects/hpc-proj/global/instanceTemplates"
+    cfg = TstCfg(
+        project="hpc-proj",
+        nodeset={
+            "bad": TstNodeset("bad", instance_template=f"{tpl_base}/tpl-bad"),
+            "good": TstNodeset("good", instance_template=f"{tpl_base}/tpl-good"),
+        },
+    )
+    lkp = util.Lookup(cfg)
+    lkp.hybrid_setup = True
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+    lkp.machine_types = Mock(return_value={})  # type: ignore[method-assign]
+    mocker.patch(
+        "util.batch_execute",
+        return_value=(
+            {
+                "tpl-bad": {"properties": {"machineType": "missing-type"}},
+                "tpl-good": {"properties": {"machineType": "n2-custom-4-8192"}},
+            },
+            {},
+        ),
+    )
+    good_info = lkp.template_info(f"{tpl_base}/tpl-good")
+    assert good_info.name == "tpl-good"
+
+    # The broken template is not hidden: asking for it raises its error.
+    mocker.patch("util.ensure_execute", return_value={"properties": {"machineType": "missing-type"}})
+    with pytest.raises(Exception, match="machine type missing-type not found"):
+        lkp.template_info(f"{tpl_base}/tpl-bad")
+
+
+def test_prefetch_nodeset_templates_tries_failing_machine_types_once(tmp_path, mocker):
+    """A failing machine type list ends the prefetch after one attempt, before the batch request,
+    and the single lookup then raises the error."""
+    import file_cache
+
+    mocker.patch("file_cache.cache", return_value=file_cache.FileCache(tmp_path))
+    mocker.patch("file_cache._chown_slurm")
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+    tpl_base = "projects/hpc-proj/global/instanceTemplates"
+    cfg = TstCfg(
+        project="hpc-proj",
+        nodeset={f"ns{i}": TstNodeset(f"ns{i}", instance_template=f"{tpl_base}/tpl-{i}") for i in range(5)},
+    )
+    lkp = util.Lookup(cfg)
+    lkp.machine_types = Mock(side_effect=RuntimeError("list failed"))  # type: ignore[method-assign]
+    batch_mock = mocker.patch("util.batch_execute")
+    mocker.patch("util.ensure_execute", return_value={"properties": {"machineType": "c2d-standard-2"}})
+
+    with pytest.raises(RuntimeError, match="list failed"):
+        lkp.template_info(f"{tpl_base}/tpl-0")
+
+    batch_mock.assert_not_called()
+    assert lkp.machine_types.call_count == 2  # once in the prefetch, once in the single lookup
+
+
+def test_prefetch_nodeset_templates_nocache_fallback_and_single_bypass(tmp_path, mocker):
+    import file_cache
+
+    tpl_base = "projects/hpc-proj/global/instanceTemplates"
+    mt = util.MachineType(name="c2d-standard-2", guest_cpus=2, memory_mb=8192, accelerators=[])
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+    mocker.patch.object(util.Lookup, "machine_types", return_value={})
+    mocker.patch("file_cache._chown_slurm")
+
+    cfg2 = TstCfg(
+        project="hpc-proj",
+        nodeset={
+            "ns0": TstNodeset("ns0", instance_template=f"{tpl_base}/tpl-0"),
+            "ns1": TstNodeset("ns1", instance_template=f"{tpl_base}/tpl-1"),
+        },
+    )
+
+    # 1. NoCache still serves prefetched templates from memory without serial fallback GETs.
+    mocker.patch("file_cache.cache", return_value=file_cache.NoCache())
+    batch_mock = mocker.patch(
+        "util.batch_execute",
+        return_value=(
+            {
+                "tpl-0": {"properties": {"machineType": "c2d-standard-2"}},
+                "tpl-1": {"properties": {"machineType": "c2d-standard-2"}},
+            },
+            {},
+        ),
+    )
+    single_mock = mocker.patch("util.ensure_execute")
+    lkp_nc = util.Lookup(cfg2)
+    lkp_nc.machine_type = Mock(return_value=mt)  # type: ignore[method-assign]
+    assert lkp_nc.template_info(f"{tpl_base}/tpl-0").name == "tpl-0"
+    assert lkp_nc.template_info(f"{tpl_base}/tpl-1").name == "tpl-1"
+    batch_mock.assert_called_once()
+    single_mock.assert_not_called()
+
+    # 2. Partial batch failure falls back to single ensure_execute for the missing template.
+    cache_part = file_cache.FileCache(tmp_path / "partial")
+    (tmp_path / "partial").mkdir()
+    mocker.patch("file_cache.cache", return_value=cache_part)
+    batch_mock = mocker.patch(
+        "util.batch_execute",
+        return_value=({"tpl-0": {"properties": {"machineType": "c2d-standard-2"}}}, {"tpl-1": (Mock(), RuntimeError("404"))}),
+    )
+    single_mock = mocker.patch(
+        "util.ensure_execute",
+        return_value={"properties": {"machineType": "c2d-standard-2"}},
+    )
+    lkp_part = util.Lookup(cfg2)
+    lkp_part.machine_type = Mock(return_value=mt)  # type: ignore[method-assign]
+    assert lkp_part.template_info(f"{tpl_base}/tpl-0").name == "tpl-0"
+    assert lkp_part.template_info(f"{tpl_base}/tpl-1").name == "tpl-1"
+    batch_mock.assert_called_once()
+    single_mock.assert_called_once()
+
+    # 3. Outer batch_execute exception logs warning and falls back to ensure_execute, which also
+    #    strips metadata. The batch is not tried again for the next template.
+    cache_err = file_cache.FileCache(tmp_path / "outer_err")
+    (tmp_path / "outer_err").mkdir()
+    mocker.patch("file_cache.cache", return_value=cache_err)
+    batch_mock = mocker.patch("util.batch_execute", side_effect=RuntimeError("batch endpoint 502"))
+    single_mock = mocker.patch(
+        "util.ensure_execute",
+        return_value={"properties": {"machineType": "c2d-standard-2", "metadata": {"items": []}}},
+    )
+    # 3 nodesets, so that 2 templates are still uncached after the first lookup
+    cfg3 = TstCfg(
+        project="hpc-proj",
+        nodeset={**cfg2.nodeset, "ns2": TstNodeset("ns2", instance_template=f"{tpl_base}/tpl-2")},
+    )
+    lkp_err = util.Lookup(cfg3)
+    lkp_err.machine_type = Mock(return_value=mt)  # type: ignore[method-assign]
+    for name in ("tpl-0", "tpl-1"):
+        tpl = lkp_err.template_info(f"{tpl_base}/{name}")
+        assert tpl.name == name and "metadata" not in tpl
+    batch_mock.assert_called_once()
+    assert single_mock.call_count == 2
+
+    # 4. Single missing template (1 of 2 already cached) skips batch_execute and uses ensure_execute.
+    cache_one = file_cache.FileCache(tmp_path / "single_missing")
+    (tmp_path / "single_missing").mkdir()
+    cache_one.set("tpl-0", {"name": "tpl-0", "machineType": "c2d-standard-2"})
+    mocker.patch("file_cache.cache", return_value=cache_one)
+    batch_mock = mocker.patch("util.batch_execute")
+    single_mock = mocker.patch(
+        "util.ensure_execute",
+        return_value={"properties": {"machineType": "c2d-standard-2"}},
+    )
+    lkp_one = util.Lookup(cfg2)
+    lkp_one.machine_type = Mock(return_value=mt)  # type: ignore[method-assign]
+    assert lkp_one.template_info(f"{tpl_base}/tpl-1").name == "tpl-1"
+    batch_mock.assert_not_called()
+    single_mock.assert_called_once()
+
+
+def test_prefetch_nodeset_templates_lock_serializes_concurrent_callers(tmp_path, mocker):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import file_cache
+
+    cache = file_cache.FileCache(tmp_path)
+    mocker.patch("file_cache.cache", return_value=cache)
+    mocker.patch("file_cache._chown_slurm")
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+
+    tpl_base = "projects/hpc-proj/global/instanceTemplates"
+    n_threads = 4
+    cfg = TstCfg(
+        project="hpc-proj",
+        nodeset={
+            f"ns{i}": TstNodeset(f"ns{i}", instance_template=f"{tpl_base}/tpl-{i}")
+            for i in range(n_threads)
+        },
+    )
+    lkp = util.Lookup(cfg)
+    lkp.machine_type = Mock(  # type: ignore[method-assign]
+        return_value=util.MachineType(name="c2d-standard-2", guest_cpus=2, memory_mb=8192, accelerators=[])
+    )
+    lkp.machine_types = Mock(return_value={})  # type: ignore[method-assign]
+
+    batch_calls = 0
+    calls_lock = threading.Lock()
+    start_barrier = threading.Barrier(n_threads)
+
+    def slow_batch(reqs, **_kwargs):
+        nonlocal batch_calls
+        with calls_lock:
+            batch_calls += 1
+        time.sleep(0.05)
+        return ({t: {"properties": {"machineType": "c2d-standard-2"}} for t in reqs}, {})
+
+    mocker.patch("util.batch_execute", side_effect=slow_batch)
+    single_mock = mocker.patch("util.ensure_execute")
+
+    def worker(idx: int):
+        start_barrier.wait()
+        return lkp.template_info(f"{tpl_base}/tpl-{idx}").name
+
+    with ThreadPoolExecutor(max_workers=n_threads) as exe:
+        names = list(exe.map(worker, range(n_threads)))
+
+    assert names == [f"tpl-{i}" for i in range(n_threads)]
+    assert batch_calls == 1
+    single_mock.assert_not_called()

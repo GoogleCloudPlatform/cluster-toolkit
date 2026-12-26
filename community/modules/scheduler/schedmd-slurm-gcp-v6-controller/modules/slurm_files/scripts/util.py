@@ -1953,6 +1953,11 @@ class Lookup:
     def __init__(self, cfg):
         self._cfg = cfg
         self.hybrid_setup = False
+        # Serializes first-call prefetch across mig_flex.resume_tpu_chunks() worker threads.
+        self._prefetch_lock = threading.Lock()
+        self._prefetch_attempted = False
+        # Retained in memory because file_cache is a no-op when user 'slurm' does not exist.
+        self._prefetched_templates: Dict[str, NSDict] = {}
 
     @property
     def cfg(self):
@@ -2762,34 +2767,94 @@ class Lookup:
         smallest.memory = min(c.memory for c in confs)
         return smallest
 
+    def _hydrate_template_props(self, template_name: str, template_link: str, props: dict) -> NSDict:
+        cleaned = dict(props)
+        # metadata is not read by any script, drop it to keep the cached template small
+        cleaned.pop("metadata", None)
+        template = NSDict(cleaned)
+        # name and link are not in properties, so stick them in
+        template.name = template_name
+        template.link = template_link
+        template.machine_type = self.machine_type(template.machineType)
+        template.gpu = get_template_gpu(template)
+        return template
+
+    def _template_get_req(self, template_name: str, template_link: str):
+        region = get_self_link_component(template_link, "regions")
+        if region is None:
+            return self.compute.instanceTemplates().get(
+                project=self.project, instanceTemplate=template_name
+            )
+        return self.compute.regionInstanceTemplates().get(
+            project=self.project, region=region, instanceTemplate=template_name
+        )
+
+    def _prefetch_nodeset_templates(self, cache) -> None:
+        """Fetch all uncached nodeset templates in one batch request.
+
+        Runs once per Lookup and is best effort: a template that could not be
+        fetched here is fetched on its own by template_info().
+        """
+        if self._prefetch_attempted:
+            return
+        with self._prefetch_lock:
+            if self._prefetch_attempted:
+                return
+            try:
+                nodesets = self.cfg.nodeset or {}
+                if len(nodesets) <= 1:
+                    return
+                missing: Dict[str, str] = {}
+                for ns in nodesets.values():
+                    link = (
+                        ns.get("instance_template")
+                        if isinstance(ns, dict)
+                        else getattr(ns, "instance_template", None)
+                    )
+                    if not isinstance(link, str) or not link:
+                        continue
+                    tname = trim_self_link(link)
+                    if tname and tname not in missing and not cache.get(tname):
+                        missing[tname] = link
+                if len(missing) <= 1:
+                    return
+                # Load the machine type list once here, so that a failing call ends the
+                # prefetch instead of being repeated for every template.
+                self.machine_types()
+                reqs = {tname: self._template_get_req(tname, link) for tname, link in missing.items()}
+                done, _ = batch_execute(reqs, log_err=log.warning)
+                for tname, resp in done.items():
+                    props = resp.get("properties") if isinstance(resp, dict) else None
+                    if props is not None:
+                        try:
+                            tpl = self._hydrate_template_props(tname, missing[tname], props)
+                            self._prefetched_templates[tname] = tpl
+                            cache.set(tname, tpl.to_dict())
+                        except Exception as e:
+                            log.warning(f"Failed to prefetch template {tname}: {e}")
+            except Exception as e:
+                log.warning(f"Failed to prefetch nodeset templates: {e}")
+            finally:
+                self._prefetch_attempted = True
+
     @lru_cache(maxsize=None)
     def template_info(self, template_link):
         template_name = trim_self_link(template_link)
+        if mem_tpl := self._prefetched_templates.get(template_name):
+            return mem_tpl
         cache = file_cache.cache("template_cache")
 
         if cached := cache.get(template_name):
             return NSDict(cached)
 
-        region = get_self_link_component(template_link, "regions")
+        self._prefetch_nodeset_templates(cache)
+        if mem_tpl := self._prefetched_templates.get(template_name):
+            return mem_tpl
+        if cached := cache.get(template_name):
+            return NSDict(cached)
 
-        template = ensure_execute(
-            self.compute.instanceTemplates().get(
-                project=self.project, instanceTemplate=template_name
-            ) if region is None else 
-            self.compute.regionInstanceTemplates().get(
-                project=self.project, region=region, instanceTemplate=template_name
-            ) 
-        ).get("properties")
-        template = NSDict(template)
-        # name and link are not in properties, so stick them in
-        template.name = template_name
-        template.link = template_link
-        template.machine_type = self.machine_type(template.machineType)
-        # TODO delete metadata to reduce memory footprint?
-        # del template.metadata
-
-        template.gpu = get_template_gpu(template)
-
+        props = ensure_execute(self._template_get_req(template_name, template_link)).get("properties") or {}
+        template = self._hydrate_template_props(template_name, template_link, props)
         cache.set(template_name, template.to_dict())
         return template
 
