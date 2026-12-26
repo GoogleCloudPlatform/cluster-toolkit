@@ -656,6 +656,11 @@ class C2PubSubIsolationTests(unittest.TestCase):
             )
         )
 
+        # A retried teardown, and a cluster whose deploy failed before its
+        # subscription and topic were created, find nothing left to remove.
+        self.c2.delete_cluster_subscription(1, self.sa1)
+        self.c2.delete_cluster_subscription(3, None)
+
     def test_c2_ping_ignores_invalid_source_id(self):
         before = len(self.broker.published)
         self.c2.c2_ping({"id": 99}, "../invalid")
@@ -2059,8 +2064,10 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertIn("partition_config.yaml.j2", template_names)
 
         opener_re = re.compile(r"(\\*)\$\(")
+        # A reference may index a list output: $(module.output[0].name).
         valid_ref_re = re.compile(
-            r"^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+\)"
+            r"^[A-Za-z_][A-Za-z0-9_-]*"
+            r"(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[[^\]]*\])+\)"
         )
 
         def _assert_escaped_scalars(text, source_label):
@@ -2660,7 +2667,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertIn("(cmd|resp)-cluster_", teardown_text)
         self.assertIn("(c2resp-)?cluster_", teardown_text)
 
-    def test_destroy_terraform_falls_back_to_deterministic_sa_emails_and_prunes_conditions(
+    def test_destroy_falls_back_to_deterministic_sa_emails_and_prunes_conditions(
         self,
     ):
         from .test_post_apply_state import clusterinfo
@@ -2678,7 +2685,8 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         cluster_obj.login_nodes = login_qs
         info.cluster = cluster_obj
         info.config = {"server": {"gcs_bucket": "ctrl-bucket"}}
-        info.get_terraform_dir = lambda: Path("/tmp/fake-tf")
+        info.cluster_dir = Path("/tmp/fake-cluster")
+        cluster_obj.cloud_state = "m"
         info._get_credentials_file = lambda: "/tmp/fake-creds.json"  # pylint: disable=protected-access
         info._sweep_orphaned_compute_nodes = mock.MagicMock()  # pylint: disable=protected-access
 
@@ -2701,7 +2709,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         ), mock.patch.object(
             clusterinfo, "ContainerRegistry", reg_model_mock
         ):
-            info._destroy_terraform()  # pylint: disable=protected-access
+            info._destroy_cluster()  # pylint: disable=protected-access
 
         expected_ctrl = "myclus-deadbeef-sa@proj-x.iam.gserviceaccount.com"
         expected_lsa = "myclus-deadbeef-lsa@proj-x.iam.gserviceaccount.com"
@@ -2739,7 +2747,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         ), mock.patch.object(
             clusterinfo, "ContainerRegistry", reg_model_mock
         ):
-            info._destroy_terraform()  # pylint: disable=protected-access
+            info._destroy_cluster()  # pylint: disable=protected-access
         self.assertEqual(
             {c.args[1] for c in cloud_info_mock.gcs_remove_bucket_acl.call_args_list},
             {
@@ -2768,7 +2776,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         ), mock.patch.object(
             clusterinfo, "ContainerRegistry", reg_model_mock
         ):
-            info._destroy_terraform()  # pylint: disable=protected-access
+            info._destroy_cluster()  # pylint: disable=protected-access
         cloud_info_mock.gcs_remove_bucket_acl.assert_called_once_with(
             "ctrl-bucket", condition_title_prefix="cluster-12-"
         )

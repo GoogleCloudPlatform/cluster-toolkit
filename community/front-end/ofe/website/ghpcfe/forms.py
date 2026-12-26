@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """ forms.py """
+import json
 import logging
 
 from django import forms
@@ -186,6 +187,7 @@ class ClusterForm(forms.ModelForm):
             "use_bigquery",
             "use_containers",
             "enable_slurm_auth",
+            "login_desktop",
         )
 
         widgets = {
@@ -231,6 +233,7 @@ class ClusterForm(forms.ModelForm):
             "use_bigquery": forms.CheckboxInput(attrs={"class": "required checkbox"}),
             "use_containers": forms.CheckboxInput(attrs={"class": "required checkbox"}),
             "enable_slurm_auth": forms.CheckboxInput(attrs={"class": "required checkbox"}),
+            "login_desktop": forms.CheckboxInput(attrs={"class": "required checkbox"}),
         }
 
 
@@ -947,6 +950,54 @@ class BenchmarkForm(forms.ModelForm):
         }
 
 
+class IAPGatewayForm(forms.ModelForm):
+    """A project's IAP gateway: one per project."""
+
+    address = forms.ChoiceField(
+        widget=forms.Select(attrs={"class": "form-control"}),
+        help_text=(
+            "A reserved, unused global external IPv4 address in the "
+            "credential's project: gcloud compute addresses create NAME "
+            "--global"
+        ),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Only the credential's project's addresses are offered.
+        self.fields["address"].choices = [
+            ("", "Select a reserved global address")
+        ] + [
+            (address, f"{name} - {address}")
+            for address, name in kwargs["initial"]["addresses"]
+        ]
+
+    class Meta:
+        model = IAPGateway
+        fields = ("cloud_credential", "domain", "address")
+        widgets = {
+            "cloud_credential": forms.Select(
+                attrs={"class": "form-control", "disabled": True}
+            ),
+            "domain": forms.TextInput(
+                attrs={"class": "form-control",
+                       "placeholder": "apps.example.com"}
+            ),
+        }
+
+    def clean(self):
+        cleaned_data = super().clean()
+        credential = cleaned_data.get("cloud_credential")
+        if credential:
+            project_id = json.loads(credential.detail).get("project_id")
+            existing = IAPGateway.in_project(project_id)
+            if existing and existing.pk != self.instance.pk:
+                raise ValidationError(
+                    f"Project {project_id} already has an IAP gateway."
+                )
+        return cleaned_data
+
+
 class VPCForm(forms.ModelForm):
     """Custom form for VPC model implementing option filtering"""
 
@@ -1024,6 +1075,16 @@ class VirtualSubnetForm(forms.ModelForm):
             "cloud_region": forms.Select(attrs={"class": "form-control"}),
             "private_google_access_enabled": forms.CheckboxInput(attrs={"class": "form-control"}),
         }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.cloud_id and self.instance.cloud_state == "m":
+            # Apply Cloud Changes is auto-approved, and a new range or region
+            # makes Terraform replace a deployed subnet. Range and region
+            # stay editable after a failed deploy, to fix a rejected one.
+            for field in ("cidr", "cloud_region"):
+                if field in self.fields:
+                    self.fields[field].disabled = True
 
 
 class FilesystemImportForm(forms.ModelForm):
@@ -1127,6 +1188,14 @@ class FilestoreForm(forms.ModelForm):
             zone_choices = kwargs.pop("zone_choices")
 
         super().__init__(*args, **kwargs)
+        # The name is also the gcluster module id, so cannot be gcluster's
+        # reserved id "vars"; the model checks it is a valid resource name.
+        # A new list: the model field's is shared.
+        self.fields["name"].validators = [
+            *self.fields["name"].validators,
+            RegexValidator(regex=r"^(?!vars\Z)",
+                           message="Name cannot be 'vars'"),
+        ]
 
         creds = self._get_creds(kwargs)
         self.fields["vpc"].queryset = VirtualNetwork.objects.filter(
@@ -1144,6 +1213,9 @@ class FilestoreForm(forms.ModelForm):
 
         if "n" not in self.instance.cloud_state:
             # Need to disable certain widgets
+            # The deployment folder is named after it, so Destroy would no
+            # longer find a renamed Filestore's.
+            self.fields["name"].disabled = True
             self.fields["vpc"].disabled = True
             self.fields["cloud_zone"].disabled = True
             self.fields["share_name"].disabled = True

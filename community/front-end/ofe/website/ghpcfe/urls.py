@@ -31,6 +31,7 @@ from .views.containers import *
 from .views.workbench import *
 from .views.users import *
 from .views.vpc import *
+from .views.iap_gateways import *
 from .views.filesystems import *
 from .views.gcpfilestore import *
 from .views.grafana import GrafanaProxyView, GrafanaView
@@ -48,6 +49,21 @@ urlpatterns = [
     path("credentials/", CredentialListView.as_view(), name="credentials"),
     path("clusters/", ClusterListView.as_view(), name="clusters"),
     path("vpc/", VPCListView.as_view(), name="vpcs"),
+    path("iap-gateways/", IAPGatewayListView.as_view(), name="iap-gateways"),
+    path("iap-gateways/<int:pk>/", IAPGatewayDetailView.as_view(),
+         name="iap-gateway-detail"),
+    path("iap-gateways/create/", IAPGatewayCreateView1.as_view(),
+         name="iap-gateway-create"),
+    path("iap-gateways/create2/?credential=<int:credential>",
+         IAPGatewayCreateView2.as_view(), name="iap-gateway-create2"),
+    path("iap-gateways/<int:pk>/destroy/", IAPGatewayDestroyView.as_view(),
+         name="iap-gateway-destroy"),
+    path("iap-gateways/<int:pk>/delete/", IAPGatewayDeleteView.as_view(),
+         name="iap-gateway-delete"),
+    path("iap-gateways/<int:pk>/log/", IAPGatewayLogView.as_view(),
+         name="iap-gateway-log"),
+    path("iap-gateways/<int:pk>/states/", IAPGatewayStatesView.as_view(),
+         name="iap-gateway-states"),
     path("applications/", ApplicationListView.as_view(), name="applications"),
     path("jobs/", JobListView.as_view(), name="jobs"),
     path("benchmarks/", BenchmarkListView.as_view(), name="benchmarks"),
@@ -65,6 +81,7 @@ urlpatterns = [
         name='partition-delete'
     ),
     path("vpc/<int:pk>", VPCDetailView.as_view(), name="vpc-detail"),
+    path("vpc/log/<int:pk>", VPCLogView.as_view(), name="vpc-log"),
     path(
         "application/<int:pk>",
         ApplicationDetailView.as_view(),
@@ -426,6 +443,16 @@ urlpatterns += [
 # Views for backend functions
 
 urlpatterns += [
+    path(
+        "backend/iap-gateway-deploy/<int:pk>",
+        BackendDeployIAPGateway.as_view(),
+        name="backend-iap-gateway-deploy",
+    ),
+    path(
+        "backend/iap-gateway-destroy/<int:pk>",
+        BackendDestroyIAPGateway.as_view(),
+        name="backend-iap-gateway-destroy",
+    ),
     path(
         "backend/vpc-create/<int:pk>",
         BackendCreateVPC.as_view(),

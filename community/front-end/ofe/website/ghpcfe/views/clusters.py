@@ -209,6 +209,17 @@ class ClusterCreateView(ClusterAdminRequiredMixin, generic.View):
             )
             return redirect("credentials")  # Adjust to your credential creation view name
 
+# Settings whose change makes Terraform replace the login nodes of a running
+# cluster: they are created from an instance template, which changes with
+# these, and are also replaced with the controller.
+_LOGIN_REPLACING_FIELDS = {
+    "controller_instance_type", "controller_disk_type",
+    "controller_disk_size", "controller_node_image",
+    "login_node_instance_type", "login_node_disk_type",
+    "login_node_disk_size", "login_node_image", "login_desktop",
+}
+
+
 class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
     """Custom UpdateView for Cluster model"""
 
@@ -740,6 +751,16 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
             msg = "Reconfiguring running cluster, this may take few minutes."
 
         messages.success(self.request, msg)
+        replacing = sorted(set(form.changed_data) & _LOGIN_REPLACING_FIELDS)
+        if self.object.status == "r" and replacing:
+            labels = ", ".join(
+                str(form.fields[name].label or name) for name in replacing)
+            messages.warning(
+                self.request,
+                f"Changing {labels} recreates the login nodes: sessions and "
+                "desktops on them end, and they get new IP addresses (their "
+                "names stay the same).",
+            )
 
         # Be kind... Check filesystems to verify all in the same zone as us.
         for mp in self.object.mount_points.exclude(
@@ -846,7 +867,7 @@ class ClusterLogFileView(ClusterAdminRequiredMixin, StreamingFileView):
 
     bucket = utils.load_config()["server"]["gcs_bucket"]
     valid_logs = [
-        {"title": "Terraform Log", "type": TerraformLogFile, "args": ()},
+        {"title": "Deployment Log", "type": TerraformLogFile, "args": ()},
         {
             "title": "Startup Log",
             "type": GCSFile,
@@ -887,17 +908,23 @@ class ClusterLogFileView(ClusterAdminRequiredMixin, StreamingFileView):
         cluster_id = self.kwargs.get("pk")
         cluster = get_object_or_404(Cluster, pk=cluster_id)
         ci = ClusterInfo(cluster)
-        tf_dir = ci.get_terraform_dir()
+        # A cluster whose form was never saved has no cloud_id (deployment
+        # name), but may still have a gcluster.log from a failed start.
+        tf_dir = (ci.get_terraform_dir() if cluster.cloud_id
+                  else ci.cluster_dir)
         bucket_prefix = f"clusters/{cluster.id}/controller_logs"
 
         entry = self.valid_logs[logid]
+        extra_kwargs = {}
         if entry["type"] == TerraformLogFile:
             extra_args = [tf_dir]
+            extra_kwargs = {"base_dir": ci.cluster_dir}
         elif entry["type"] == GCSFile:
             extra_args = [bucket_prefix]
         else:
             extra_args = []
-        return self._create_file_info_object(entry, *extra_args)
+        return self._create_file_info_object(entry, *extra_args,
+                                             **extra_kwargs)
 
 
 class ClusterLogView(ClusterAdminRequiredMixin, generic.DetailView):

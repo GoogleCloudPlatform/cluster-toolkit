@@ -114,6 +114,23 @@
     </div>
   </div>
 
+  <div class="form-group">
+    {{ form.login_desktop.errors }}
+    <div class="grid-container">
+      <label class="slider-switch-container">
+        <div class="slider-switch">
+          {{ form.login_desktop }}
+          <span class="slider"></span>
+        </div>
+      </label>
+      <div class="help-text">
+        {{ form.login_desktop.help_text }}
+        Needs at least one login node; reached at the address shown on the
+        cluster's page once the project has an IAP gateway.
+      </div>
+    </div>
+  </div>
+
   {% load form_extras %}
   <div class="table-responsive">
     <table class="table align-middle" id="container_registry_table">
@@ -347,6 +364,10 @@
       <li>Deployed compute nodes will be destroyed.</li>
       <li>Running workloads will be impacted.</li>
       <li>Jobs will be requeued.</li>
+      <li>Changing the controller or login node settings (machine type, disk or
+        image), or turning the login desktop on or off, recreates the login nodes
+        (and, for controller settings, the controller): sessions and desktops on
+        them end, and they get new IP addresses. Their names stay the same.</li>
     </ul>
     <hr>
     <p><strong>Important Note:</strong> Filesystem changes will not affect static nodes, including the controller, login

@@ -96,6 +96,8 @@ A GCP project is required with the following APIs enabled:
  Cloud Filestore API
  Cloud Billing API
  Vertex AI API
+ Certificate Manager API
+ Cloud Identity-Aware Proxy API
 ```
 
 If these are not enabled, the deployment script will ask to enable them for
@@ -282,6 +284,28 @@ button to trigger creation of the VPC and subnet(s).
 
 <!-- Behind the scenes, gcluster is used to get Terraform to provision the cloud resources. -->
 
+### Networks created by an earlier release
+
+TKFE releases before networks were deployed with `gcluster` created them from
+a Terraform template. Their run-time directory
+(`/opt/gcluster/cluster-toolkit/community/front-end/ofe/vpcs/vpc_<id>`) has a `main.tf` and
+no `vpc.yaml`. This release cannot take such a network over without
+recreating it, so *Apply Cloud Changes* and *Destroy* refuse it with a
+message in its log. It can still be used by clusters and filesystems.
+
+To remove one once nothing uses it, destroy it from its run-time directory as
+the `gcluster` user, with the network's own credential (the path must be
+absolute):
+
+```shell
+sudo -u gcluster bash -c 'cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/vpcs/vpc_<id> && GOOGLE_APPLICATION_CREDENTIALS="$PWD/cloud_credentials" terraform destroy'
+```
+
+The portal offers *Delete* only for destroyed networks, and this one is still
+shown as *Managed* (or *Unknown*). Remove its record by opening
+`/vpc/delete/<id>` on the portal, or under *Virtual networks* in the Django
+Admin site.
+
 ### Import an existing VPC
 
 If your organisation already has predefined VPCs within the hosting GCP
@@ -399,6 +423,84 @@ A typical workflow for creating a new cluster is as follows:
 To destroy a cluster, first find the list of clusters in the *Clusters* menu,
 then simply select *Destroy* pop-down *Actions* menu and confirm.
 Any jobs still running on the Cluster will be automatically killed.
+
+## IAP Gateways and Login Desktops
+
+An *IAP gateway* publishes a project's web apps over HTTPS, behind
+[Identity-Aware Proxy](https://cloud.google.com/iap/docs), each at
+`https://<name>.<domain>`. It is one external Application Load Balancer and one
+wildcard certificate per project, deployed with `gcluster` like the other
+resources. The first app it publishes is a cluster's login desktop: a browser
+desktop (noVNC) on the login nodes.
+
+### Add a gateway
+
+Before adding one:
+
+1. Reserve a global external address in the credential's project:
+   `gcloud compute addresses create NAME --global`. It and its DNS record outlive
+   the load balancer, which only exists while some app is published.
+1. Configure the project's
+   [OAuth consent screen](https://console.cloud.google.com/auth/overview), once.
+   The apps use a Google-managed OAuth client, which admits users of the
+   project's organisation.
+1. The credential needs Certificate Manager Editor
+   (`roles/certificatemanager.editor`) for the certificate, and IAP Policy Admin
+   (`roles/iap.admin`) for each app's access policy. The service account
+   `deploy.sh` creates has both; for one created by an earlier release, grant
+   them once:
+
+   ```shell
+   for role in certificatemanager.editor iap.admin; do
+     gcloud projects add-iam-policy-binding <project> \
+       --member=serviceAccount:<deployment>-tkfe-sa@<project>.iam.gserviceaccount.com \
+       --role=roles/${role}
+   done
+   ```
+
+   `deploy.sh` enables the Certificate Manager and IAP APIs; for an earlier
+   deployment, enable `certificatemanager.googleapis.com` and
+   `iap.googleapis.com` in the project.
+
+Then, under *IAP Gateways*, add a gateway: choose the credential, enter the
+domain apps are published under (such as `apps.example.com`) and choose the
+reserved address, then *Deploy*. The gateway's page then lists two DNS records
+to create in the domain's zone: an `A` record for `*.<domain>` and the `CNAME`
+record that authorises the certificate. The certificate becomes active some
+time after both resolve; *Check DNS* looks them up in public DNS.
+
+### Login desktops
+
+Turn on *login desktop* in a cluster's settings (it needs a login node). The
+cluster's page shows the desktop's address once it is deployed and the project
+has a ready gateway; a desktop deployed before the gateway is published when the
+gateway is. Identity-Aware Proxy admits the cluster's owner and authorised users
+who sign in to TKFE with Google. Each also needs OS Login access to the project
+(`roles/compute.osLogin`): the desktop runs as their OS Login account. The
+desktop installs after the login node starts, taking up to 30 minutes; the
+gateway's page shows each app's health meanwhile.
+
+### Publishing other apps
+
+Nothing in the gateway is specific to desktops. An app on Compute Engine VMs is
+published by its own blueprint and lifecycle:
+
+- Create its backend service with `community/modules/network/iap-backend-service`
+  (its endpoints, port and health check path), with `iap_members` from
+  `models.google_iap_members()` for the OFE users it admits.
+- Admit Google's load balancer and health check ranges (`130.211.0.0/22`,
+  `35.191.0.0/16`) to its port in a firewall rule.
+- Verify IAP's signed header (`x-goog-iap-jwt-assertion`) in the app. Its
+  audience names the backend service's ID, which the app's service account reads
+  with `compute.backendServices.get`, as the desktop broker does.
+- Call `iap_gateway.publish()` once deployed, with a hostname label unique in the
+  project, and `iap_gateway.withdraw()` before its backend service is deleted
+  (see `cluster_manager/iap_gateway.py`).
+
+Routes are kept in the database whether or not the project has a gateway. An
+app's health shows on the gateway's page from its backend service's health
+check; `install_seconds` treats a failing check as starting for that long after
+a host starts.
 
 ## User Management
 
@@ -607,7 +709,9 @@ provider "google" {
 Use the prefix of the resource you want to remove;
 `gcloud storage ls gs://<bucket>/<namespace>/` lists them, and they match the
 run-time directory names (`clusters/cluster_<id>`, `fs/fs_<id>`,
-`vpcs/vpc_<id>`, `images/image_<id>`, `workbenches/workbench_<id>`). Then:
+`vpcs/vpc_<id>`, `images/image_<id>`, `workbenches/workbench_<id>`,
+`iap_gateways/gateway_<id>`). An IAP gateway has one prefix per group,
+`<prefix>/certificate` and `<prefix>/lb`. Then:
 
 ```shell
 terraform init
@@ -619,10 +723,10 @@ The resources are in the recovered state but not in this configuration, so
 Terraform plans to destroy all of them. Check that the plan lists what you
 expect before approving it.
 
-The state alone is enough, so this works even for clusters, filesystems and
-image builder environments, whose Terraform configuration was generated by the
-Cluster Toolkit and cannot be regenerated once the database is gone. For
-networks and workbenches you can instead copy the template from
+The state alone is enough, so this works even for clusters, filesystems,
+networks and image builder environments, whose Terraform configuration was
+generated by the Cluster Toolkit and cannot be regenerated once the database
+is gone. For workbenches you can instead copy the template from
 `infrastructure_files/` into a new directory and add the same backend block;
 `terraform init` then adopts the existing state, allowing a normal plan and
 destroy.
@@ -647,8 +751,10 @@ filesystems, workbenches and image builders before the networks they use.
 
 While Terraform works on a resource it holds a lock on that resource's state
 (a `default.tflock` object beside `default.tfstate` in the state bucket). A
-second operation on the same resource waits for the lock, for up to 45
-minutes, instead of interfering with the first. Terraform releases the lock
+second operation on the same resource does not interfere with the first: for
+a workbench it waits for the lock, for up to 45 minutes; for a cluster,
+filesystem, network or image, `gcluster` fails at once, and the operation can
+be repeated once the first has finished. Terraform releases the lock
 when it finishes, including when it fails. A lock is left behind, or *stale*,
 only if Terraform is killed outright while holding it: for example by a
 service machine reboot, the out-of-memory killer, or `kill -9`.
@@ -660,20 +766,28 @@ resource goes into an error state, and the log (see
 [Finding Log Files](#finding-log-files)) contains a message starting
 `Terraform state for <directory> is locked.` It gives the lock ID, the
 operation and host that took the lock, its age, and the command to clear it.
-An operation that gives up after waiting 45 minutes for a lock reports the
-same message.
+An operation that finds the lock held by a running operation reports the same
+message.
 
 Before clearing the lock, confirm on the service machine that no Terraform
-process is working in that resource's directory (with `sudo`, so processes run
-by any user are shown):
+process is working anywhere in that resource's run-time directory (with
+`sudo`, so processes run by any user are shown):
 
 ```shell
 for pid in $(pgrep -x terraform); do echo "$pid $(sudo readlink /proc/$pid/cwd)"; done
 ```
 
-If any line shows the directory from the message, an operation is still
-running: wait for it to finish. If the lock's holder is a different host,
-check that machine instead.
+The run-time directory is the part of the message's directory up to the
+resource: for example
+`/opt/gcluster/cluster-toolkit/community/front-end/ofe/clusters/cluster_<id>`,
+or `fs/fs_<id>`, `vpcs/vpc_<id>`, `images/image_<id>` or
+`iap_gateways/gateway_<id>` in the same place. If
+any line shows a directory inside it, an operation is still running: wait for
+it to finish. This includes lines that do not match the message's directory
+exactly. A later operation's `gcluster create` moves a running operation's
+directory to `.ghpc/previous_deployment_groups/<group>` in the deployment
+folder, and may then delete it, which adds `(deleted)` to the end of the line. If the
+lock's holder is a different host, check that machine instead.
 
 When nothing is running, clear the lock as the `gcluster` user with the
 command from the message:
@@ -841,15 +955,19 @@ state back to its run-time directory **before** installing the older release;
 an older release that finds a GCS backend block in a working directory will
 not find the resource's state.
 
-For each resource, in its Terraform working directory on the service machine
-(for example `vpcs/vpc_<id>`, `workbenches/workbench_<id>/terraform/google`, or
+Networks created by this release are `gcluster` deployments, which an older
+release cannot manage; destroy them in the portal first. For each other
+resource, in its Terraform working directory on the service machine (for
+example `vpcs/vpc_<id>` for a network created by an earlier release,
+`workbenches/workbench_<id>/terraform/google`, or
 `clusters/cluster_<id>/<cloud id>/primary`):
 
 1. Remove the `backend "gcs"` block. If the directory has a `backend.tf`,
-   delete that file: networks and workbenches have one, and so does any
-   resource that `script/migrate_tf_state_to_gcs.sh` migrated from an older
-   release. Otherwise, for clusters, filesystems and image builders created by
-   this release, delete the `backend "gcs"` block from the generated `main.tf`.
+   delete that file: workbenches and networks created by an earlier release
+   have one, and so does any resource that `script/migrate_tf_state_to_gcs.sh`
+   migrated from an older release. Otherwise, for clusters, filesystems and
+   image builders created by this release, delete the `backend "gcs"` block
+   from the generated `main.tf`.
 2. Copy the state back to local disk, using the resource's own credential:
 
    ```shell
@@ -911,13 +1029,14 @@ Note: If the -y flag is passed to the script, all user questions will be answere
 The service machine produces log files in `/opt/gcluster/run/`. These log
 files will show errors from the Django web application.
 
-Cloud resource deployment log files (from Terraform) are typically shown via
-the FrontEnd web site.  If those logs are not being shown, they can be found on
-the service machine under
-`/opt/gcluster/cluster-toolkit/frontend/(clusters|fs|vpc)/...`.
-Cluster Toolkit log files will also be found in those directories.  The Terraform
-log files and status files will be down a few directories, based off of the
-Cluster Number, Deployment ID, and Terraform directory.
+Cloud resource deployment logs are shown on each resource's page in the
+FrontEnd web site. Clusters, filesystems, networks and images are deployed
+with `gcluster`, and every `gcluster` command run for one of them, with its
+output, is appended to `gcluster.log` in its run-time directory on the service
+machine: `/opt/gcluster/cluster-toolkit/community/front-end/ofe/(clusters|fs|vpcs|images)/<kind>_<id>/gcluster.log`.
+Workbenches are still deployed with Terraform directly; their
+`terraform_<command>_log.stdout` and `.stderr` files are in
+`workbenches/workbench_<id>/terraform/google`.
 
 On Cluster controllers, most of the useful log files for debugging can be
 retrieved by executing the 'Sync Cluster' command.  These include Slurm log

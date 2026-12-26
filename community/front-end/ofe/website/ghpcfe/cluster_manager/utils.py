@@ -235,6 +235,7 @@ TERRAFORM_STATE_PREFIXES = {
     "vpc": "vpcs/vpc_{id}",
     "workbench": "workbenches/workbench_{id}",
     "image": "images/image_{id}",
+    "iap_gateway": "iap_gateways/gateway_{id}",
 }
 
 
@@ -300,14 +301,14 @@ def get_terraform_state_bucket():
 def write_backend_tf(target_dir, prefix):
     """Write a GCS backend configuration into a Terraform working directory.
 
-    For the resources copied from infrastructure_files/ (networks,
-    workbenches); Cluster Toolkit deployments get their backend from
+    For the resources copied from infrastructure_files/ (workbenches);
+    Cluster Toolkit deployments get their backend from
     `terraform_backend_defaults` in the blueprint.
 
     A file, unlike `-backend-config` at init, is found by every later
     terraform invocation in the directory, including ones that re-enter a
-    directory created earlier (see vpc.create_subnet). Idempotent: an existing
-    file is overwritten with the same content.
+    directory created earlier. Idempotent: an existing file is overwritten
+    with the same content.
     """
     target_dir = Path(target_dir)
     backend_file = target_dir / "backend.tf"
@@ -587,7 +588,15 @@ def _terraform_running_in(target_dir, proc_root="/proc"):
         try:
             if (proc / "comm").read_text().strip() != "terraform":
                 continue
-            if (proc / "cwd").resolve(strict=True) == target:
+            try:
+                cwd = (proc / "cwd").resolve(strict=True)
+            except FileNotFoundError:
+                # Its folder was deleted under it (`gcluster create -w`
+                # clears .ghpc/previous_deployment_groups); Linux then
+                # reports "<path> (deleted)". It still holds its lock.
+                cwd = Path(os.readlink(proc / "cwd")
+                           .removesuffix(" (deleted)"))
+            if cwd == target:
                 return True
         except PermissionError:
             # Another user's terraform: its directory can't be read, so it
@@ -638,7 +647,8 @@ def _state_lock_message(target_dir, info, credentials_file, reason):
     ])
 
 
-def _check_stale_state_lock(target_dir, cmdline, credentials_file):
+def _check_stale_state_lock(target_dir, cmdline, credentials_file,
+                            running_dirs=()):
     """Raise TerraformStateLockError if the state lock is provably stale.
 
     A lock goes stale only when Terraform is killed hard (server reboot, OOM,
@@ -648,7 +658,8 @@ def _check_stale_state_lock(target_dir, cmdline, credentials_file):
     Terraform, which waits up to TERRAFORM_LOCK_TIMEOUT for it.
 
     This never removes the lock: removing a lock that is in use corrupts the
-    state it protects.
+    state it protects. running_dirs are further folders a terraform process
+    holding this lock could run in.
     """
     if not credentials_file:
         return
@@ -664,7 +675,8 @@ def _check_stale_state_lock(target_dir, cmdline, credentials_file):
             _short_hostname(host) != _short_hostname(socket.gethostname())
         ):
             return
-        if _terraform_running_in(target_dir):
+        if any(_terraform_running_in(d)
+               for d in (target_dir, *running_dirs)):
             return
         # The holder may have finished and released the lock between the
         # read and the process scan; only the same lock still present counts.
@@ -700,17 +712,79 @@ def _raise_if_lock_timeout(err, target_dir, log_err_fn, credentials_file):
         stderr = Path(log_err_fn).read_text(errors="replace")
     except OSError:
         return
-    if "Error acquiring the state lock" not in stderr:
-        return
+    _raise_if_lock_timeout_in(err, target_dir, stderr, credentials_file)
+
+
+_LOCK_ERROR = "Error acquiring the state lock"
+
+
+def _lock_info(output):
+    """The ID, Path, ... lines of the last state lock error in output."""
     info = {}
-    for key, value in _LOCK_INFO_LINE.findall(stderr):
+    block = output.rpartition(_LOCK_ERROR)[2]
+    for key, value in _LOCK_INFO_LINE.findall(block):
         info.setdefault(key, value)
+    return info
+
+
+def _raise_if_lock_timeout_in(err, target_dir, output, credentials_file,
+                              reason=None):
+    """_raise_if_lock_timeout for output already read."""
+    if _LOCK_ERROR not in output:
+        return
     message = _state_lock_message(
-        target_dir, info, credentials_file,
-        f"Terraform waited {TERRAFORM_LOCK_TIMEOUT} for the lock and gave up.",
+        target_dir, _lock_info(output), credentials_file,
+        reason or f"Terraform waited {TERRAFORM_LOCK_TIMEOUT} for the lock"
+                  " and gave up.",
     )
     logger.error(message)
     raise TerraformStateLockError(err.cmd, message, err.returncode) from err
+
+
+def _use_isolated_gcloud_config(target_dir, env):
+    """Point gcloud at its own config, activated as the resource's credential.
+
+    Some Cluster Toolkit modules (e.g. the Slurm controller's compute-node
+    cleanup) run `gcloud` directly from an apply/destroy-time local-exec
+    provisioner. The gcloud CLI does not read GOOGLE_APPLICATION_CREDENTIALS
+    -- that only feeds Terraform's own provider and client libraries -- so
+    without an explicit gcloud auth context those provisioners silently run
+    as whatever account (if any) is ambiently active and typically do
+    nothing. Give this invocation its own isolated gcloud config (in
+    target_dir/.gcloud_config), activated with the same credential, so any
+    local-exec that shells out to gcloud is authenticated as the identity
+    the operation was actually run with. Updates env in place.
+    """
+    creds_file = env.get("GOOGLE_APPLICATION_CREDENTIALS")
+    if not creds_file or not Path(creds_file).is_file():
+        return
+    gcloud_config_dir = Path(target_dir) / ".gcloud_config"
+    # gcloud keeps the activated service account's key here.
+    gcloud_config_dir.mkdir(mode=0o700, exist_ok=True)
+    gcloud_config_dir.chmod(0o700)
+    env["CLOUDSDK_CONFIG"] = str(gcloud_config_dir)
+    try:
+        project_id = json.loads(Path(creds_file).read_text()).get("project_id")
+    except (OSError, ValueError):
+        project_id = None
+    activate_cmd = [
+        "gcloud", "--quiet", "auth", "activate-service-account",
+        f"--key-file={creds_file}",
+    ]
+    if project_id:
+        activate_cmd.append(f"--project={project_id}")
+    try:
+        subprocess.run(
+            activate_cmd, env=env, check=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except (subprocess.CalledProcessError, OSError) as err:
+        # Best-effort: a module without a gcloud-dependent provisioner is
+        # unaffected, and we must not block the operation itself.
+        logger.warning(
+            "Could not activate gcloud auth context for %s: %s",
+            target_dir, err,
+        )
 
 
 def run_terraform(target_dir, command, arguments=None, extra_env=None):
@@ -740,42 +814,8 @@ def run_terraform(target_dir, command, arguments=None, extra_env=None):
             target_dir, cmdline, new_env.get("GOOGLE_APPLICATION_CREDENTIALS")
         )
 
-    # Some Cluster Toolkit modules (e.g. the Slurm controller's compute-node
-    # cleanup) run `gcloud` directly from an apply/destroy-time local-exec
-    # provisioner. The gcloud CLI does not read GOOGLE_APPLICATION_CREDENTIALS
-    # -- that only feeds Terraform's own provider and client libraries -- so
-    # without an explicit gcloud auth context those provisioners silently run
-    # as whatever account (if any) is ambiently active and typically do
-    # nothing. Give this invocation its own isolated gcloud config, activated
-    # with the same credential, so any local-exec that shells out to gcloud
-    # is authenticated as the identity the operation was actually run with.
-    creds_file = new_env.get("GOOGLE_APPLICATION_CREDENTIALS")
-    if creds_file and command in ("apply", "destroy"):
-        gcloud_config_dir = Path(target_dir) / ".gcloud_config"
-        gcloud_config_dir.mkdir(exist_ok=True)
-        new_env["CLOUDSDK_CONFIG"] = str(gcloud_config_dir)
-        try:
-            project_id = json.loads(Path(creds_file).read_text()).get("project_id")
-        except (OSError, ValueError):
-            project_id = None
-        activate_cmd = [
-            "gcloud", "--quiet", "auth", "activate-service-account",
-            f"--key-file={creds_file}",
-        ]
-        if project_id:
-            activate_cmd.append(f"--project={project_id}")
-        try:
-            subprocess.run(
-                activate_cmd, env=new_env, check=True,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-        except (subprocess.CalledProcessError, OSError) as err:
-            # Best-effort: a module without a gcloud-dependent provisioner is
-            # unaffected, and we must not block the terraform operation itself.
-            logger.warning(
-                "Could not activate gcloud auth context for %s: %s",
-                target_dir, err,
-            )
+    if command in ("apply", "destroy"):
+        _use_isolated_gcloud_config(target_dir, new_env)
 
     with log_out_fn.open("wb") as log_out:
         with log_err_fn.open("wb") as log_err:
@@ -799,83 +839,237 @@ def run_terraform(target_dir, command, arguments=None, extra_env=None):
 
     return (log_out_fn, log_err_fn)
 
-def run_packer(target_dir, command, arguments=None, extra_env=None):
+# Every OFE blueprint (clusters, filesystems, images, networks) is created,
+# deployed and destroyed through gcluster; OFE no longer drives Terraform or
+# Packer for them. Only workbenches still use run_terraform() directly.
+# The gcluster binary `make` builds at the root of the Toolkit checkout OFE
+# runs from (g_baseDir is <root>/community/front-end/ofe). `ghpc` is only a
+# backward-compatible symlink to it.
+GCLUSTER_PATH = str(g_baseDir.parents[2] / "gcluster")
+GCLUSTER_LOG = "gcluster.log"
+
+
+# gcluster deploys and destroys with `terraform plan` then `apply`. Its
+# plan always passes -lock-timeout=0s (terraform-exec's default), which wins
+# over anything in TF_CLI_ARGS_plan, so a held lock fails the plan at once.
+# Its apply passes none, so TF_CLI_ARGS_apply gives the apply the same wait
+# as run_terraform, for a lock taken between the two.
+_GCLUSTER_APPLY_LOCK_ARG = f"-lock-timeout={TERRAFORM_LOCK_TIMEOUT}"
+_GCLUSTER_LOCK_REASON = (
+    "gcluster's `terraform plan` does not wait for a held lock, so either"
+    " another operation on this resource is still running (wait for it to"
+    " finish, then retry), or the lock is stale."
+)
+
+
+def run_gcluster(base_dir, *args, credentials_file):
+    """Run `gcluster <args>` in base_dir as the resource's credential.
+
+    base_dir is the folder holding the blueprint; the deployment folder that
+    `gcluster create` writes is base_dir/<deployment_name>. stdout and stderr
+    are appended to base_dir/gcluster.log, which the resource's log view
+    shows. A failure raises subprocess.CalledProcessError, as the Terraform
+    helpers did, with the end of this command's output as its output, or
+    TerraformStateLockError if the state lock could not be taken.
     """
-    Run the Packer command with the specified arguments in the given target directory.
+    base_dir = Path(base_dir)
+    base_dir.mkdir(parents=True, exist_ok=True)
+    env = _terraform_env(
+        {"GOOGLE_APPLICATION_CREDENTIALS": str(credentials_file)}
+        if credentials_file else None
+    )
+    env["PATH"] = _hashicorp_packer_first(env.get("PATH", ""))
+    cmdline = [GCLUSTER_PATH, "--no-color", *args]
+    log_fn = base_dir / GCLUSTER_LOG
 
-    This function facilitates the execution of Packer commands from within a Python script.
-    It uses the `subprocess.run` method to invoke Packer and logs the output and any errors
-    generated during the execution.
+    # OFE's state bucket is created with OFE: deploy never creates one in a
+    # workload project, and create does not check it (that needs
+    # storage.buckets.get, which a resource credential may lack).
+    env.setdefault("GHPC_SKIP_BUCKET_CREATION", "true")
+    # gcloud as the resource's credential, never the server's ambient
+    # account: create reads it for the ghpc_creator label, and modules'
+    # local-exec provisioners run it during deploy and destroy.
+    _use_isolated_gcloud_config(base_dir, env)
 
-    Args:
-        target_dir (str): The target directory where Packer should be executed.
-        command (str): The Packer command to be executed (e.g., "build", "validate", etc.).
-        arguments (list, optional): Additional command-line arguments to pass to Packer.
-                                    Defaults to an empty list if not provided.
-        extra_env (dict, optional): Extra environment variables to set before running Packer.
-                                    Defaults to an empty dictionary if not provided.
+    # deploy and destroy run Terraform on the deployment's groups.
+    deployment_dir = None
+    group_dirs = []
+    if args and args[0] in ("deploy", "destroy"):
+        deployment_dir = base_dir / _deployment_folder(args)
+        # Appended, so any inherited arguments are kept; the last
+        # -lock-timeout wins.
+        env["TF_CLI_ARGS_apply"] = " ".join(filter(None, (
+            env.get("TF_CLI_ARGS_apply", "").strip(),
+            _GCLUSTER_APPLY_LOCK_ARG,
+        )))
+        group_dirs = _lock_check_dirs(deployment_dir)
+        try:
+            for group_dir, running_dirs in group_dirs:
+                _check_stale_state_lock(
+                    group_dir, cmdline,
+                    env.get("GOOGLE_APPLICATION_CREDENTIALS"), running_dirs,
+                )
+        except TerraformStateLockError as lock_err:
+            note_in_log(log_fn, (
+                f"\n$ gcluster {shlex.join(map(os.fspath, args))}\n"
+                f"OFE: {lock_err.message}\n"
+            ))
+            raise
 
-    Returns:
-        tuple: A tuple containing two `Path` objects representing the paths to the log files
-               where the standard output and standard error of the Packer command are logged.
+    with log_fn.open("ab") as log:
+        log.write(
+            f"\n$ gcluster {shlex.join(map(os.fspath, args))}\n".encode("utf-8")
+        )
+        log.flush()
+        start = log.tell()
+        returncode = subprocess.run(
+            cmdline,
+            cwd=base_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=False,
+        ).returncode
+        log.flush()
+        end = log.tell()
+    if returncode != 0:
+        # Only this command's output: the log keeps every earlier one, and
+        # may gain later ones while this is read.
+        with log_fn.open("rb") as log:
+            log.seek(start)
+            output = log.read(end - start).decode("utf-8", errors="replace")
+        tail = output[-4000:]
+        logger.info("gcluster %s failed (exit %d); output:\n%s\n",
+                    args[0] if args else "", returncode, tail)
+        err = subprocess.CalledProcessError(
+            returncode, cmdline, output=tail.encode("utf-8")
+        )
+        if deployment_dir is not None and _LOCK_ERROR in output:
+            # The deploy's own `terraform init` has set up its groups now.
+            group_dirs = _lock_check_dirs(deployment_dir) or group_dirs
+            try:
+                _raise_if_lock_timeout_in(
+                    err,
+                    _locked_group_dir([d for d, _ in group_dirs], output)
+                    or deployment_dir,
+                    output, env.get("GOOGLE_APPLICATION_CREDENTIALS"),
+                    _GCLUSTER_LOCK_REASON,
+                )
+            except TerraformStateLockError as lock_err:
+                note_in_log(log_fn, f"\nOFE: {lock_err.message}\n")
+                raise
+        raise err
+    return log_fn
 
-    Raises:
-        RuntimeError: If there is an error while executing the Packer command or if an
-                      exception is raised during the execution.
 
-    Note:
-    - The `target_dir` should be a valid directory path where Packer-related files and
-      configuration are located.
-    - The `command` should be a valid Packer command (e.g., "build", "validate").
-    - The `arguments` parameter allows users to provide additional command-line arguments
-      for Packer as a list of strings.
-    - The `extra_env` parameter allows users to set additional environment variables for
-      Packer execution as a dictionary.
-    - The standard output and standard error of the Packer command are logged to files in
-      the target directory with filenames in the format `packer_{command}_log.stdout`
-      and `packer_{command}_log.stderr`, respectively.
-
-    Example Usage:
-        >>> target_dir = "/path/to/packer/directory"
-        >>> command = "build"
-        >>> arguments = ["-var", "variable=value", "template.json"]
-        >>> extra_env = {"PACKER_LOG": "1"}
-        >>> run_packer(target_dir, command, arguments, extra_env)
-
-    """
-    arguments = arguments if arguments else []
-    extra_env = extra_env if extra_env else {}
-
-    # There is another binary called packer on the OS
-    # To make sure we using correct packer specify full path
-    cmdline = ["/usr/bin/packer", command]
-    cmdline.extend(arguments)
-
-    log_out_fn = Path(target_dir) / f"packer_{command}_log.stdout"
-    log_err_fn = Path(target_dir) / f"packer_{command}_log.stderr"
-
-    new_env = os.environ.copy()
-    new_env.pop("SSH_AUTH_SOCK", None)
-    new_env.update(extra_env)
-
+def gcluster_log_has_deploy(base_dir):
+    """Whether run_gcluster ran `gcluster deploy` in base_dir, from its
+    gcluster.log; None if there is no log. A log that cannot be read counts
+    as a deploy, which is the safe guess."""
     try:
-        with log_out_fn.open("wb") as log_out, log_err_fn.open("wb") as log_err:
-            subprocess.run(
-                cmdline,
-                cwd=target_dir,
-                env=new_env,
-                stdout=log_out,
-                stderr=log_err,
-                check=True,
-            )
-    except subprocess.CalledProcessError as e:
-        # Handle the error from Packer command execution
-        raise RuntimeError(f"Packer command failed: {e}")
-    except Exception as E:
-        # At this point catch any other exception as well.
-        raise RuntimeError(f"Packer command failed: {E}")
+        log = (Path(base_dir) / GCLUSTER_LOG).read_text(
+            encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return True
+    return "\n$ gcluster deploy " in log
 
-    return (log_out_fn, log_err_fn)
+
+def note_in_log(log_fn, text):
+    """Append OFE's own diagnostic to a resource's gcluster.log, which its
+    page shows; best-effort, as the error is raised anyway."""
+    try:
+        with log_fn.open("a", encoding="utf-8") as log:
+            log.write(text)
+    except OSError:
+        pass
+
+
+def _deployment_folder(args):
+    """The deployment folder argument of `gcluster deploy|destroy <folder>`:
+    a single folder name in base_dir, never an option or another path."""
+    folder = args[1] if len(args) > 1 else None
+    name = (os.fspath(folder)
+            if isinstance(folder, (str, os.PathLike)) else None)
+    if (
+        not isinstance(name, str)  # a bytes path
+        or not name
+        or name.startswith("-")
+        or Path(name).name != name
+        or name in (".", "..")
+    ):
+        raise ValueError(
+            f"gcluster {args[0]} needs a deployment folder name, not {folder!r}"
+        )
+    return name
+
+
+def _hashicorp_packer_first(path):
+    """PATH with /usr/bin ahead of /usr/sbin and /sbin.
+
+    Rocky Linux ships an unrelated `packer` (cracklib) in /usr/sbin (also
+    reached as /sbin); the HashiCorp one gcluster runs for Packer groups is
+    /usr/bin/packer. Only that order changes, so /usr/local/bin, virtualenvs
+    and the like keep their precedence.
+    """
+    parts = [p for p in path.split(os.pathsep) if p]
+    normal = [os.path.normpath(p) for p in parts]
+    sbins = [i for i, p in enumerate(normal) if p in ("/usr/sbin", "/sbin")]
+    if sbins and "/usr/bin" not in normal[:sbins[0]]:
+        parts.insert(sbins[0], "/usr/bin")
+    return os.pathsep.join(parts)
+
+
+def _is_initialised(group_dir):
+    return (group_dir / ".terraform" / "terraform.tfstate").is_file()
+
+
+def _lock_check_dirs(deployment_dir):
+    """(group folder, folders a terraform holding its lock may run in) for
+    each of the deployment's Terraform groups whose backend is known.
+
+    A group's backend is known once `terraform init` has run in its folder.
+    `gcluster create -w`, which OFE runs before every deploy, moves the
+    groups to .ghpc/previous_deployment_groups and writes uninitialised
+    ones, so until the deploy runs `terraform init` the backend is read from
+    the group's previous copy. Groups the blueprint no longer has are left
+    out. A terraform process keeps running in a folder that was moved, so
+    both folders are checked for one.
+    """
+    if not deployment_dir.is_dir():
+        return []
+    previous = deployment_dir / ".ghpc" / "previous_deployment_groups"
+    found = []
+    for group in sorted(deployment_dir.iterdir()):
+        if not group.is_dir() or group.name.startswith("."):
+            continue
+        earlier = previous / group.name
+        if _is_initialised(group):
+            found.append((group, (earlier,)))
+        elif _is_initialised(earlier):
+            found.append((earlier, (group,)))
+    return found
+
+
+def _locked_group_dir(group_dirs, output):
+    """The group folder whose state lock the failed run reports: its lock
+    "Path:" names the group's GCS state prefix."""
+    lock_path = _lock_info(output).get("Path", "")
+    # gs://<bucket>/<prefix>/<workspace>.tflock
+    lock_bucket, _, lock_object = lock_path.removeprefix("gs://").partition("/")
+    for group_dir in group_dirs:
+        try:
+            backend = _gcs_backend_config(group_dir)
+        except (OSError, ValueError, KeyError):
+            continue
+        if not backend or not backend[1]:
+            continue
+        bucket, prefix = backend[0], backend[1].strip("/")
+        if lock_bucket == bucket and lock_object.startswith(prefix + "/"):
+            return group_dir
+    return group_dirs[0] if group_dirs else None
 
 
 def copy_file(source_file, destination_file):

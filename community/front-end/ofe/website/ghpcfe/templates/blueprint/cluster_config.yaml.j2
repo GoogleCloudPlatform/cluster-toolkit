@@ -80,6 +80,11 @@ deployment_groups:
       {% if artifact_registry_yaml %}
       - artifactregistry.reader
       {% endif %}
+      {% if login_desktop %}
+      # compute.backendServices.get: the desktop broker resolves the ID of
+      # the backend service IAP's signed header names.
+      - compute.loadBalancerServiceUser
+      {% endif %}
 
   # Note: mode: additive uses the member email in for_each keys, which requires
   # hashicorp/google >= 6.13.0 for plan-time google_service_account.email
@@ -99,6 +104,41 @@ deployment_groups:
 {{ partitions_yaml | safe }}
 
 {{ cloudsql_yaml | safe }}
+{% if login_desktop %}
+  # Login node desktop, published by the project's IAP gateway.
+  - id: login_desktop
+    source: community/modules/remote-desktop/novnc-runtime
+    settings:
+      slurm_auth_mode: auto
+      iap_backend_service: {{ cluster.desktop_backend_service }}
+
+  - id: login_desktop_startup
+    source: modules/scripts/startup-script
+    settings:
+      runners: $(login_desktop.startup_runners)
+      # Login nodes download the runners from this module's bucket.
+      bucket_viewers:
+      - serviceAccount:$(hpc_login_service_account.service_account_email)
+
+  - id: login_desktop_firewall
+    source: modules/network/firewall-rules
+    use:
+    - hpc_network
+    settings:
+      ingress_rules:
+      - name: {{ cluster.cloud_id }}-login-desktop-lb
+        description: Admit the IAP gateway's load balancer to the desktop broker
+        # Google's load balancer and health check ranges.
+        source_ranges:
+        - 130.211.0.0/22
+        - 35.191.0.0/16
+        target_tags:
+        - {{ desktop_tag }}
+        allow:
+        - protocol: tcp
+          ports:
+          - $(login_desktop.iap_listen_port)
+{% endif %}
 
   - source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     kind: terraform
@@ -127,7 +167,12 @@ deployment_groups:
         - https://www.googleapis.com/auth/pubsub
       compute_startup_scripts_timeout: 1200
       controller_startup_scripts_timeout: 1200
+{% if login_desktop %}
+      # The login bootstrap and the desktop install together outlast 1200s.
+      login_startup_scripts_timeout: 1800
+{% else %}
       login_startup_scripts_timeout: 1200
+{% endif %}
       controller_startup_script: |
         #!/bin/bash
         echo "******************************************** CALLING CONTROLLER STARTUP"
@@ -161,12 +206,13 @@ deployment_groups:
   - source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
     kind: terraform
     id: slurm_login
+    use:
+    - hpc_network
     settings:
       instance_image:
         family: aci-cpu-rocky-linux-9-slurm-2605-amd64
         project: advanced-compute-images
       num_instances: {{ cluster.num_login_nodes }}
-      subnetwork_self_link: "projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}"
       machine_type: {{ cluster.login_node_instance_type }}
       disk_type: {{ cluster.login_node_disk_type }}
       disk_size_gb: {{ cluster.login_node_disk_size }}
@@ -176,3 +222,25 @@ deployment_groups:
         - https://www.googleapis.com/auth/monitoring.write
         - https://www.googleapis.com/auth/logging.write
         - https://www.googleapis.com/auth/devstorage.read_only
+{% if login_desktop %}
+        # The desktop broker reads its backend service.
+        - https://www.googleapis.com/auth/compute.readonly
+      # Runs after the controller's login_startup_script (the bootstrap).
+      startup_script: $(login_desktop_startup.startup_script)
+      tags:
+      - {{ desktop_tag }}
+
+  - id: login_desktop_backend
+    source: community/modules/network/iap-backend-service
+    use:
+    - hpc_network
+    settings:
+      name: {{ cluster.desktop_backend_service }}
+      port: $(login_desktop.iap_listen_port)
+      endpoints:
+{% for index in login_indexes %}      - instance: $(slurm_controller.slurm_login_instances[{{ index }}].name)
+        ip_address: $(slurm_controller.slurm_login_instances[{{ index }}].network_interface[0].network_ip)
+{% endfor %}      # Who IAP admits; OS Login on the login nodes still decides who
+      # gets a desktop.
+      iap_members: {{ iap_members_json | safe }}
+{% endif %}

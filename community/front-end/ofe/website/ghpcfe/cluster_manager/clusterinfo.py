@@ -24,16 +24,17 @@
 import json
 import logging
 import subprocess
-import os
 import re
 
 from django.template import engines as template_engines
+from django.urls import reverse
 from django.utils import timezone
 from google.api_core.exceptions import PermissionDenied as GCPPermissionDenied
 from website.settings import SITE_NAME
 
 from . import c2
 from . import cloud_info
+from . import iap_gateway
 from . import utils
 
 from .. import grafana
@@ -51,13 +52,11 @@ class ClusterInfo:
     - Call update()
         - This will dump a new YAML file
     - Call start_cluster()
-        - Calls ghpc to create Terraform
-        - Initializes Terraform
-        - Applies Terraform"""
+        - Runs `gcluster create` on the blueprint
+        - Runs `gcluster deploy`"""
 
     def __init__(self, cluster):
         self.config = utils.load_config()
-        self.ghpc_path = "/opt/gcluster/cluster-toolkit/ghpc"
 
         self.cluster = cluster
         self.cluster_dir = (
@@ -95,9 +94,10 @@ class ClusterInfo:
         self._prepare_bootstrap_gcs()
 
     def start_cluster(self, credentials):
-        # A Retry of a cluster whose earlier apply succeeded must not forget
-        # that its resources exist.
-        if self.cluster.cloud_state != "m":
+        # A Retry of a cluster whose earlier apply succeeded, or whose
+        # destroy failed part-way ("um"), must not forget that its resources
+        # may exist.
+        if self.cluster.cloud_state not in ("m", "um"):
             self.cluster.cloud_state = "nm"
         self.cluster.status = "c"
         self.cluster.save()
@@ -107,14 +107,23 @@ class ClusterInfo:
             self._set_credentials(credentials)
             self.update()
             self._run_ghpc()
-            self._initialize_terraform()
-            self._apply_terraform()
+            self._withdraw_desktop(keep_current=True)
+            self._deploy_cluster()
+            self._publish_desktop()
 
             dash = grafana.create_cluster_dashboard(self.cluster)
             self.cluster.grafana_dashboard_url = dash.get("url", "")
             self.cluster.save()
 
-        # Not a lot we can do if terraform fails, it's on the admin user to
+            # The cluster is now "initialising" until its controller reports
+            # ready, which it does once, when its C2 daemon starts. If the
+            # controller was already up (a retry, or a redeploy after an
+            # interrupted task) that has happened already, so ask the daemon
+            # to answer instead. Sent after the last save above, so a fast
+            # answer is not overwritten.
+            c2.ping_cluster(self.cluster.id)
+
+        # Not a lot we can do if gcluster fails, it's on the admin user to
         # investigate and fix the errors shown in the log.
         # cloud_state is left alone: it becomes "m" as soon as the apply
         # succeeds, so a later failure keeps the cluster managed.
@@ -127,13 +136,16 @@ class ClusterInfo:
         try:
             self.update()
             self._run_ghpc()
-            self._initialize_terraform()
-            self._apply_terraform()
+            # A removed desktop's backend service cannot be deleted while the
+            # gateway routes to it; an added one is routed once it exists.
+            self._withdraw_desktop(keep_current=True)
+            self._deploy_cluster()
+            self._publish_desktop()
             self.cluster.status = "r"
             self.cluster.cloud_state = "m"
             self.cluster.save()
 
-        # Not a lot we can do if terraform fails, it's on the admin user to
+        # Not a lot we can do if gcluster fails, it's on the admin user to
         # investigate and fix the errors shown in the log.
         # The cluster was running before this reconfigure and still exists,
         # so it stays managed.
@@ -143,7 +155,7 @@ class ClusterInfo:
             raise
 
     def stop_cluster(self):
-        self._destroy_terraform()
+        self._destroy_cluster()
 
     def get_cluster_access_key(self):
         return self.cluster.get_access_key()
@@ -310,6 +322,56 @@ class ClusterInfo:
         use_lines = [f"{indent}- {item}" for item in use_list]
         return "\n".join(use_lines)
 
+    def _desktop_routes(self):
+        """The login desktop's route through the project's IAP gateway."""
+        if not self.cluster.has_login_desktop:
+            return []
+        return [{
+            "name": self.cluster.desktop_route_name,
+            "backend_service": self.cluster.desktop_backend_service,
+            "title": f"Login desktop: {self.cluster.name}",
+            "link": reverse("cluster-detail", kwargs={"pk": self.cluster.pk}),
+            "path": "/vnc.html",
+            # A login node installs its desktop after it boots, failing the
+            # health check until then (login_startup_scripts_timeout).
+            "install_seconds": 1800,
+        }]
+
+    def _withdraw_desktop(self, keep_current):
+        """Stop the gateway routing to desktops about to be deleted: all of
+        them, or (keep_current) those the cluster no longer has. Must
+        succeed, as a routed backend service cannot be deleted."""
+        keep = ([r["name"] for r in self._desktop_routes()]
+                if keep_current else [])
+        try:
+            iap_gateway.withdraw(self.cluster, keep=keep)
+        except Exception as err:
+            utils.note_in_log(
+                self.cluster_dir / utils.GCLUSTER_LOG,
+                f"\nOFE: Could not stop the IAP gateway routing to this "
+                f"cluster's desktop, so it cannot be deleted: {err}\n",
+            )
+            raise
+
+    def _publish_desktop(self):
+        routes = self._desktop_routes()
+        if routes and not iap_gateway.publish(self.cluster, routes):
+            logger.info("Cluster %s's desktop is not routed: the project has "
+                        "no ready IAP gateway", self.cluster.id)
+
+    def _desktop_context(self):
+        """Template context for the login desktop modules."""
+        if not self.cluster.has_login_desktop:
+            return {"login_desktop": False}
+        return {
+            "login_desktop": True,
+            "desktop_tag": f"{self.cluster.cloud_id}-desktop",
+            "login_indexes": range(self.cluster.num_login_nodes),
+            # A JSON list is YAML, quoted whatever the addresses hold.
+            "iap_members_json": json.dumps(
+                [utils.escape_bp_expr(m) for m in self.cluster.iap_members()]),
+        }
+
     def _prepare_ghpc_yaml(self):
         try:
             yaml_file = self.cluster_dir / "cluster.yaml"
@@ -339,6 +401,7 @@ class ClusterInfo:
                 "state_prefix": utils.terraform_state_prefix(
                     "cluster", self.cluster.id
                 ),
+                **self._desktop_context(),
             }
             rendered_yaml = template.render(context)
 
@@ -401,49 +464,21 @@ class ClusterInfo:
                     self.config["server"]["gcs_bucket"], blobpath, rendered_file
                 )
 
-    def _initialize_terraform(self):
-        terraform_dir = self.get_terraform_dir()
-        extra_env = {
-            "GOOGLE_APPLICATION_CREDENTIALS": self._get_credentials_file()
-        }
-        try:
-            logger.info("Invoking Terraform Init")
-            utils.run_terraform(terraform_dir, "init", extra_env=extra_env)
-            utils.run_terraform(terraform_dir, "validate", extra_env=extra_env)
-            logger.info("Invoking Terraform Plan")
-            utils.run_terraform(terraform_dir, "plan", extra_env=extra_env)
-        except subprocess.CalledProcessError as cpe:
-            logger.error("Terraform exec failed", exc_info=cpe)
-            if cpe.stdout:
-                logger.info("  STDOUT:\n%s\n", cpe.stdout.decode("utf-8"))
-            if cpe.stderr:
-                logger.info("  STDERR:\n%s\n", cpe.stderr.decode("utf-8"))
-            raise
-
     def _run_ghpc(self):
-        target_dir = self.cluster_dir
         try:
-            logger.info("Invoking ghpc create")
-            log_out_fn = target_dir / "ghpc_create_log.stdout"
-            log_err_fn = target_dir / "ghpc_create_log.stderr"
-
-            env = os.environ.copy()
-            env['GOOGLE_APPLICATION_CREDENTIALS'] = self._get_credentials_file()
-
-            with log_out_fn.open("wb") as log_out:
-                with log_err_fn.open("wb") as log_err:
-                    subprocess.run(
-                        [self.ghpc_path, "create", "cluster.yaml", "-w", "--validation-level", "WARNING"],
-                        cwd=target_dir,
-                        stdout=log_out,
-                        stderr=log_err,
-                        check=True,
-                        env=env,
-                    )
+            logger.info("Invoking gcluster create")
+            utils.run_gcluster(
+                self.cluster_dir, "create", "cluster.yaml", "-w",
+                "--validation-level", "WARNING",
+                credentials_file=self._get_credentials_file(),
+            )
         except subprocess.CalledProcessError as cpe:
-            logger.error("ghpc exec failed", exc_info=cpe)
-            # No logs from stdout/err - get dumped to files
+            logger.error("gcluster create failed", exc_info=cpe)
             raise
+
+    def _gcluster_deploy_dir(self):
+        """The deployment folder `gcluster create` wrote (deployment_name)."""
+        return self.cluster.cloud_id
 
     def _get_tf_state_resource(self, state, filters):
         """Given a Terraform State json file, look for the Resource that matches
@@ -751,7 +786,7 @@ class ClusterInfo:
         if not updated_registry_ids:
             logger.warning("No ContainerRegistry entries were updated with repository or secret information.")
 
-    def _apply_terraform(self):
+    def _deploy_cluster(self):
         terraform_dir = self.get_terraform_dir()
 
         # Create C&C Subscription
@@ -761,10 +796,14 @@ class ClusterInfo:
             "GOOGLE_APPLICATION_CREDENTIALS": self._get_credentials_file()
         }
         try:
-            logger.info("Invoking Terraform Apply")
-            utils.run_terraform(terraform_dir, "apply", extra_env=extra_env)
+            logger.info("Invoking gcluster deploy")
+            utils.run_gcluster(
+                self.cluster_dir, "deploy", self._gcluster_deploy_dir(),
+                "--auto-approve",
+                credentials_file=self._get_credentials_file(),
+            )
 
-            # The apply succeeded, so the cluster's resources exist. Record
+            # The deploy succeeded, so the cluster's resources exist. Record
             # that before anything below can fail (reading the state back,
             # registry or node bookkeeping), so the cluster stays managed.
             self.cluster.internal_name = self.cluster.name
@@ -772,6 +811,7 @@ class ClusterInfo:
             self.cluster.save()
 
             # Look for Management and Login Nodes in the Terraform state
+            # (read-only; gcluster deploy leaves the group initialised)
             state = utils.get_terraform_state(terraform_dir, extra_env)
 
             # Extract and save Artifact Registry repository and secret information (if any)
@@ -833,6 +873,10 @@ class ClusterInfo:
                     len(login_nodes),
                     self.cluster.num_login_nodes,
                 )
+            # The state lists the login nodes that exist now. A redeploy that
+            # changes their template replaces them, so earlier records would
+            # list VMs that are gone.
+            self.cluster.login_nodes.all().delete()
             for lnode in login_nodes:
                 lnode.cluster_login = self.cluster
                 lnode.save()
@@ -850,26 +894,36 @@ class ClusterInfo:
 
         except subprocess.CalledProcessError as err:
             # We can error during provisioning, in which case Terraform
-            # doesn't tear things down.
-            logger.error("Terraform apply failed", exc_info=err)
-            if err.stdout:
-                logger.info("TF stdout:\n%s\n", err.stdout.decode("utf-8"))
+            # doesn't tear things down. Either gcluster deploy failed
+            # (run_gcluster logged its output) or reading the state back did
+            # (stderr).
+            logger.error("Deploying cluster %s failed", self.cluster.id,
+                         exc_info=err)
             if err.stderr:
-                logger.info("TF stderr:\n%s\n", err.stderr.decode("utf-8"))
+                logger.info("stderr:\n%s\n",
+                            err.stderr.decode("utf-8", errors="replace"))
             raise
 
-    def _destroy_terraform(self):
-        terraform_dir = self.get_terraform_dir()
-        extra_env = {
-            "GOOGLE_APPLICATION_CREDENTIALS": self._get_credentials_file()
-        }
+    def _destroy_cluster(self):
+        controller_sa = None
+        login_sas = []
+        never_deployed = self._never_deployed()
         try:
-            logger.info("Invoking Terraform destroy")
             self.cluster.status = "t"
             self.cluster.cloud_state = "dm"
             self.cluster.save()
 
-            utils.run_terraform(terraform_dir, "destroy", extra_env=extra_env)
+            if never_deployed:
+                logger.info("Cluster %s was never deployed; nothing for"
+                            " gcluster to destroy", self.cluster.id)
+            else:
+                self._withdraw_desktop(keep_current=False)
+                logger.info("Invoking gcluster destroy")
+                utils.run_gcluster(
+                    self.cluster_dir, "destroy", self._gcluster_deploy_dir(),
+                    "--auto-approve",
+                    credentials_file=self._get_credentials_file(),
+                )
 
             # Dynamic compute nodes are created directly via the GCP API by
             # slurm-gcp at job-schedule time, so they are not in Terraform state
@@ -885,11 +939,10 @@ class ClusterInfo:
                 registry.save(update_fields=["status"])
                 registry_count += 1
 
-            controller_sa = (
-                self.cluster.controller_node.service_account
-                if self.cluster.controller_node
-                else None
-            )
+            # A cluster whose deploy failed early has no controller node.
+            # Read the accounts before their node records are deleted.
+            if self.cluster.controller_node:
+                controller_sa = self.cluster.controller_node.service_account
             login_sas = [
                 ln.service_account
                 for ln in self.cluster.login_nodes.all()
@@ -919,7 +972,20 @@ class ClusterInfo:
             self.cluster.status = "d"
             self.cluster.cloud_state = "xm"
             self.cluster.save()
+        except Exception as err:  # pylint: disable=broad-except
+            # Some resources may remain. "Error" offers Destroy again rather
+            # than leaving the cluster stuck in "Terminating".
+            self.cluster.status = "e"
+            self.cluster.cloud_state = "um"
+            self.cluster.save(update_fields=["status", "cloud_state"])
+            logger.error("Destroying cluster %s failed", self.cluster.id,
+                         exc_info=err)
+            raise
 
+        # The cluster is gone. Its access to the control bucket and its C2
+        # subscription and topic are only bookkeeping, so failing to remove
+        # them must not mark the cluster failed again.
+        try:
             bucket = self.config["server"]["gcs_bucket"]
             cond_prefix = f"cluster-{self.cluster.id}-"
             sa_emails = {sa for sa in [controller_sa, *login_sas] if sa}
@@ -935,17 +1001,39 @@ class ClusterInfo:
                     bucket,
                     condition_title_prefix=cond_prefix,
                 )
-
+        except Exception as err:  # pylint: disable=broad-except
+            logger.warning("Could not remove the control bucket access of"
+                           " cluster %s: %s", self.cluster.id, err)
+        try:
             c2.delete_cluster_subscription(self.cluster.id, controller_sa)
-            logger.info("Terraform destroy completed")
+        except Exception as err:  # pylint: disable=broad-except
+            logger.warning("Could not delete the C2 subscription of cluster"
+                           " %s: %s", self.cluster.id, err)
+        logger.info("gcluster destroy completed")
 
-        except subprocess.CalledProcessError as err:
-            logger.error("Terraform destroy failed", exc_info=err)
-            if err.stdout:
-                logger.info("TF stdout:\n%s\n", err.stdout.decode("utf-8"))
-            if err.stderr:
-                logger.info("TF stderr:\n%s\n", err.stderr.decode("utf-8"))
-            raise
+    def _never_deployed(self):
+        """Whether a cluster that is "New" ("nm") never got as far as
+        `gcluster deploy`: start_cluster failed before or during `gcluster
+        create`, so there is no deployment folder and its gcluster.log
+        records no deploy. A rebuilt server has neither the folder nor the
+        log, so there is no telling and it is not assumed."""
+        if self.cluster.cloud_state != "nm":
+            return False
+        deploy_dir = self._gcluster_deploy_dir()
+        if not deploy_dir:
+            # No deployment name, so gcluster never deployed it (the
+            # cluster's form was never saved).
+            return True
+        if (self.cluster_dir / deploy_dir).exists():
+            return False
+        deployed = utils.gcluster_log_has_deploy(self.cluster_dir)
+        if deployed is None:
+            # No log: start_cluster failed before running gcluster (writing
+            # the blueprint or uploading its scripts) if it got as far as
+            # writing the credential, its first step; otherwise the server
+            # may have been rebuilt.
+            return self._get_credentials_file().exists()
+        return not deployed
 
     def _sweep_orphaned_compute_nodes(self):
         """Delete any leftover compute instances still labelled for this cluster.

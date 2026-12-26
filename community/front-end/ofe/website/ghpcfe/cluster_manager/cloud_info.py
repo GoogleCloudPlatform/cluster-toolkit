@@ -23,6 +23,8 @@ from functools import lru_cache
 import archspec.cpu
 import google.cloud.exceptions
 import googleapiclient.discovery
+import googleapiclient.errors
+import requests
 from google.api_core.exceptions import Aborted, Conflict, PreconditionFailed
 from google.cloud import storage as gcs
 import google.cloud.secretmanager as secretmanager
@@ -988,3 +990,118 @@ def get_secret_value(credentials_json, project_id, secret_name):
     secret_value = response.payload.data.decode("UTF-8")
 
     return secret_value
+
+
+# IAP gateway (cluster_manager.iap_gateway)
+
+def get_gcp_global_addresses(credentials):
+    """Reserved, unused global external IPv4 addresses: [(address, name)].
+
+    The ones a global load balancer, such as the IAP gateway, can
+    take.
+    """
+    (project, client) = _get_gcp_client(credentials)
+    addresses = []
+    request = client.globalAddresses().list(project=project)
+    while request is not None:
+        response = request.execute()
+        for entry in response.get("items", []):
+            if (
+                entry.get("addressType", "EXTERNAL") == "EXTERNAL"
+                and entry.get("ipVersion", "IPV4") == "IPV4"
+                and entry.get("status") == "RESERVED"
+            ):
+                addresses.append((entry["address"], entry["name"]))
+        request = client.globalAddresses().list_next(request, response)
+    return sorted(addresses, key=lambda item: item[1])
+
+
+def get_backend_health(credentials, backend_service):
+    """[(instance self link, health state)] for each endpoint of a global
+    backend service, as its load balancer's health check last saw them
+    (HEALTHY, UNHEALTHY, ...). Empty until the check has run; None if the
+    backend service does not exist."""
+    (project, client) = _get_gcp_client(credentials)
+    try:
+        service = client.backendServices().get(
+            project=project, backendService=backend_service
+        ).execute()
+    except googleapiclient.errors.HttpError as err:
+        if err.resp.status == 404:
+            return None
+        raise
+    endpoints = []
+    for backend in service.get("backends", []):
+        response = client.backendServices().getHealth(
+            project=project,
+            backendService=backend_service,
+            body={"group": backend["group"]},
+        ).execute()
+        endpoints.extend(
+            (status.get("instance", ""), status.get("healthState", "UNKNOWN"))
+            for status in response.get("healthStatus", [])
+        )
+    return endpoints
+
+
+def get_instance_last_start(credentials, instance_link):
+    """When an instance, by self link, last started (an RFC 3339 string), or
+    None if it does not exist or has not started."""
+    parts = instance_link.split("/")
+    try:
+        project = parts[parts.index("projects") + 1]
+        zone = parts[parts.index("zones") + 1]
+        name = parts[parts.index("instances") + 1]
+    except (ValueError, IndexError):
+        return None
+    (_, client) = _get_gcp_client(credentials)
+    try:
+        instance = client.instances().get(
+            project=project, zone=zone, instance=name
+        ).execute()
+    except googleapiclient.errors.HttpError as err:
+        if err.resp.status == 404:
+            return None
+        raise
+    return instance.get("lastStartTimestamp")
+
+
+def get_managed_certificate_state(credentials, name):
+    """A Certificate Manager certificate's state (ACTIVE, PROVISIONING,
+    FAILED), or None if it does not exist."""
+    (project, client) = _get_gcp_client(
+        credentials, service="certificatemanager", api_version="v1"
+    )
+    try:
+        certificate = client.projects().locations().certificates().get(
+            name=f"projects/{project}/locations/global/certificates/{name}"
+        ).execute()
+    except googleapiclient.errors.HttpError as err:
+        if err.resp.status == 404:
+            return None
+        raise
+    return certificate.get("managed", {}).get("state")
+
+
+# DNS-over-HTTPS: answers as the internet sees them, not as this host's
+# resolver has cached them, and for record types the socket module cannot ask.
+PUBLIC_DNS_URL = "https://dns.google/resolve"
+_DNS_TYPE_CODES = {"A": 1, "CNAME": 5}
+
+
+def get_public_dns_records(name, record_type):
+    """The values a public resolver returns for a name, without trailing dots;
+    an empty list if the name has no such record."""
+    response = requests.get(
+        PUBLIC_DNS_URL, params={"name": name, "type": record_type}, timeout=5
+    )
+    response.raise_for_status()
+    answer = response.json()
+    # Anything but NOERROR (0) or NXDOMAIN (3) means the lookup itself failed.
+    if answer.get("Status") not in (0, 3):
+        raise RuntimeError(f"DNS lookup of {name} failed: {answer}")
+    return [
+        entry["data"].rstrip(".").lower()
+        for entry in answer.get("Answer", [])
+        if entry.get("type") == _DNS_TYPE_CODES[record_type]
+    ]

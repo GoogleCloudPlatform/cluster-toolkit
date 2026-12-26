@@ -845,6 +845,45 @@ class Cluster(CloudResource):
             "Enable Slurm native authentication instead of MUNGE."
         ),
     )
+    login_desktop = models.BooleanField(
+        default=False,
+        help_text=(
+            "Serve a browser desktop on the login nodes, published by the "
+            "project's IAP gateway."
+        ),
+    )
+
+    @property
+    def has_login_desktop(self):
+        return self.login_desktop and self.num_login_nodes > 0
+
+    @property
+    def desktop_backend_service(self):
+        """The login desktop's backend service. Its broker verifies IAP's
+        signed header against it, and the IAP gateway routes to it."""
+        return f"{self.cloud_id}-login-desktop"
+
+    @property
+    def desktop_route_name(self):
+        """The login desktop's hostname label under the gateway's domain."""
+        return f"{self.cloud_id}-login"
+
+    def iap_members(self):
+        """Who IAP admits to the cluster's desktop: its owner and
+        authorised users (google_iap_members)."""
+        return google_iap_members(
+            [self.owner, *self.authorised_users.all()])
+
+    def desktop_url(self):
+        """The login desktop's URL, once the project's gateway routes it."""
+        if not self.has_login_desktop:
+            return None
+        route = IAPRoute.objects.filter(
+            owner=self, name=self.desktop_route_name).first()
+        gateway = IAPGateway.for_project(self.project_id)
+        if route is None or gateway is None:
+            return None
+        return route.url(gateway)
 
     def get_access_key(self):
         return Token.objects.get(user=self.owner)
@@ -874,6 +913,144 @@ class Cluster(CloudResource):
     def __str__(self):
         """String for representing the Model object."""
         return f"Cluster '{self.name}'"
+
+
+def google_iap_members(users):
+    """IAP principals ("user:<email>") for those of users who sign in here
+    with Google, for an IAP-backed app's iap_members. IAP admits only Google
+    identities, and rejects the whole grant for one that is not, so a
+    local-only account (such as the Django superuser) is left out."""
+    emails = {
+        account.extra_data.get("email") or account.user.email
+        for account in SocialAccount.objects.filter(
+            user__in=users, provider="google")
+    }
+    return sorted(f"user:{email}" for email in emails if email)
+
+
+class IAPGateway(CloudResource):
+    """An HTTPS load balancer behind Identity-Aware Proxy that publishes a
+    project's web apps (IAPRoute), each at https://<name>.<domain>.
+
+    One per project. Its wildcard certificate is authorised by a DNS record,
+    so it is created once; the load balancer exists only while some route
+    does, as a URL map needs a backend service.
+    """
+
+    domain = models.CharField(
+        max_length=200,
+        help_text=(
+            "DNS domain apps are published under, such as apps.example.com. "
+            "Each app gets a hostname directly under it."
+        ),
+        validators=[
+            RegexValidator(
+                r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$",
+                "Enter a lowercase DNS domain, such as apps.example.com",
+            )
+        ],
+    )
+    address = models.GenericIPAddressField(
+        protocol="IPv4",
+        help_text=(
+            "A global external IPv4 address reserved in the project (gcloud "
+            "compute addresses create NAME --global), so it and its DNS "
+            "record outlive the load balancer."
+        ),
+    )
+    GATEWAY_STATUS = (
+        ("n", "Not yet deployed"),
+        ("c", "Creating certificate"),
+        ("r", "Ready"),
+        ("u", "Updating routes"),
+        ("t", "Destroying"),
+        ("e", "Failed"),
+        ("d", "Destroyed"),
+    )
+    status = models.CharField(max_length=1, choices=GATEWAY_STATUS,
+                              default="n")
+    certificate_dns_record = models.TextField(
+        blank=True, default="",
+        help_text="JSON of the DNS record that authorises the certificate",
+    )
+    deployed_routes = models.JSONField(
+        default=list, blank=True,
+        help_text=(
+            "[{host, backend_service}] the load balancer may route, as last "
+            "deployed; after a failed deploy, the earlier and attempted ones."
+        ),
+    )
+
+    @classmethod
+    def in_project(cls, project_id):
+        """The project's gateway, unless destroyed."""
+        for gateway in cls.objects.exclude(status="d"):
+            if gateway.project_id == project_id:
+                return gateway
+        return None
+
+    @classmethod
+    def for_project(cls, project_id):
+        """The project's gateway if it is routing ("u": mid-update)."""
+        gateway = cls.in_project(project_id)
+        return gateway if gateway and gateway.status in ("r", "u") else None
+
+    def hostname(self, name):
+        return f"{name}.{self.domain}"
+
+    def dns_records(self):
+        """The records an administrator creates for the gateway to work."""
+        records = [{"name": f"*.{self.domain}.", "type": "A",
+                    "data": self.address}]
+        if self.certificate_dns_record:
+            records.append(json.loads(self.certificate_dns_record))
+        return records
+
+    def __str__(self):
+        return f"IAP gateway '{self.domain}'"
+
+
+class IAPRoute(models.Model):
+    """An app the project's IAP gateway publishes. An app adds its routes
+    once its backend services exist and removes them before deleting them;
+    the gateway follows (cluster_manager.iap_gateway)."""
+
+    project_id = models.CharField(max_length=30)
+    name = models.CharField(
+        max_length=63,
+        help_text="Hostname label under the gateway's domain",
+    )
+    backend_service = models.CharField(
+        max_length=63,
+        help_text="Name of the app's backend service in the project",
+    )
+    title = models.CharField(max_length=200)
+    link = models.CharField(
+        max_length=200, blank=True, default="",
+        help_text="The app's page in OFE, if any",
+    )
+    path = models.CharField(max_length=200, default="/")
+    owner = models.ForeignKey(
+        CloudResource,
+        related_name="iap_routes",
+        on_delete=models.CASCADE,
+        help_text="The resource the app belongs to",
+    )
+    # How long the app may take to come up after its host starts, during
+    # which a failing health check reads as "starting".
+    install_seconds = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["project_id", "name"],
+                                    name="unique_iap_route_name"),
+        ]
+
+    def url(self, gateway):
+        return f"https://{gateway.hostname(self.name)}{self.path}"
+
+    def __str__(self):
+        return f"{self.title} ({self.name})"
 
 
 class ComputeInstance(CloudResource):
@@ -1197,7 +1374,9 @@ class ContainerRegistry(models.Model):
         self.save(update_fields=["status"])
     
     def __str__(self):
-        return self.repository_id
+        # repository_id is empty until read from the deployment's state, and
+        # Django (admin delete, for one) needs a string.
+        return self.repository_id or f"Container registry {self.pk}"
 
     class Meta:
         verbose_name = "Container Registry"

@@ -22,7 +22,7 @@
 {% endif %}
 {% if admin_view == 1 %}
 {% if object.status == "c" or object.status == "t" %}
-{# aka, if Terraform running, let's show the TF log #}
+{# while gcluster deploys or destroys, show its log #}
 <script>
   window.onload = function (event) {
     var xhr_ = new XMLHttpRequest();
@@ -69,16 +69,20 @@
 <p><b>Controller node type:</b> {{object.controller_instance_type }} with {{ object.controller_disk_size }} GB {{ object.controller_disk_type }} boot disk.</p>
 <p><b>Login nodes:</b> {{ object.num_login_nodes }}{% if object.login_nodes.count %}:
   {% for login in object.login_nodes.all %}
-  {% if login.public_ip %}
-  {{ login.public_ip }}
-  {% else %}
-  {{ login.internal_ip }}
-  {% endif %}
-  {% if not forloop.last %}, {% endif %}
+  {{ login.cloud_id }} ({% if login.public_ip %}{{ login.public_ip }}{% else %}{{ login.internal_ip }}{% endif %}){% if not forloop.last %}, {% endif %}
   {% endfor %}
   {% endif %}
 </p>
 <p><b>Login node(s) type:</b> {{object.login_node_instance_type }} with {{ object.login_node_disk_size }} GB {{ object.login_node_disk_type }} boot disk.</p>
+{% if object.has_login_desktop %}
+<p><b>Login desktop:</b>
+  {% with url=object.desktop_url %}
+  {% if url %}<a href="{{ url }}" target="_blank" rel="noopener">{{ url }}</a>
+  {% else %}not published: the project has no ready <a href="{% url 'iap-gateways' %}">IAP gateway</a>, or the cluster is not deployed yet.
+  {% endif %}
+  {% endwith %}
+</p>
+{% endif %}
 <p id="status-p">
   <b>Status:</b>
   {% if cluster.status == "c" or cluster.status == "i" or cluster.status == "t" or cluster.status == "n" %}
@@ -131,12 +135,20 @@
   {% if object.grafana_dashboard_url %}
   &nbsp;&nbsp;&nbsp;<a href="{{object.grafana_dashboard_url}}" target="_blank">Grafana Dashboard</a>
   {% endif %}
-  {% if object.status == "e" %}
+  {% if object.status == "e" and object.cloud_state == "um" %}
+<div class="alert alert-warning">
+  <p><strong>Cluster Deletion Status Update:</strong> Destroying the cluster's cloud resources failed, so some of them
+    may remain.</p>
+  <p>To try again, click the "Delete" button located at the bottom.</p>
+  <p>Before doing so, we strongly recommend examining the logs for more insights; just click "View Logs" for a better
+    understanding of the situation.</p>
+</div>
+  {% elif object.status == "e" %}
 <div class="alert alert-warning">
   <p><strong>Cluster Deployment Status Update:</strong> The cluster deployment encountered some difficulties. It's
     possible that certain resources may have been partially created.</p>
   <p>To ensure a clean slate, kindly consider clicking the "Delete" button located at the bottom.</p>
-  <p>If you wish to give it another try, click the "Retry" button.</p>
+  <p>If you wish to give it another try, click the "Retry Deployment" button.</p>
   <p>Before making your decision, we strongly recommend examining the logs for more insights; just click "View Logs" for
     a better understanding of the situation.</p>
 </div>
@@ -255,10 +267,10 @@
 {% if object.status == "d" %}
 <div class="alert alert-info">This cluster is destroyed and its settings archived. No further change is possible.</div>
 {% endif %}
-{% if cluster.status == "e" %}
+{% if cluster.status == "e" and cluster.cloud_state != "um" %}
 <form method="post" action="{% url 'backend-start-cluster' object.id %}" class="d-inline">
   {% csrf_token %}
-  <button type="submit" class="btn btn-primary">Retry</button>
+  <button type="submit" class="btn btn-primary">Retry Deployment</button>
 </form>
 {% endif %}
 {% if cluster.status == "r" or cluster.status == "i" or cluster.status == "s" or cluster.status == "e" %}
@@ -280,10 +292,10 @@
 <br /><br />
 
 {% if object.status == "c" or object.status == "t" %}
-{# aka, if Terraform running, let's show the TF log #}
+{# while gcluster deploys or destroys, show its log #}
 <hr>
 <div>
-  <h5>Terraform progress...</h5>
+  <h5>gcluster progress...</h5>
   <textarea class="log-file form-control" id="id_log_1" rows=10 disabled readonly></textarea>
 </div>
 {% endif %}

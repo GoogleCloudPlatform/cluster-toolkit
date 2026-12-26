@@ -1,0 +1,42 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+
+{% extends "base_generic.html" %}
+
+{% block content %}
+  <h2>Destroy IAP gateway</h2>
+
+  <form method="post" action="{% url 'backend-iap-gateway-destroy' iapgateway.id %}">
+    {% csrf_token %}
+    <br/>
+    <div class="alert alert-danger">You are going to destroy the IAP gateway for
+      <strong>{{ iapgateway.domain }}</strong> in project <strong>{{ iapgateway.project_id }}</strong>:
+      its load balancer and its certificate. A new gateway issues a new certificate, whose DNS
+      record will differ. The reserved address and DNS records are yours, and are kept.
+      {% if routes %}
+      These apps will no longer be reachable through it, until the project has a gateway again:
+      <ul>
+      {% for route in routes %}<li>{% if route.link %}<a href="{{ route.link }}">{{ route.title }}</a>{% else %}{{ route.title }}{% endif %}</li>{% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+
+    <hr>
+    <p>Are you sure you want to continue?</p>
+    <input type="submit" value="Confirm" class="btn btn-danger">
+    <a href="{% url 'iap-gateway-detail' iapgateway.id %}" class="btn btn-outline-secondary">Cancel</a>
+  </form>
+{% endblock %}
