@@ -1030,12 +1030,25 @@ class C2BuiltinHandlersTests(unittest.TestCase):
                 self.assertEqual(rows[0]["result_unit"], expected_unit)
                 self.assertEqual(rows[0]["job_cost"], Decimal(0))
 
-            # Overflowing cost (> DecimalField(12, 3)) and None node_price fall back to Decimal(0).
-            self.cb_mod.job_run(
-                {"job_id": 20, "status": "c", "job_runtime": 1e30},
-                {"job_id": 20, "cluster_id": 1},
-            )
-            self.assertEqual(rows[0]["job_cost"], Decimal(0))
+            # Overflowing cost (> DecimalField(12, 3)) exercises both the
+            # _MAX_JOB_COST bound (1e13) and quantize() InvalidOperation (1e30).
+            for overflow_rt, expected_log in (
+                (1e13, "exceeds field limit"),
+                (1e30, "Error calculating job cost"),
+            ):
+                rows[0]["job_cost"] = Decimal("1.000")
+                with self.assertLogs(
+                    self.cb_mod.logger, level="ERROR"
+                ) as logs:
+                    self.cb_mod.job_run(
+                        {"job_id": 20, "status": "c", "job_runtime": overflow_rt},
+                        {"job_id": 20, "cluster_id": 1},
+                    )
+                self.assertEqual(rows[0]["job_cost"], Decimal(0))
+                self.assertTrue(
+                    any(expected_log in msg for msg in logs.output),
+                    logs.output,
+                )
 
             self.cb_mod.job_run(
                 {"job_id": 30, "status": "c", "job_runtime": 1800},
