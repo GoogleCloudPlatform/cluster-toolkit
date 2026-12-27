@@ -82,7 +82,7 @@ _EXPR_PLACEHOLDER = "__OFE_EXPR__"
 _DJANGO_BLOCK_COMMENT_RE = re.compile(
     r"\{%\s*comment\b[^%]*%\}.*?\{%\s*endcomment\s*%\}", re.S
 )
-_DJANGO_LINE_COMMENT_RE = re.compile(r"\{#.*?#\}", re.S)
+_DJANGO_LINE_COMMENT_RE = re.compile(r"\{#[^\r\n]*?#\}")
 _DJANGO_NONCE_RE = re.compile(r"\{\{\s*csp_nonce\s*\}\}")
 _UNQUOTED_ATTR_VAL_RE = re.compile(
     r"([A-Za-z_:][\w:.-]*\s*=\s*)(?:\{\{.*?\}\}|\{%.*?%\})", re.S
@@ -632,6 +632,7 @@ class ContentSecurityPolicyTests(unittest.TestCase):
             '<button data-id={{ item.id }} onclick="go()">Go</button>',
             '<a id={% url "index" %} href="&#106;avascript:void(0)">Link</a>',
             '<div id="x"{{ extra }}onclick="go()"></div>',
+            "{#\n<script>alert(1)</script>\n#}",
         ):
             with self.subTest(bad_html=bad_html), self.assertRaises(AssertionError):
                 self._assert_template_csp_clean(bad_html)
