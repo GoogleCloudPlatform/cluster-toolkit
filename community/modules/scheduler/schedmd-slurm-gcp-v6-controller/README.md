@@ -380,11 +380,13 @@ per-user or script-local paths rather than under `/tmp`:
   non-regular, or ID-mismatched entries are removed on read; unexpected
   subdirectories are skipped with a warning.
 * **Existing clusters**: regenerate the deployment directory
-  (`gcluster create <blueprint> -w`) and run `gcluster deploy` (or
-  `gcluster deploy <blueprint> -w`) to update the script archives in GCS in
-  place without recreating controller VMs. Reboot the controller (both primary
-  and backup controllers on HA clusters) to refresh `/slurm/scripts` before the
-  first-boot setup marker check.
+  (`gcluster create <blueprint> -w`) and run `gcluster deploy <deployment_dir>`
+  (or `gcluster deploy <blueprint> -w`) to update the script archives in GCS in
+  place without recreating VMs. Reboot the controller (both primary and backup
+  controllers on HA clusters), login nodes, and any long-lived compute nodes to
+  refresh `/slurm/scripts` before the first-boot setup marker check (on hybrid
+  controllers, re-run `./install_hybrid.sh` and update `install_dir` from
+  `config.tgz`).
 
 ## Custom Images
 
