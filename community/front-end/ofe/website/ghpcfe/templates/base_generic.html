@@ -128,7 +128,7 @@ function activaTab(tab) {
 
   <div class="container-fluid">
     <div class="row" style="background-color: #fbfbfb;">
-      <div class="col-sm-2 text-white" style="background-color: #306dc1; flex: 1; min-height: calc(100vh - 57px);">
+      <div class="col-sm-2 text-white" style="background-color: #306dc1; min-height: calc(100vh - 57px);">
         <div class="d-flex flex-column h-100">
         <nav class="navbar flex-grow-1 align-content-start">
           <ul class="navbar-nav">
@@ -179,7 +179,7 @@ function activaTab(tab) {
         </div>
       </div>
       {% block padded_content %}
-      <div class="col-sm-10 mt-3" style="flex:1;">
+      <div class="col-sm-10 mt-3">
         {% if messages %}
           {% for message in messages %}
             <div class="alert {% if message.tags %}alert-{% if message.level == DEFAULT_MESSAGE_LEVELS.ERROR %}danger{% else %}{{ message.tags }}{% endif %}{% endif %}" role="alert">{{ message }}</div>

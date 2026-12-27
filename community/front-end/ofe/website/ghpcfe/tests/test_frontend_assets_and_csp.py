@@ -359,6 +359,13 @@ class FrontendAssetsAndBootstrapTests(unittest.TestCase):
                             tokens,
                             f"checkbox <input> uses form-control in {rel}",
                         )
+                    if any(t.startswith("col-") for t in tokens):
+                        style = _first_attr(attrs, "style") or ""
+                        self.assertNotRegex(
+                            style,
+                            r"(?:^|;)\s*flex\s*:",
+                            f"Bootstrap 5 grid column overrides flex in {rel}",
+                        )
 
     def test_add_class_uses_bootstrap5_classes_for_select_and_checkbox_fields(self):
         job_create = (GHPCFE_DIR / "templates" / "job" / "create_form.html").read_text(
