@@ -86,6 +86,14 @@ class BackendAsyncView(generic.View):
             raise exceptions.PermissionDenied
 
     @sync_to_async
+    def test_user_is_superuser(self, user):
+        if not (
+            getattr(user, "is_authenticated", False)
+            and bool(getattr(user, "is_superuser", False))
+        ):
+            raise exceptions.PermissionDenied
+
+    @sync_to_async
     def make_task_record(self, user, title):
         task_data = self.get_task_record_data(self.request)
         t = Task.objects.create(owner=user, title=title, data=task_data)

@@ -17,6 +17,8 @@
 
 """Custom setup to add Google Oauth"""
 
+import os
+
 from allauth.socialaccount.models import SocialApp
 from django.contrib.sites.models import Site
 from django.core.management.base import BaseCommand
@@ -39,8 +41,10 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "secret",
+            nargs="?",
+            default=None,
             type=str,
-            help="Client secret key",
+            help="Client secret key (optional; defaults to GOOGLE_CLIENT_SECRET)",
         )
         parser.add_argument(
             "sitename",
@@ -51,6 +55,13 @@ class Command(BaseCommand):
     def handle(self, *args, **kwargs):
         client_id = kwargs["client_id"]
         secret = kwargs["secret"]
+        if secret is None:
+            secret = os.environ.get("GOOGLE_CLIENT_SECRET")
+        if not secret:
+            raise CommandError(
+                "Client secret must be provided via GOOGLE_CLIENT_SECRET "
+                "environment variable or command argument."
+            )
         site_name = kwargs["sitename"]
         try:
             # one-off database initialisation

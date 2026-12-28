@@ -336,3 +336,16 @@ LOGGING = {
 
 CRISPY_ALLOWED_TEMPLATE_PACKS = "bootstrap5"
 CRISPY_TEMPLATE_PACK = "bootstrap5"
+
+# Reverse-proxy HTTPS detection and cookie transport settings.
+# OFE also supports HTTP-only IP deployments when no TLS certificate is active,
+# so HTTPS-only flags are enabled only when OFE_HTTPS_ENABLED=1.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SESSION_COOKIE_HTTPONLY = True
+CSRF_COOKIE_HTTPONLY = True
+
+HTTPS_ENABLED = os.environ.get("OFE_HTTPS_ENABLED") == "1"
+SESSION_COOKIE_SECURE = HTTPS_ENABLED
+CSRF_COOKIE_SECURE = HTTPS_ENABLED
+SECURE_SSL_REDIRECT = HTTPS_ENABLED
+SECURE_HSTS_SECONDS = 86400 if HTTPS_ENABLED else 0

@@ -85,7 +85,10 @@
               <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'application-delete' application.id %}">Delete</a>
               {% endif %}
               {% if admin_view == 1 and application.status == 'n' and application.spack_name and application.cluster.status == 'r' %}
-              <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'backend-spack-install' application.id %}">Spack Install</a>
+              <form method="post" action="{% url 'backend-spack-install' application.id %}">
+                {% csrf_token %}
+                <button type="submit" class="dropdown-item btn btn-sm btn-secondary">Spack Install</button>
+              </form>
               {% elif application.status == 'r' and application.cluster.status == 'r' %}
               <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'job-create' application.id %}">New Job</a>
               {% endif %}

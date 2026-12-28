@@ -28,12 +28,20 @@
                 }
             },
 
+            escapeRegExp = function(str) {
+                return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            },
+
+            escapeAttr = function(str) {
+                return String(str).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            },
+
             updateElementIndex = function(elem, prefix, ndx) {
-                var idRegex = new RegExp(prefix + '-(\\d+|__prefix__)-'),
+                var idRegex = new RegExp(escapeRegExp(prefix) + '-(\\d+|__prefix__)-'),
                     replacement = prefix + '-' + ndx + '-';
-                if (elem.attr("for")) elem.attr("for", elem.attr("for").replace(idRegex, replacement));
-                if (elem.attr('id')) elem.attr('id', elem.attr('id').replace(idRegex, replacement));
-                if (elem.attr('name')) elem.attr('name', elem.attr('name').replace(idRegex, replacement));
+                if (elem.attr("for")) elem.attr("for", elem.attr("for").replace(idRegex, function() { return replacement; }));
+                if (elem.attr('id')) elem.attr('id', elem.attr('id').replace(idRegex, function() { return replacement; }));
+                if (elem.attr('name')) elem.attr('name', elem.attr('name').replace(idRegex, function() { return replacement; }));
             },
 
             hasChildElements = function(row) {
@@ -63,14 +71,14 @@
             },
 
             insertDeleteLink = function(row) {
-                var delCssSelector = $.trim(options.deleteCssClass).replace(/\s+/g, '.'),
-                    addCssSelector = $.trim(options.addCssClass).replace(/\s+/g, '.');
+                var delCssSelector = String(options.deleteCssClass).trim().replace(/\s+/g, '.'),
+                    addCssSelector = String(options.addCssClass).trim().replace(/\s+/g, '.');
 
                 var delButton = createActionLink(options.deleteCssClass, options.deleteText);
                 if (options.deleteContainerClass) {
                     // If we have a specific container for the remove button,
                     // place it as the last child of that container:
-                    row.find('[class*="' + options.deleteContainerClass + '"]').append(delButton);
+                    row.find('[class*="' + escapeAttr(options.deleteContainerClass) + '"]').append(delButton);
                 } else if (row.is('TR')) {
                     // If the forms are laid out in table rows, insert
                     // the remove button into the last table cell:
@@ -158,7 +166,10 @@
                     }));
                 }
                 // Hide any labels associated with the DELETE checkbox:
-                $('label[for="' + del.attr('id') + '"]').hide();
+                var delId = del.attr('id');
+                if (delId) {
+                    $('label[for="' + escapeAttr(delId) + '"]').hide();
+                }
                 del.remove();
             }
             if (hasChildElements(row)) {
@@ -175,7 +186,7 @@
                 addButton, template;
             if (options.formTemplate) {
                 // If a form template was specified, we'll clone it to generate new form instances:
-                template = (options.formTemplate instanceof $) ? options.formTemplate : $(options.formTemplate);
+                template = (options.formTemplate instanceof $) ? options.formTemplate : $(document).find(options.formTemplate);
                 template.removeAttr('id').addClass(options.formCssClass + ' formset-custom-template');
                 template.find(childElementSelector).each(function() {
                     updateElementIndex($(this), options.prefix, '__prefix__');
@@ -206,9 +217,9 @@
             if (options.addContainerClass) {
                 // If we have a specific container for the "add" button,
                 // place it as the last child of that container:
-                var addContainer = $('[class*="' + options.addContainerClass + '"');
+                var addContainer = $('[class*="' + escapeAttr(options.addContainerClass) + '"]');
                 addContainer.append(addButtonEl);
-                addButton = addContainer.find('[class="' + options.addCssClass + '"]');
+                addButton = addContainer.find('[class="' + escapeAttr(options.addCssClass) + '"]');
             } else if ($$.is('TR')) {
                 // If forms are laid out as table rows, insert the
                 // "add" button in a new table row:
@@ -231,7 +242,7 @@
                 var formCount = parseInt(totalForms.val()),
                     row = options.formTemplate.clone(true).removeClass('formset-custom-template'),
                     buttonRow = $($(this).parents('tr.' + options.formCssClass + '-add').get(0) || this),
-                    delCssSelector = $.trim(options.deleteCssClass).replace(/\s+/g, '.');
+                    delCssSelector = String(options.deleteCssClass).trim().replace(/\s+/g, '.');
                 applyExtraClasses(row, formCount);
                 row.insertBefore(buttonRow).show();
                 row.find(childElementSelector).each(function() {

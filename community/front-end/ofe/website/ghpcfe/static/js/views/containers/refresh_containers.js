@@ -19,7 +19,7 @@
 import { refreshTableData, startAutoRefresh } from "/static/js/views/shared/filter_and_refresh.js";
 
 export function refreshContainers(registryId) {
-    fetch(`/registry/${registryId}/containers/`)
+    fetch(`/registry/${encodeURIComponent(registryId)}/containers/`)
         .then(response => response.text())
         .then(html => {
             document.getElementById("image-list").innerHTML = html;

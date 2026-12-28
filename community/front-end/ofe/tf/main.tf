@@ -35,16 +35,16 @@ locals {
 
   deploy_key1 = var.deployment_key != "" ? filebase64(var.deployment_key) : ""
 
-  server_config_file = <<-EOT
-django_username: "${var.django_su_username}"
-django_password: "${var.django_su_password}"
-django_email: "${var.django_su_email}"
-deploy_key1: "${local.deploy_key1}"
-git_branch: "${var.repo_branch}"
-git_fork: "${var.repo_fork}"
-google_client_id: PLACEHOLDER
-google_client_secret: PLACEHOLDER
-EOT
+  server_config_file = yamlencode({
+    django_username      = var.django_su_username
+    django_password      = var.django_su_password
+    django_email         = var.django_su_email
+    deploy_key1          = local.deploy_key1
+    git_branch           = var.repo_branch
+    git_fork             = var.repo_fork
+    google_client_id     = "PLACEHOLDER"
+    google_client_secret = "PLACEHOLDER"
+  })
 
   default_labels = {
     ghpcfe_id = var.deployment_name,

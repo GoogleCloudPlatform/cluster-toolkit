@@ -27,6 +27,7 @@ import subprocess
 import os
 import re
 
+from django.core.exceptions import ValidationError
 from django.template import engines as template_engines
 from django.utils import timezone
 from google.api_core.exceptions import PermissionDenied as GCPPermissionDenied
@@ -111,7 +112,19 @@ class ClusterInfo:
             self._apply_terraform()
 
             dash = grafana.create_cluster_dashboard(self.cluster)
-            self.cluster.grafana_dashboard_url = dash.get("url", "")
+            dash_url = dash.get("url", "")
+            try:
+                self.cluster._meta.get_field(
+                    "grafana_dashboard_url"
+                ).run_validators(dash_url)
+            except ValidationError:
+                logger.warning(
+                    "Ignoring invalid Grafana dashboard URL for cluster %s: %r",
+                    self.cluster.name,
+                    dash_url,
+                )
+                dash_url = ""
+            self.cluster.grafana_dashboard_url = dash_url
             self.cluster.save()
 
         # Not a lot we can do if terraform fails, it's on the admin user to

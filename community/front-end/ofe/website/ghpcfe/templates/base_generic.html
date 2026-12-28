@@ -86,7 +86,7 @@
               <a class="dropdown-item" href="{% url 'logout' %}?next={% url 'index' %}">Log Out</a>
               {% if user.is_superuser %}
               <div class="dropdown-divider"></div>
-              <a class="dropdown-item" href="{% url 'admin:index' %}" target="_blank">Admin</a>
+              <a class="dropdown-item" href="{% url 'admin:index' %}" target="_blank" rel="noopener noreferrer">Admin</a>
               {% endif %}
             </div>
             {% endif %}

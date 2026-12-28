@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-""" clusters.py """
+""" images.py """
 
 import os
 from asgiref.sync import sync_to_async
@@ -41,7 +41,6 @@ from ..cluster_manager.cloud_info import get_region_zone_info
 from ..cluster_manager.image_import import *
 from ..views.asyncview import BackendAsyncView
 from pathlib import Path
-import json
 from django.contrib import messages
 
 import logging
@@ -177,9 +176,7 @@ class ImageCreateView(ClusterAdminRequiredMixin, CreateView):
     template_name = "image/image-create.html"
 
     def get_success_url(self):
-        image = self.object
-        success_url = reverse("backend-create-image", kwargs={"pk": image.pk})
-        return success_url
+        return reverse("images")
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
@@ -194,7 +191,15 @@ class ImageCreateView(ClusterAdminRequiredMixin, CreateView):
     # Set currently logged-in user as owner.
     def form_valid(self, form):
         form.instance.owner = self.request.user
-        return super().form_valid(form)
+        response = super().form_valid(form)
+        BackendAsyncView.start_background_task(
+            self.request.user,
+            "Create Image",
+            BackendCreateImage().cmd,
+            self.object,
+            self.object.cloud_credential,
+        )
+        return response
     
 class ImageDetailView(LoginRequiredMixin, generic.DetailView):
     """Custom DetailView for Image model"""
@@ -265,11 +270,11 @@ class BackendCreateImage(BackendAsyncView):
         img_backend = ImageBackend(image)
         img_backend.prepare()
         
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(reverse("images"))
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
@@ -311,11 +316,9 @@ class ImageImportView(ClusterAdminRequiredMixin, CreateView):
 
     def get_context_data(self, **kwargs):
         prexisting_images_list = self.get_image_list()
-        prexisting_images_json = json.dumps(prexisting_images_list)
         context = super().get_context_data(**kwargs)
         context["navtab"] = "image"
         context["image_choice"] = prexisting_images_list
-        context["image_jsonstr"] = prexisting_images_json
         return context
     
     # Set currently logged-in user as owner.

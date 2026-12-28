@@ -60,9 +60,9 @@ PRJ_API['secretmanager.googleapis.com']='Secret Manager API'
 PRJ_API['serviceusage.googleapis.com']='Service Usage API'
 PRJ_API['storage.googleapis.com']='Cloud Storage API'
 
-# Location for output credential file = pwd/credential.json
+# Location for output credential file (defaults to SCRIPT_DIR/credential.json)
 #
-CREDENTIAL_FILE="${SCRIPT_DIR}/credential.json"
+CREDENTIAL_FILE="${CREDENTIAL_FILE:-${SCRIPT_DIR}/credential.json}"
 
 # help function
 #   - write out purpose and preprequisites
@@ -134,9 +134,15 @@ HELP1
     subnet_name:                 Name of the subnet to use for the deployment
     dns_hostname:                Hostname to assign to the deployment's IP address
     ip_address:                  Static IP address to use for the deployment
-	deployment_mode:             The mode used to deploy the FrontEnd, which must be either 'git' or 'tarball'
-	repo_fork:					 The GitHub owner of the forked repo that is used for the deployment, if the 'git' deployment mode is used
-	repo_branch:				 The git branch of the forked repo that is used for the deployment, if the 'git' deployment mode is used
+    deployment_mode:             The mode used to deploy the FrontEnd, which must be either 'git' or 'tarball'
+                                 ('tarball' requires a git checkout with at least one commit and packages tracked files only)
+    repo_fork:                   The GitHub owner of the forked repo that is used for the deployment, if the 'git' deployment mode is used
+    repo_branch:                 The git branch of the forked repo that is used for the deployment, if the 'git' deployment mode is used
+
+  Optional environment variables:
+
+    DJANGO_SUPERUSER_PASSWORD:   Password for the Django superuser (avoids storing it in the YAML config file)
+    CREDENTIAL_FILE:             Output path for the generated service account key JSON (defaults to ./credential.json)
   
   To set the Django superuser password securely, you can set the DJANGO_SUPERUSER_PASSWORD
   environment variable with the password you want to use, like this:
@@ -858,6 +864,57 @@ TFVARS
 #  - All deployments parameters have been obtained, so can now construct the
 #    terraform recipes and initiate the deployment.
 #
+# Escape a string for safe interpolation into a double-quoted HCL string literal.
+hcl_escape() {
+	local s="$1"
+	local open_brace=$'\x7b'
+	local dollar_open="\$${open_brace}"
+	local dollar_escaped="\$\$${open_brace}"
+	local pct_open="%${open_brace}"
+	local pct_escaped="%%${open_brace}"
+	s="${s//\\/\\\\}"
+	s="${s//\"/\\\"}"
+	s="${s//"${dollar_open}"/"${dollar_escaped}"}"
+	s="${s//"${pct_open}"/"${pct_escaped}"}"
+	s="${s//$'\r'/\\r}"
+	s="${s//$'\n'/\\n}"
+	printf '%s' "${s}"
+}
+
+# Build deployment tarball from tracked repository files only (including local
+# modifications to tracked files via `git stash create`), excluding untracked
+# local files such as credential.json and config.yaml.
+build_deployment_tarball() {
+	local basedir ofe_rel ref stage_dir tmpbase
+	if ! basedir=$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel 2>/dev/null); then
+		error "Tarball deployment requires a git checkout; use deployment_mode 'git' instead."
+		return 1
+	fi
+	if ! git -C "${basedir}" rev-parse --verify HEAD >/dev/null 2>&1; then
+		error "Tarball deployment requires at least one git commit."
+		return 1
+	fi
+	ref=$(git -C "${basedir}" \
+		-c user.name="ofe-deploy" -c user.email="ofe-deploy@localhost" \
+		stash create) || return 1
+	ofe_rel=$(git -C "${SCRIPT_DIR}" rev-parse --show-prefix)
+	if git -C "${basedir}" ls-tree -r --name-only "${ref:-HEAD}" -- "${ofe_rel:-.}" |
+		grep -Eq '(^|/)(credential\.json|terraform\.tfvars)$'; then
+		error "Refusing to package tracked credential.json or terraform.tfvars under ${ofe_rel:-.}; untrack them before running tarball deployment."
+		return 1
+	fi
+	echo "Packaging tracked repository files into deployment archive (untracked local files are excluded)."
+	tmpbase="${TMPDIR:-/tmp}"
+	(
+		umask 077
+		stage_dir=$(mktemp -d "${tmpbase%/}/ofe-tarball.XXXXXXXXXX") || exit 1
+		trap 'rm -rf -- "${stage_dir}"' EXIT
+		git -C "${basedir}" archive --format=tar.gz --prefix=cluster-toolkit/ \
+			-o "${stage_dir}/deployment.tar.gz" "${ref:-HEAD}" || exit 1
+		mv -f "${stage_dir}/deployment.tar.gz" "${SCRIPT_DIR}/tf/deployment.tar.gz"
+	)
+}
+
 deploy() {
 
 	# -- Confirm before anything is created: the state bucket below is
@@ -874,6 +931,17 @@ deploy() {
 		esac
 	fi
 
+	# -- Collect deployment files before creating the state bucket so local
+	#    packaging validation failures do not leave a prevent_destroy bucket
+	#    behind. For a tarball deployment, the archive uses a 'cluster-toolkit/'
+	#    prefix so the extracted root directory matches what startup.sh expects.
+	#
+	if [ "${deployment_mode}" == "tarball" ]; then
+		if ! build_deployment_tarball; then
+			exit 1
+		fi
+	fi
+
 	# -- The state bucket must exist before the server is created, because the
 	#    server's configuration carries its name.
 	#
@@ -881,74 +949,48 @@ deploy() {
 		exit 1
 	fi
 
-	# -- Collect deployment files
-	#
-	#    For a tarball deployment, it is important that the 'root' directory is
-	#    named 'cluster-toolkit' as most of the install depends on it.
-	#
-	#    Simplest way to ensure this is to build from a temporary copy that
-	#    definitely is named correctly.
-	#
-	if [ "${deployment_mode}" == "tarball" ]; then
-
-		basedir=$(git rev-parse --show-toplevel)
-		tdir=/tmp/cluster-toolkit
-
-		cp -R "${basedir}" ${tdir}/
-		(
-			cd ${tdir}
-
-			tar -zcf "${SCRIPT_DIR}"/tf/deployment.tar.gz \
-				--exclude=.terraform \
-				--exclude=.terraform.lock.hcl \
-				--exclude=tf \
-				--directory=/tmp \
-				./cluster-toolkit 2>/dev/null
-		)
-
-		rm -rf ${tdir}
-	fi
-
 	# -- All Terraform operations to be done in tf subdir
 	#
 	(
+		umask 077
 		cd tf
 
 		# -- Create Terraform setup
 		#
+		rm -f terraform.tfvars
 		cat >terraform.tfvars <<TFVARS
-project_id = "${project_id}"
-region = "${region}"
-zone = "${zone}"
+project_id = "$(hcl_escape "${project_id}")"
+region = "$(hcl_escape "${region}")"
+zone = "$(hcl_escape "${zone}")"
 
-deployment_name = "${deployment_name}"
+deployment_name = "$(hcl_escape "${deployment_name}")"
 
-django_su_username = "${django_superuser_username}"
-django_su_password = "${django_superuser_password}"
-django_su_email    = "${django_superuser_email}"
+django_su_username = "$(hcl_escape "${django_superuser_username}")"
+django_su_password = "$(hcl_escape "${django_superuser_password}")"
+django_su_email    = "$(hcl_escape "${django_superuser_email}")"
 
-deployment_mode = "${deployment_mode}"
-subnet = "${subnet_name}"
+deployment_mode = "$(hcl_escape "${deployment_mode}")"
+subnet = "$(hcl_escape "${subnet_name}")"
 
-terraform_state_bucket = "${state_bucket_name}"
+terraform_state_bucket = "$(hcl_escape "${state_bucket_name}")"
 
 extra_labels = {
-    creator = "${USER}"
+    creator = "$(hcl_escape "${USER}")"
 }
 TFVARS
 		if [[ ${dns_hostname} ]]; then
-			echo "webserver_hostname = \"${dns_hostname}\"" >>terraform.tfvars
+			echo "webserver_hostname = \"$(hcl_escape "${dns_hostname}")\"" >>terraform.tfvars
 		fi
 		if [[ ${ip_address} ]]; then
-			echo "static_ip = \"${ip_address}\"" >>terraform.tfvars
+			echo "static_ip = \"$(hcl_escape "${ip_address}")\"" >>terraform.tfvars
 		fi
 
 		if [ "${deployment_mode}" == "git" ]; then
 			echo "Will clone cluster-toolkit from github.com/${repo_fork}/cluster-toolkit.git ${repo_branch} branch."
 
 			cat <<-END >>terraform.tfvars
-				repo_fork = "${repo_fork}"
-				repo_branch = "${repo_branch}"
+				repo_fork = "$(hcl_escape "${repo_fork}")"
+				repo_branch = "$(hcl_escape "${repo_branch}")"
 			END
 		fi
 

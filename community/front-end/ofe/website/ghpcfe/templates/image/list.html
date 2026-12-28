@@ -181,7 +181,7 @@ document.addEventListener("DOMContentLoaded", function() {
 
 function refreshImageStatus(imageId) {
   $.ajax({
-    url: '/images/image-status/' + imageId,
+    url: '/images/image-status/' + encodeURIComponent(imageId),
     dataType: 'json',
     success: function(data) {
       // Update the image status on the page

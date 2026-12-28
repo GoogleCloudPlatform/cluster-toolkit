@@ -16,6 +16,7 @@ import logging
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.views import redirect_to_login
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
@@ -490,7 +491,14 @@ class SpackPackageViewSet(viewsets.ViewSet):
 class BackendCustomAppInstall(ClusterAdminRequiredMixin, generic.View):
     """Backend logic to launch a custom app installation"""
 
-    def get(self, request, pk):
+    def handle_no_permission(self):
+        if not self.request.user.is_authenticated:
+            return redirect_to_login(
+                reverse("application-detail", kwargs={"pk": self.kwargs["pk"]})
+            )
+        return super().handle_no_permission()
+
+    def post(self, request, pk):
         app = get_object_or_404(CustomInstallationApplication, pk=pk)
         app.status = "p"
         app.save()
@@ -556,7 +564,14 @@ class BackendCustomAppInstall(ClusterAdminRequiredMixin, generic.View):
 class BackendSpackInstall(ClusterAdminRequiredMixin, generic.View):
     """Backend logic to launch app installation via Spack"""
 
-    def get(self, request, pk):
+    def handle_no_permission(self):
+        if not self.request.user.is_authenticated:
+            return redirect_to_login(
+                reverse("application-detail", kwargs={"pk": self.kwargs["pk"]})
+            )
+        return super().handle_no_permission()
+
+    def post(self, request, pk):
         app = get_object_or_404(SpackApplication, pk=pk)
         app.status = "p"
         app.save()

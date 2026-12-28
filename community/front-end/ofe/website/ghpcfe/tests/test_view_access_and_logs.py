@@ -18,6 +18,7 @@ Importable without Django so root pytest/unittest runs these tests directly.
 """
 
 import ast
+import asyncio
 import importlib.util
 import sys
 import types
@@ -42,6 +43,10 @@ def _package(name, **attrs):
     pkg = _module(name, **attrs)
     pkg.__path__ = []
     return pkg
+
+
+class _PermissionDenied(Exception):
+    pass
 
 
 class _StubLoginRequiredMixin:
@@ -442,7 +447,9 @@ class FilestoreAndFilesystemViewsTests(unittest.TestCase):
             ),
             "django.contrib.auth.views": _module(
                 "django.contrib.auth.views",
-                redirect_to_login=lambda *a, **kw: None,
+                redirect_to_login=lambda target: types.SimpleNamespace(
+                    login_next=target
+                ),
             ),
             "django.http": _module(
                 "django.http",
@@ -730,6 +737,12 @@ class ApplicationViewsTests(unittest.TestCase):
                 "django.contrib.auth.mixins",
                 LoginRequiredMixin=_StubLoginRequiredMixin,
             ),
+            "django.contrib.auth.views": _module(
+                "django.contrib.auth.views",
+                redirect_to_login=lambda target: types.SimpleNamespace(
+                    login_next=target
+                ),
+            ),
             "django.http": _module(
                 "django.http", HttpResponseRedirect=type("HttpResponseRedirect", (), {})
             ),
@@ -931,9 +944,28 @@ class ClusterViewsAccessTests(unittest.TestCase):
             UpdateView=_StubFormView,
             DeleteView=_StubFormView,
         )
+        def _async_wrap(fn, thread_sensitive=True):
+            async def _inner(*a, **kw):
+                return fn(*a, **kw)
+
+            return _inner
+
+        class _FakeBackendAsyncView(_StubView):
+            def __init__(self):
+                self.deny_access = False
+                self.created_tasks = []
+
+            async def test_user_access_to_cluster(self, user, cluster_id):
+                if self.deny_access:
+                    raise _PermissionDenied()
+
+            async def create_task(self, title, *args):
+                self.created_tasks.append((title, args))
+                return types.SimpleNamespace(id=77)
+
         stubs = {
             "asgiref": _package("asgiref"),
-            "asgiref.sync": _module("asgiref.sync", sync_to_async=lambda fn: fn),
+            "asgiref.sync": _module("asgiref.sync", sync_to_async=_async_wrap),
             "rest_framework": _package(
                 "rest_framework",
                 viewsets=_module(
@@ -981,7 +1013,9 @@ class ClusterViewsAccessTests(unittest.TestCase):
             ),
             "django.contrib.auth.views": _module(
                 "django.contrib.auth.views",
-                redirect_to_login=lambda *a, **kw: None,
+                redirect_to_login=lambda target: types.SimpleNamespace(
+                    login_next=target
+                ),
             ),
             "django.core": _package("django.core"),
             "django.core.exceptions": _module(
@@ -992,10 +1026,14 @@ class ClusterViewsAccessTests(unittest.TestCase):
                 "django.http",
                 HttpResponse=_FakeHttpResponse,
                 HttpResponseRedirect=type("HttpResponseRedirect", (), {}),
-                JsonResponse=lambda payload, **kw: types.SimpleNamespace(data=payload),
+                JsonResponse=lambda payload, status=200, **kw: types.SimpleNamespace(
+                    data=payload, status_code=status
+                ),
                 HttpResponseNotFound=type("HttpResponseNotFound", (), {}),
             ),
-            "django.urls": _module("django.urls", reverse=lambda *a, **kw: "/"),
+            "django.urls": _module(
+                "django.urls", reverse=lambda name, **kw: f"/{name}/{kw}"
+            ),
             "django.forms": _module(
                 "django.forms", inlineformset_factory=lambda *a, **kw: None
             ),
@@ -1070,7 +1108,7 @@ class ClusterViewsAccessTests(unittest.TestCase):
             f"{pkg}.views": _package(f"{pkg}.views"),
             f"{pkg}.views.asyncview": _module(
                 f"{pkg}.views.asyncview",
-                BackendAsyncView=type("BackendAsyncView", (_StubView,), {}),
+                BackendAsyncView=_FakeBackendAsyncView,
             ),
             f"{pkg}.views.view_utils": _module(
                 f"{pkg}.views.view_utils",
@@ -1211,26 +1249,41 @@ class ClusterViewsAccessTests(unittest.TestCase):
         _, bad_avail_kw = self.get_object_or_404_calls[-1]
         self.assertEqual(bad_avail_kw, {"pk": -1})
 
-        # BackendAuthUserGCP2.post scopes Task lookup to owner=request.user
-        task_qs = _StubQuerySet()
-        mod.Task.objects.filter = lambda **kw: task_qs.filter(**kw)
-        post_req = types.SimpleNamespace(
-            user=normal,
-            POST={"task_id": "44", "comm_id": "c1", "verify_key": "k1"},
-        )
-        self.get_object_or_404_calls.clear()
-        mod.BackendAuthUserGCP2().post(post_req, pk=9)
-        task_call_qs, task_call_kw = self.get_object_or_404_calls[-1]
-        self.assertEqual(task_call_qs.filters, [{"owner": normal}])
-        self.assertEqual(task_call_kw, {"pk": 44})
+        # Unrouted BackendAuthUserGCP2 has been removed
+        self.assertFalse(hasattr(mod, "BackendAuthUserGCP2"))
 
-        # Non-numeric task_id returns HttpResponseNotFound cleanly
-        bad_post_req = types.SimpleNamespace(
-            user=normal,
-            POST={"task_id": "bad", "comm_id": "c1", "verify_key": "k1"},
+        # BackendAuthUserGCP is POST-only, enforces auth/cluster access, and returns 501
+        self.assertIsNone(getattr(mod.BackendAuthUserGCP, "get", None))
+        self.assertTrue(callable(getattr(mod.BackendAuthUserGCP, "post", None)))
+        mod.Cluster.objects.get = lambda pk=None: types.SimpleNamespace(pk=pk)
+        auth_post = mod.BackendAuthUserGCP()
+
+        anon_auth = asyncio.run(
+            auth_post.post(types.SimpleNamespace(user=anon, POST={}), pk=9)
         )
-        resp = mod.BackendAuthUserGCP2().post(bad_post_req, pk=9)
-        self.assertIsInstance(resp, mod.HttpResponseNotFound)
+        self.assertTrue(anon_auth.login_next.startswith("/user-gcp-auth/"))
+
+        auth_post.deny_access = True
+        with self.assertRaises(_PermissionDenied):
+            asyncio.run(
+                auth_post.post(types.SimpleNamespace(user=normal, POST={}), pk=9)
+            )
+
+        auth_post.deny_access = False
+        normal.username = "normal-user"
+        verify_resp = asyncio.run(
+            auth_post.post(
+                types.SimpleNamespace(user=normal, POST={"verify_key": "abc"}), pk=9
+            )
+        )
+        self.assertEqual(verify_resp.status_code, 501)
+        self.assertEqual(auth_post.created_tasks, [])
+
+        start_resp = asyncio.run(
+            auth_post.post(types.SimpleNamespace(user=normal, POST={}), pk=9)
+        )
+        self.assertEqual(start_resp.status_code, 501)
+        self.assertEqual(auth_post.created_tasks, [])
 
 
 class StreamingFileAndLogTemplatesTests(unittest.TestCase):

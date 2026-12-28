@@ -30,6 +30,7 @@ _STATIC_TAG_RE = re.compile(r"\{%\s*static\s+(['\"])([^'\"]+)\1\s*%\}")
 _FORBIDDEN_REF_RE = re.compile(
     r"\$\.cookie\b|jQuery\.cookie\b|jquery\.cookie\.js|"
     r"js/jquery\.formset\.js|"
+    r"['\"](?:js|css)/jquery-ui\.(?:js|css)|"
     r"['\"]js/bootstrap(?:\.(?:bundle|esm))?(?:\.min)?\.js|"
     r"bootstrap[^\s'\"]*\.map"
 )
@@ -88,6 +89,15 @@ class StaticAssetTemplateTests(unittest.TestCase):
             html = path.read_text(encoding="utf-8")
             with self.subTest(template=str(path.relative_to(TEMPLATES_DIR))):
                 self.assertNotIn("js/cookies.js", html)
+
+
+    def test_vendored_jquery_ui_assets_removed(self):
+        self.assertFalse((STATIC_DIR / "js" / "jquery-ui.js").exists())
+        self.assertFalse((STATIC_DIR / "css" / "jquery-ui.css").exists())
+        self.assertRegex("'js/jquery-ui.js'", _FORBIDDEN_REF_RE)
+        self.assertRegex("'css/jquery-ui.css'", _FORBIDDEN_REF_RE)
+        cdn = "https://code.jquery.com/ui/1.13.2/jquery-ui.min.js"
+        self.assertNotRegex(cdn, _FORBIDDEN_REF_RE)
 
 
 if __name__ == "__main__":

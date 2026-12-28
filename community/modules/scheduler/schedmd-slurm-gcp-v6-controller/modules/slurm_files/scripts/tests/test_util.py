@@ -24,6 +24,7 @@ import util
 from setup import check_slurmdbd_ready, check_sackd_ready
 from util import NodeState, MachineType, AcceleratorInfo, UpcomingMaintenance, InstanceResourceStatus, FutureReservation, ReservationDetails
 from google.api_core.client_options import ClientOptions  # noqa: E402
+import httplib2
 from googleapiclient.errors import HttpError # type: ignore
 from util import NSDict
 
@@ -2352,9 +2353,6 @@ def test_get_metadata_ephemeral_port_exhaustion_does_not_poison_unreachable(mock
 
 
 def test_retry_exception_includes_transient_5xx():
-    import httplib2
-    from googleapiclient.errors import HttpError
-
     json_hdr = {"content-type": "application/json"}
     err_502 = HttpError(httplib2.Response({"status": "502", **json_hdr}), b'{"error":{"message":"Bad Gateway"}}')
     assert util.retry_exception(err_502) is True
@@ -2424,8 +2422,6 @@ def test_ensure_execute_retries_ephemeral_port_exhaustion(mocker):
 
 def test_ensure_execute_retries_socket_timeout_and_raises_on_exhaustion(mocker):
     import socket
-    import httplib2
-    from googleapiclient.errors import HttpError
 
     mock_sleep = mocker.patch("util.sleep")
     mock_warn = mocker.patch.object(util.log, "warning")
@@ -2473,36 +2469,44 @@ def test_ensure_execute_retries_socket_timeout_and_raises_on_exhaustion(mocker):
     assert req_429_fail.execute.call_count == 20
 
 
-def test_batch_execute_caps_transient_retries(mocker):
-    import httplib2
-    from googleapiclient.errors import HttpError
+def _fake_batch_api(mocker, on_exec):
+    """Patch util so that batch_execute talks to a fake compute batch API.
 
-    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
-    exec_calls = 0
-
+    Each batch.execute() calls on_exec(added, callback), where added is the list of
+    (request_id, request) pairs in that batch. Returns the util.sleep mock.
+    """
     def fake_new_batch(callback):
         added = []
         batch = Mock()
         batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
-
-        def do_exec():
-            nonlocal exec_calls
-            exec_calls += 1
-            for rid, _ in added:
-                # Newly pulled wave-2 request fails once on wave 5 then succeeds on wave 6
-                if rid == "late-node" and exec_calls > 5:
-                    callback(rid, {"status": "DONE"}, None)
-                else:
-                    callback(rid, None, err_503)
-
-        batch.execute.side_effect = do_exec
+        batch.execute.side_effect = lambda: on_exec(added, callback)
         return batch
 
     lkp = Mock()
     lkp.compute.new_batch_http_request.side_effect = fake_new_batch
     mocker.patch("util.universe_domain", return_value=util.DEFAULT_UNIVERSE_DOMAIN)
     mocker.patch("util.lookup", return_value=lkp)
-    mock_sleep = mocker.patch("util.sleep")
+    return mocker.patch("util.sleep")
+
+
+def test_batch_execute_caps_transient_retries(mocker):
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    exec_calls = 0
+    node0_calls = 0
+
+    def on_exec_503(added, callback):
+        nonlocal exec_calls, node0_calls
+        exec_calls += 1
+        for rid, _ in added:
+            if rid == "node-0":
+                node0_calls += 1
+            # Newly pulled wave-2 request fails once on wave 5 then succeeds on wave 6
+            if rid == "late-node" and exec_calls > 5:
+                callback(rid, {"status": "DONE"}, None)
+            else:
+                callback(rid, None, err_503)
+
+    mock_sleep = _fake_batch_api(mocker, on_exec_503)
     mocker.patch.object(util, "API_REQ_LIMIT", 1)
     mock_warn = mocker.patch.object(util.log, "warning")
     log_err = Mock()
@@ -2514,6 +2518,7 @@ def test_batch_execute_caps_transient_retries(mocker):
     assert orig_requests == {"node-0": req_bad, "late-node": req_late}
     assert done == {"late-node": {"status": "DONE"}}
     assert failed == {"node-0": (req_bad, err_503)}
+    assert node0_calls == 4  # the first try and 3 retries
     assert exec_calls == 6  # 4 attempts (3 retries) on node-0 + 2 attempts on late-node
     assert log_err.call_count == 1
     assert mock_warn.call_count >= 1
@@ -2524,22 +2529,13 @@ def test_batch_execute_caps_transient_retries(mocker):
     err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
     rl_calls = 0
 
-    def fake_new_batch_429(callback):
-        added = []
-        batch = Mock()
-        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+    def on_exec_429(added, callback):
+        nonlocal rl_calls
+        rl_calls += 1
+        for rid, _ in added:
+            callback(rid, None, err_429)
 
-        def do_exec():
-            nonlocal rl_calls
-            rl_calls += 1
-            for rid, _ in added:
-                callback(rid, None, err_429)
-
-        batch.execute.side_effect = do_exec
-        return batch
-
-    lkp.compute.new_batch_http_request.side_effect = fake_new_batch_429
-    mock_sleep.reset_mock()
+    mock_sleep = _fake_batch_api(mocker, on_exec_429)
     req_rl = Mock()
     done_rl, failed_rl = util.batch_execute({"rl-0": req_rl}, log_err=Mock())
     assert done_rl == {}
@@ -2550,31 +2546,16 @@ def test_batch_execute_caps_transient_retries(mocker):
 
 
 def test_batch_execute_request_with_rate_limit_then_transient_error(mocker):
-    import httplib2
-    from googleapiclient.errors import HttpError
-
     err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
     err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
     answers = [err_429, err_503, None]  # the third try succeeds
 
-    def fake_new_batch(callback):
-        added = []
-        batch = Mock()
-        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+    def on_exec(added, callback):
+        exc = answers.pop(0)
+        for rid, _ in added:
+            callback(rid, None if exc else {"status": "DONE"}, exc)
 
-        def do_exec():
-            exc = answers.pop(0)
-            for rid, _ in added:
-                callback(rid, None if exc else {"status": "DONE"}, exc)
-
-        batch.execute.side_effect = do_exec
-        return batch
-
-    lkp = Mock()
-    lkp.compute.new_batch_http_request.side_effect = fake_new_batch
-    mocker.patch("util.universe_domain", return_value=util.DEFAULT_UNIVERSE_DOMAIN)
-    mocker.patch("util.lookup", return_value=lkp)
-    mock_sleep = mocker.patch("util.sleep")
+    mock_sleep = _fake_batch_api(mocker, on_exec)
     log_err = Mock()
 
     done, failed = util.batch_execute({"node-0": Mock()}, log_err=log_err)
@@ -2591,8 +2572,6 @@ def test_ensure_execute_last_attempt_transient_error_raises_without_sleep(mocker
     """A transient error on the last attempt is raised at once: no retry follows it."""
     import errno
     import socket
-    import httplib2
-    from googleapiclient.errors import HttpError
 
     mock_sleep = mocker.patch("util.sleep")
     err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
@@ -2612,9 +2591,6 @@ def test_ensure_execute_last_attempt_transient_error_raises_without_sleep(mocker
 
 
 def test_ensure_execute_does_not_retry_client_or_capacity_errors(mocker):
-    import httplib2
-    from googleapiclient.errors import HttpError
-
     mock_sleep = mocker.patch("util.sleep")
     json_hdr = {"content-type": "application/json"}
     errors = [
@@ -2635,31 +2611,16 @@ def test_ensure_execute_does_not_retry_client_or_capacity_errors(mocker):
 
 
 def test_batch_execute_failed_batch_keeps_results_of_other_batches(mocker):
-    import httplib2
-    from googleapiclient.errors import HttpError
-
     err_403 = HttpError(httplib2.Response({"status": "403"}), b"Forbidden")
 
-    def fake_new_batch(callback):
-        added = []
-        batch = Mock()
-        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+    def on_exec(added, callback):
+        # 1,001 requests give a batch of 1,000 and a batch of 1; the small one fails as a whole
+        if len(added) == 1:
+            raise err_403
+        for rid, _ in added:
+            callback(rid, {"status": "DONE"}, None)
 
-        def do_exec():
-            # 1,001 requests give a batch of 1,000 and a batch of 1; the small one fails as a whole
-            if len(added) == 1:
-                raise err_403
-            for rid, _ in added:
-                callback(rid, {"status": "DONE"}, None)
-
-        batch.execute.side_effect = do_exec
-        return batch
-
-    lkp = Mock()
-    lkp.compute.new_batch_http_request.side_effect = fake_new_batch
-    mocker.patch("util.universe_domain", return_value=util.DEFAULT_UNIVERSE_DOMAIN)
-    mocker.patch("util.lookup", return_value=lkp)
-    mocker.patch("util.sleep")
+    mock_sleep = _fake_batch_api(mocker, on_exec)
     log_err = Mock()
 
     requests = {f"node-{i}": Mock() for i in range(1001)}
@@ -2668,12 +2629,10 @@ def test_batch_execute_failed_batch_keeps_results_of_other_batches(mocker):
     assert set(done) == {f"node-{i}" for i in range(1000)}
     assert failed == {"node-1000": (requests["node-1000"], err_403)}
     assert log_err.call_count == 1
+    mock_sleep.assert_not_called()  # a 403 is not retried
 
 
 def test_reservation_lookups_retry_via_ensure_execute(mocker):
-    import httplib2
-    from googleapiclient.errors import HttpError
-
     mocker.patch("util.sleep")
     err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
     res_req = Mock()

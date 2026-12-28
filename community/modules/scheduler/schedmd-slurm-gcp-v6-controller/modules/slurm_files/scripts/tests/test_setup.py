@@ -385,26 +385,21 @@ def test_setup_controller_systemd_and_nfsd_ordering(is_primary, tmp_path):
         events.append(f"run:{cmd}")
         return Mock(returncode=0, stdout="")
 
-    with patch.object(setup.util, "lookup", return_value=lkp), \
-         patch.object(setup, "slurmdirs", fake_slurmdirs), \
+    steps = {name: Mock() for name in _CONTROLLER_STEPS}
+    steps.update(
+        slurmdirs=fake_slurmdirs,
+        run=Mock(side_effect=fake_run),
+        widen_event_cluster_nodes=Mock(),
+        configure_controller_systemd_units=Mock(side_effect=lambda: events.append("systemd")),
+        configure_nfs_mountd_port=Mock(side_effect=lambda: events.append("mountd")),
+        configure_nfsd_threads=Mock(side_effect=lambda _lkp: events.append("nfsd")),
+        setup_nfs_exports=Mock(side_effect=lambda: events.append("exports")),
+    )
+    with patch.multiple(setup, **steps), \
+         patch.object(setup.util, "lookup", return_value=lkp), \
          patch.object(setup.util, "chown_slurm"), \
-         patch.object(setup, "install_custom_scripts"), \
          patch.object(setup.conf, "get_generator", return_value=Mock()), \
-         patch.object(setup, "setup_sudoers"), \
-         patch.object(setup, "setup_network_storage"), \
-         patch.object(setup, "setup_jwt_key"), \
-         patch.object(setup, "setup_key"), \
-         patch.object(setup, "run_custom_scripts"), \
-         patch.object(setup, "check_slurmdbd_ready"), \
-         patch.object(setup, "setup_slurm_health_check_service"), \
-         patch.object(setup, "configure_controller_systemd_units", side_effect=lambda: events.append("systemd")), \
-         patch.object(setup, "configure_nfs_mountd_port", side_effect=lambda: events.append("mountd")), \
-         patch.object(setup, "configure_nfsd_threads", side_effect=lambda _lkp: events.append("nfsd")), \
-         patch.object(setup, "setup_nfs_exports", side_effect=lambda: events.append("exports")), \
-         patch.object(setup, "setup_maintenance_script"), \
-         patch.object(setup, "self_report_controller_address"), \
-         patch.object(setup.slurmsync, "sync_instances"), \
-         patch.object(setup, "run", side_effect=fake_run):
+         patch("slurmsync.sync_instances"):
         setup.setup_controller(is_primary=is_primary)
 
     assert events.index("systemd") < events.index("run:systemctl enable slurmdbd")

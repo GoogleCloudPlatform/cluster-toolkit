@@ -675,7 +675,10 @@ class CallerContractTests(unittest.TestCase):
 
     def test_template_caller_uses_post_with_csrf_token(self):
         src = UPDATE_FORM_TEMPLATE_PATH.read_text(encoding="utf-8")
-        self.assertIn("url: '/clusters/partition-delete/' + partitionId", src)
+        self.assertIn(
+            "url: '/clusters/partition-delete/' + encodeURIComponent(partitionId)",
+            src,
+        )
         self.assertIn("type: 'POST'", src)
         self.assertIn("'csrfmiddlewaretoken': '{{ csrf_token }}'", src)
 
