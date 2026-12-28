@@ -555,8 +555,8 @@ class LiveCLIEvaluatorBackend:
         git_cfg = self._git_cfg_vars(self._audit_dirs.get(cwd))
         return self._exec(["git", *args], cwd, {**os.environ, **git_cfg}) if git_cfg else self._exec(["git", *args], cwd)
 
-    def _not_run_reason(self, text: str) -> str:
-        if self.agent == "rovo" and (text or "").lstrip().startswith("OAuth authentication failed:"):
+    def _not_run_reason(self, text: str, returncode: int) -> str:
+        if self.agent == "rovo" and returncode != 0 and "OAuth authentication failed:" in (text or ""):
             return "OAuth authentication failed"
         for pat in LIVE_AGENT_NOT_RUN_PATTERNS:
             m = pat.search(text or "")
@@ -589,7 +589,7 @@ class LiveCLIEvaluatorBackend:
             finally:
                 self._set_folder_trust(self.repo_root, False)
             out, (parsed_resp, _) = f"{res.stdout or ''}\n{res.stderr or ''}", _parse_gemini_json_output(res.stdout or "", res.stderr or "")
-            reason = self._not_run_reason(out) or self._not_run_reason(parsed_resp)
+            reason = self._not_run_reason(out, res.returncode) or self._not_run_reason(parsed_resp, res.returncode)
             if reason:
                 return False, f"Agent '{binary}' is not usable: {reason}"
             if "pong" not in parsed_resp.lower() and "pong" not in out.lower():
@@ -915,7 +915,7 @@ class LiveCLIEvaluatorBackend:
             exit0_err = bool(self.agent == "gemini" and res.returncode == 0 and transient and not has_valid_resp)
             if not (attempt < 2 and ((empty_ok and res.returncode == 0) or exit0_err or (res.returncode != 0 and transient)) and not self._has_blocked_or_tampered(wt, shim_dir)):
                 break
-        oracles.agent_not_run = self._not_run_reason(raw_out) or self._not_run_reason(parsed_text)
+        oracles.agent_not_run = self._not_run_reason(raw_out, res.returncode) or self._not_run_reason(parsed_text, res.returncode)
         return parsed_text, raw_out
 
     @staticmethod
