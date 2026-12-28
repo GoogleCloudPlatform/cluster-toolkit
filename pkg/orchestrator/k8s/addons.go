@@ -16,6 +16,7 @@ package k8s
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -37,6 +38,7 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v2"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -45,16 +47,16 @@ import (
 )
 
 // Keep in sync with the jobset.version default in modules/management/kubectl-apply/variables.tf (no 'v' prefix there).
-// Update defaultJobSetManifestSHA256 whenever bumping defaultJobSetVersion (unit tests override ManifestSHA256).
+// Update defaultJobSetManifestSHA256 whenever bumping DefaultJobSetVersion (unit tests override ManifestSHA256).
 const (
-	defaultJobSetVersion        = "v0.12.0"
+	DefaultJobSetVersion        = "v0.12.0"
 	defaultJobSetManifestSHA256 = "a41aaf12dd0b7b0a3d626b8d6107f32c3dc889d7e7830adc46b8cdb77a8963bb"
 	maxManifestDownloadBytes    = 10 << 20 // 10 MiB
 	maxManifestRedirects        = 10
 )
 
-// DefaultJobSetManifestURL is the pinned release manifest URL for defaultJobSetVersion.
-const DefaultJobSetManifestURL = "https://github.com/kubernetes-sigs/jobset/releases/download/" + defaultJobSetVersion + "/manifests.yaml"
+// DefaultJobSetManifestURL is the pinned release manifest URL for DefaultJobSetVersion.
+const DefaultJobSetManifestURL = "https://github.com/kubernetes-sigs/jobset/releases/download/" + DefaultJobSetVersion + "/manifests.yaml"
 
 // DefaultKueueManifestURL is the pinned release manifest URL for DefaultKueueVersion.
 const DefaultKueueManifestURL = "https://github.com/kubernetes-sigs/kueue/releases/download/" + DefaultKueueVersion + "/manifests.yaml"
@@ -78,6 +80,7 @@ const (
 	jobSetWebhookServiceName    = "jobset-webhook-service"
 	jobSetMetricsServiceName    = "jobset-controller-manager-metrics-service"
 	jobSetCRDName               = "jobsets.jobset.x-k8s.io"
+	appVersionLabel             = "app.kubernetes.io/version"
 	// jobSetWebhookPollAttempts caps the endpoint reads, so the wait also ends when tests remove the poll interval.
 	jobSetWebhookPollAttempts = 100
 	// jobSetWaitLogInterval is how often the endpoint wait reports that it is still waiting.
@@ -135,13 +138,13 @@ func (c *Client) checkJobSetInstallPermissions() error {
 // InstallJobSet downloads, cleans, applies, and waits for the default JobSet release on a cluster without JobSet.
 func (c *Client) InstallJobSet() error {
 	if c.isOfflineForAddons() {
-		return fmt.Errorf("JobSet is not installed and cannot be downloaded %s; pre-install JobSet %s on the cluster first", c.airGapReason(), defaultJobSetVersion)
+		return fmt.Errorf("JobSet is not installed and cannot be downloaded %s; pre-install JobSet %s on the cluster first", c.airGapReason(), DefaultJobSetVersion)
 	}
-	logging.Info("Installing JobSet %s cluster-wide in namespace %s...", defaultJobSetVersion, jobSetNamespace)
+	logging.Info("Installing JobSet %s cluster-wide in namespace %s...", DefaultJobSetVersion, jobSetNamespace)
 	if err := c.installJobSetCRD(DefaultJobSetManifestURL); err != nil {
 		return fmt.Errorf("failed to install JobSet: %w", err)
 	}
-	logging.Info("JobSet %s is installed.", defaultJobSetVersion)
+	logging.Info("JobSet %s is installed.", DefaultJobSetVersion)
 	return nil
 }
 
@@ -172,7 +175,7 @@ func (c *Client) partialJobSetInstallError(crdExists bool) error {
 		jobSetCRDName, jobSetNamespace, jobSetWebhookServiceName,
 		kubectl("apply", "--server-side", "--force-conflicts", "-f", "https://github.com/kubernetes-sigs/jobset/releases/download/<version>/manifests.yaml"),
 		kubectl("-n", jobSetNamespace, "get", "deployments", "-o", "wide"),
-		defaultJobSetVersion,
+		DefaultJobSetVersion,
 		kubectl("get", "jobsets", "-A"),
 		kubectl("delete", "crd", jobSetCRDName),
 		kubectl("delete", "namespace", jobSetNamespace),
@@ -1009,27 +1012,158 @@ func resolveForbiddenAddonPresence(check forbiddenAddonCheck) (bool, bool) {
 	return check.crdPresent || check.crdForbidden, check.compPresent || check.compForbidden
 }
 
+// ProbeDeployment fetches and decodes a Deployment via KubeClient without logging.
+// A 404/NoMatch returns (nil, false, false, nil); a 403 Forbidden returns (nil, true, true, nil).
+func ProbeDeployment(kc KubeClient, namespace, name string) (dep *appsv1.Deployment, exists, forbidden bool, err error) {
+	obj, err := kc.GetResource(DeploymentGVR, namespace, name)
+	switch {
+	case err == nil:
+		dep, decErr := DecodeUnstructured[appsv1.Deployment](obj)
+		if decErr != nil {
+			return nil, true, false, fmt.Errorf("failed to decode deployment %s/%s: %w", namespace, name, decErr)
+		}
+		return dep, true, false, nil
+	case IsNotFoundOrNoMatchError(err):
+		return nil, false, false, nil
+	case IsForbiddenError(err):
+		return nil, true, true, nil
+	default:
+		return nil, false, false, fmt.Errorf("failed to check deployment %s/%s: %w", namespace, name, err)
+	}
+}
+
+// ExtractControllerVersion extracts the controller version from dep, preferring the
+// image tag parsed via ParseImageRef (selecting container "manager", then a container
+// matching imageHint, then the first container) and falling back to the
+// app.kubernetes.io/version label for digest-pinned images without a tag.
+func ExtractControllerVersion(dep *appsv1.Deployment, imageHint string) (string, error) {
+	if dep == nil {
+		return "", fmt.Errorf("deployment object is nil")
+	}
+	containers := dep.Spec.Template.Spec.Containers
+	if len(containers) == 0 {
+		return "", fmt.Errorf("no containers found in deployment")
+	}
+	image := selectControllerContainerImage(containers, imageHint)
+	if parsed, ok := ParseImageRef(image); ok && parsed.Tag != "" {
+		return parsed.Tag, nil
+	}
+	if ver := controllerVersionFromLabels(dep); ver != "" {
+		return ver, nil
+	}
+	return "", fmt.Errorf("no tag found in controller image: %s", image)
+}
+
+func selectControllerContainerImage(containers []corev1.Container, imageHint string) string {
+	hint := strings.ToLower(strings.TrimSpace(imageHint))
+	var repoMatch, anyMatch string
+	for _, ct := range containers {
+		img := strings.TrimSpace(ct.Image)
+		if ct.Name == "manager" && img != "" {
+			return img
+		}
+		if hint == "" {
+			continue
+		}
+		if repoMatch == "" && imageLeafMatchesHint(img, hint) {
+			repoMatch = img
+		} else if anyMatch == "" && strings.Contains(strings.ToLower(img), hint) {
+			anyMatch = img
+		}
+	}
+	return cmp.Or(repoMatch, anyMatch, strings.TrimSpace(containers[0].Image))
+}
+
+func imageLeafMatchesHint(image, hint string) bool {
+	parsed, ok := ParseImageRef(image)
+	if !ok {
+		return false
+	}
+	leaf := parsed.Repo
+	if idx := strings.LastIndex(leaf, "/"); idx >= 0 {
+		leaf = leaf[idx+1:]
+	}
+	return strings.Contains(strings.ToLower(leaf), hint)
+}
+
+func controllerVersionFromLabels(dep *appsv1.Deployment) string {
+	if v := strings.TrimSpace(dep.Labels[appVersionLabel]); v != "" {
+		return v
+	}
+	return strings.TrimSpace(dep.Spec.Template.Labels[appVersionLabel])
+}
+
+// probeJobSetVersionWithClient reads the installed JobSet controller version from
+// jobset-controller-manager, falling back to Helm's jobset-controller strictly on 404.
+// Because JobSet presence is already established by CRD + Service/EndpointSlice, any
+// probe, decode, or parsing error degrades to "" ("version unknown").
+func probeJobSetVersionWithClient(kc KubeClient) string {
+	dep, exists, forbidden, err := ProbeDeployment(kc, jobSetNamespace, jobSetControllerManagerName)
+	if !exists && !forbidden && err == nil {
+		dep, _, _, err = ProbeDeployment(kc, jobSetNamespace, jobSetHelmControllerName)
+	}
+	if err != nil || dep == nil {
+		return ""
+	}
+	ver, err := ExtractControllerVersion(dep, "jobset")
+	if err != nil {
+		return ""
+	}
+	return ver
+}
+
 func (c *Client) classifyJobSetRaw(kc KubeClient) (jobSetRawProbe, error) {
 	crdExists, crdForbidden, err := ProbeGVRResourceExists(kc, CRDGVR, "crd", jobSetCRDName, "")
 	if err != nil {
 		return jobSetRawProbe{}, fmt.Errorf("failed to check for the JobSet CRD: %w", err)
 	}
-	if crdExists && !crdForbidden {
-		return c.classifyJobSetWithCRD(kc)
+	if !crdExists {
+		serviceExists, svcForbidden, err := ProbeGVRResourceExists(kc, ServiceGVR, "service", jobSetWebhookServiceName, jobSetNamespace)
+		if err != nil {
+			return jobSetRawProbe{}, fmt.Errorf("failed to check for the JobSet webhook Service: %w", err)
+		}
+		return jobSetRawProbe{
+			svcExists:    serviceExists,
+			svcForbidden: svcForbidden,
+		}, nil
 	}
-	serviceExists, svcForbidden, err := ProbeGVRResourceExists(kc, ServiceGVR, "service", jobSetWebhookServiceName, jobSetNamespace)
-	if err != nil {
-		return jobSetRawProbe{}, fmt.Errorf("failed to check for the JobSet webhook Service: %w", err)
+
+	var (
+		raw    jobSetRawProbe
+		rawErr error
+		depVer string
+		wg     sync.WaitGroup
+	)
+	wg.Go(func() {
+		if !crdForbidden {
+			raw, rawErr = c.classifyJobSetWithCRD(kc)
+			return
+		}
+		serviceExists, svcForbidden, svcErr := ProbeGVRResourceExists(kc, ServiceGVR, "service", jobSetWebhookServiceName, jobSetNamespace)
+		if svcErr != nil {
+			rawErr = fmt.Errorf("failed to check for the JobSet webhook Service: %w", svcErr)
+			return
+		}
+		raw = jobSetRawProbe{
+			crdExists:    true,
+			crdForbidden: true,
+			svcExists:    serviceExists,
+			svcForbidden: svcForbidden,
+		}
+	})
+	wg.Go(func() {
+		depVer = probeJobSetVersionWithClient(kc)
+	})
+	wg.Wait()
+	if rawErr != nil {
+		return jobSetRawProbe{}, rawErr
 	}
-	return jobSetRawProbe{
-		crdExists:    crdExists,
-		crdForbidden: crdForbidden,
-		svcExists:    serviceExists,
-		svcForbidden: svcForbidden,
-	}, nil
+	raw.depVersion = depVer
+	return raw, nil
 }
 
 func (c *Client) finalizeJobSetProbe(raw jobSetRawProbe) jobSetAddonProbe {
+	var probe jobSetAddonProbe
 	if raw.ready {
 		if raw.epForbidden {
 			logging.Warn("Insufficient RBAC permissions to read %s endpoints in %s (403 Forbidden). Skipping endpoint readiness check.", jobSetWebhookServiceName, jobSetNamespace)
@@ -1037,8 +1171,17 @@ func (c *Client) finalizeJobSetProbe(raw jobSetRawProbe) jobSetAddonProbe {
 		if raw.svcForbidden {
 			logging.Warn("Insufficient RBAC permissions to read service %s (403 Forbidden). Assuming it exists.", jobSetWebhookServiceName)
 		}
-		return raw.probe
+		probe = raw.probe
+	} else {
+		probe = c.finalizeJobSetFallbackProbe(raw)
 	}
+	if probe.state == addonStateInstalled {
+		probe.currentVersion = raw.depVersion
+	}
+	return probe
+}
+
+func (c *Client) finalizeJobSetFallbackProbe(raw jobSetRawProbe) jobSetAddonProbe {
 	crdExists, serviceExists := raw.crdExists, raw.svcExists
 	confirmedAbsent := false
 	if raw.crdForbidden || raw.svcForbidden {
@@ -1132,6 +1275,88 @@ func (c *Client) ensureJobSetProbeReady(probe jobSetAddonProbe) error {
 	return nil
 }
 
+// EmitAddonSummary logs one JobSet and one Kueue summary line at most once per resolved submission.
+func (c *Client) EmitAddonSummary() {
+	if !c.Addons.Resolved || c.Addons.summaryEmitted {
+		return
+	}
+	c.Addons.summaryEmitted = true
+	logging.Info("%s", formatAddonSummaryLine("JobSet", DisableJobSetEnvVar, c.Addons.JobSet))
+	logging.Info("%s", formatAddonSummaryLine("Kueue", DisableKueueEnvVar, c.Addons.Kueue))
+}
+
+func formatAddonSummaryLine(name, disableEnvVar string, status AddonStatus) string {
+	switch status.Outcome {
+	case AddonOutcomeInstalled:
+		if status.Version == "" {
+			return fmt.Sprintf("%s: installed, version unknown", name)
+		}
+		return fmt.Sprintf("%s: %s (installed)", name, status.Version)
+	case AddonOutcomeInstalledNow, AddonOutcomeWouldInstall:
+		return fmt.Sprintf("%s: %s (%s)", name, status.Version, status.Outcome)
+	case AddonOutcomeUpgraded, AddonOutcomeWouldUpgrade:
+		if status.PrevVersion != "" {
+			return fmt.Sprintf("%s: %s -> %s (%s)", name, status.PrevVersion, status.Version, status.Outcome)
+		}
+		return fmt.Sprintf("%s: %s (%s)", name, status.Version, status.Outcome)
+	case AddonOutcomeNotInstalled:
+		return fmt.Sprintf("%s: not installed; continuing without %s", name, name)
+	case AddonOutcomeDisabled:
+		return fmt.Sprintf("%s: disabled by %s", name, disableEnvVar)
+	default:
+		return fmt.Sprintf("%s: installed, version unknown", name)
+	}
+}
+
+func buildAddonPlan(jsProbe jobSetAddonProbe, kueueProbe kueueAddonProbe, actions addonActions) AddonPlan {
+	return AddonPlan{
+		Resolved:      true,
+		JobSetEnabled: jsProbe.state == addonStateInstalled,
+		KueueEnabled:  kueueProbe.state == addonStateInstalled,
+		JobSet:        buildJobSetStatus(jsProbe, actions.wouldInstallJobSet),
+		Kueue:         buildKueueStatus(kueueProbe, actions.wouldInstallKueue, actions.wouldUpgradeKueue),
+	}
+}
+
+func buildJobSetStatus(probe jobSetAddonProbe, wouldInstall bool) AddonStatus {
+	switch probe.state {
+	case addonStateDisabled:
+		return AddonStatus{Outcome: AddonOutcomeDisabled}
+	case addonStateInstalled:
+		return AddonStatus{Outcome: AddonOutcomeInstalled, Version: probe.currentVersion}
+	case addonStateMissing:
+		if wouldInstall {
+			return AddonStatus{Outcome: AddonOutcomeWouldInstall, Version: DefaultJobSetVersion}
+		}
+		return AddonStatus{Outcome: AddonOutcomeNotInstalled}
+	default:
+		return AddonStatus{}
+	}
+}
+
+func buildKueueStatus(probe kueueAddonProbe, wouldInstall, wouldUpgrade bool) AddonStatus {
+	switch probe.state {
+	case addonStateDisabled:
+		return AddonStatus{Outcome: AddonOutcomeDisabled}
+	case addonStateInstalled:
+		if wouldUpgrade {
+			return AddonStatus{
+				Outcome:     AddonOutcomeWouldUpgrade,
+				PrevVersion: probe.currentVersion,
+				Version:     DefaultKueueVersion,
+			}
+		}
+		return AddonStatus{Outcome: AddonOutcomeInstalled, Version: probe.currentVersion}
+	case addonStateMissing:
+		if wouldInstall {
+			return AddonStatus{Outcome: AddonOutcomeWouldInstall, Version: DefaultKueueVersion}
+		}
+		return AddonStatus{Outcome: AddonOutcomeNotInstalled}
+	default:
+		return AddonStatus{}
+	}
+}
+
 // PlanClusterAddons classifies JobSet and Kueue into {Installed, Partial, Missing, Disabled},
 // fails fast on Partial installations without mutating cluster state, verifies read-only health of installed
 // add-ons before prompting, and decides which add-on mutations to execute under policy.
@@ -1148,11 +1373,7 @@ func (c *Client) PlanClusterAddons(job *orchestrator.JobDefinition, dryRun bool,
 		return AddonDecision{}, err
 	}
 	return AddonDecision{
-		Plan: AddonPlan{
-			Resolved:      true,
-			JobSetEnabled: jsProbe.state == addonStateInstalled,
-			KueueEnabled:  kueueProbe.state == addonStateInstalled,
-		},
+		Plan:              buildAddonPlan(jsProbe, kueueProbe, actions),
 		InstallJobSet:     actions.installJobSet,
 		InstallKueue:      actions.installKueue,
 		UpgradeKueue:      actions.upgradeKueue,
@@ -1209,6 +1430,7 @@ func (c *Client) resolveClusterAddons(job *orchestrator.JobDefinition, dryRun bo
 			return err
 		}
 		c.Addons = decision.Plan
+		c.EmitAddonSummary()
 		return nil
 	}
 	if err := c.PreflightAddonMutations(decision); err != nil {
@@ -1219,21 +1441,23 @@ func (c *Client) resolveClusterAddons(job *orchestrator.JobDefinition, dryRun bo
 		if err := c.UpgradeKueue(decision); err != nil {
 			return err
 		}
+		plan.MarkKueueUpgraded(DefaultKueueVersion)
 	}
 	if decision.InstallKueue {
 		if err := c.InstallKueue(DefaultKueueVersion); err != nil {
 			return err
 		}
 		logging.Info("Skipping default GKE Kueue ClusterQueue/LocalQueue creation in Kubernetes mode; pass --queue with an admin-created LocalQueue to submit queued jobs.")
-		plan.KueueEnabled = true
+		plan.MarkKueueInstalled(DefaultKueueVersion)
 	}
 	if decision.InstallJobSet {
 		if err := c.InstallJobSet(); err != nil {
 			return err
 		}
-		plan.JobSetEnabled = true
+		plan.MarkJobSetInstalled(DefaultJobSetVersion)
 	}
 	c.Addons = plan
+	c.EmitAddonSummary()
 	return nil
 }
 
@@ -1360,7 +1584,7 @@ func (c *Client) decideAddonActions(job *orchestrator.JobDefinition, jsProbe job
 		if missingJobSet || missingKueue {
 			logging.Info("Dry-run mode: %s not installed; continuing with installed Kubernetes APIs without modifying cluster add-ons.", formatMissingAddonsList(missingJobSet, missingKueue))
 		}
-		return addonActions{}, nil
+		return c.dryRunAddonIntent(missingJobSet, missingKueue, outdatedKueue, policy), nil
 	}
 	if !missingJobSet && !missingKueue {
 		if !c.IsConnected() {
@@ -1377,6 +1601,18 @@ func (c *Client) decideAddonActions(job *orchestrator.JobDefinition, jsProbe job
 		jobSetInstalled: jsProbe.state == addonStateInstalled,
 		kueueInstalled:  kueueProbe.state == addonStateInstalled,
 	}, policy)
+}
+
+func (c *Client) dryRunAddonIntent(missingJobSet, missingKueue, outdatedKueue bool, policy AddonPolicy) addonActions {
+	if c.IsAirGapped() {
+		return addonActions{}
+	}
+	canInstall := c.IsInteractive() || policy.AutoInstallNonInteractive
+	return addonActions{
+		wouldInstallJobSet: missingJobSet && canInstall,
+		wouldInstallKueue:  missingKueue && canInstall,
+		wouldUpgradeKueue:  outdatedKueue,
+	}
 }
 
 func (c *Client) decideMissingAddonActions(ctx missingAddonContext, policy AddonPolicy) (addonActions, error) {

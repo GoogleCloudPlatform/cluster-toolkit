@@ -385,7 +385,7 @@ func (g *GKEOrchestrator) initializeJobSubmission(job *orchestrator.JobDefinitio
 		if err := g.validateClusterState(job); err != nil {
 			return err
 		}
-	} else if g.client.IsEnvTruthy(k8s.DisableJobSetEnvVar) || g.client.IsEnvTruthy(k8s.DisableKueueEnvVar) || g.client.IsAirGapped() {
+	} else {
 		if err := g.resolveClusterAddons(job, true); err != nil {
 			return err
 		}

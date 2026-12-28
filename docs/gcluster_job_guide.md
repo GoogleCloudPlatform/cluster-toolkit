@@ -52,7 +52,7 @@ If you use `--build-context` to build images on-the-fly:
 
 ### Optional Add-On Adaptation (`JobSet` & `Kueue`)
 
-Before live submission (not bypassed by `--skip-prereqs`), `gcluster` classifies `JobSet` and `Kueue` once as `Installed`, `Partial` (fails fast without modifying the cluster), `Missing`, or `Disabled` (via `GCLUSTER_DISABLE_JOBSET` / `GCLUSTER_DISABLE_KUEUE`). When an add-on is `Missing`:
+Before submission (including `--dry-run-out`, not bypassed by `--skip-prereqs`), `gcluster` classifies `JobSet` and `Kueue` once as `Installed`, `Partial` (fails fast without modifying the cluster), `Missing`, or `Disabled` (via `GCLUSTER_DISABLE_JOBSET` / `GCLUSTER_DISABLE_KUEUE`). When an add-on is `Missing`:
 
 * **On `tpu-slice` clusters:** For TPU/slice workloads, missing `Kueue` continues silently without Kueue (native slice scheduling handles queueing); CPU and GPU workloads follow the standard missing-add-on flow.
 * **Connected and interactive (TTY):** Displays a single 3-way prompt (`[1]` Install from GitHub, `[2]` Continue with installed APIs, `[3]` Cancel).
@@ -63,7 +63,7 @@ Before live submission (not bypassed by `--skip-prereqs`), `gcluster` classifies
   * **Dynamic provisioning (`JobSet`):** TPU workloads require `--topology` (or a chip-count `--compute-type` shorthand) to provision fresh slices dynamically. Generated manifests emit `tpu.google.com/slice-prefix` on `JobSet.metadata.labels` (with `--name` capped at 28 characters, within the controller's 35-character `slice-prefix` limit), Job and pod template labels (`tpu.google.com/type`, `tpu.google.com/topology`), `schedulerName: slice-scheduler` (unless `--gke-scheduler` is passed), multi-slice gang annotations (`tpu.google.com/num-slices`, `tpu.google.com/slice-group-name` when `--num-slices > 1`), and `containerPort: 8471` (`tpu-comm`), while omitting `nodeSelector[tpu.google.com/slice-name]`.
   * **Static slice reuse:** Pass `--node-constraint tpu.google.com/slice-name=<slice>` (or `slice-a|slice-b` for multi-slice) to target existing `READY` slices instead of provisioning fresh ones.
   * **Diagnostics & teardown:** `gcluster job inspect` and `gcluster job logs` report `Slice` readiness (including capacity/gang waits when `spec.partitionIds` is empty) and `Slice` events, and `gcluster job cancel` waits up to `120s` for dynamically provisioned slices to finish tearing down.
-* **`--dry-run-out`:** In `k8s` mode, always adapts to currently installed APIs without modifying the cluster. In `gke` mode, renders standard `JobSet` manifests without probing cluster add-ons unless `GCLUSTER_DISABLE_JOBSET`, `GCLUSTER_DISABLE_KUEUE`, or `GCLUSTER_AIR_GAPPED=true` is set, in which case `gcluster` inspects installed add-ons read-only and adapts the rendered manifest without modifying the cluster.
+* **`--dry-run-out`:** In both `gke` and `k8s` modes, probes cluster add-ons read-only (logging installed versions and any `would install` or `would upgrade` actions) and adapts the rendered manifest to currently installed APIs without modifying the cluster.
 
 ### Confirmation Prompts
 

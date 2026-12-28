@@ -808,10 +808,57 @@ const (
 	ProbeUnknown
 )
 
+// AddonOutcome describes the per-submission lifecycle outcome of an optional cluster add-on
+// (JobSet or Kueue) for consistent summary logging and downstream telemetry.
+type AddonOutcome string
+
+const (
+	AddonOutcomeUnknown      AddonOutcome = ""
+	AddonOutcomeInstalled    AddonOutcome = "installed"
+	AddonOutcomeInstalledNow AddonOutcome = "installed now"
+	AddonOutcomeUpgraded     AddonOutcome = "upgraded"
+	AddonOutcomeWouldInstall AddonOutcome = "would install"
+	AddonOutcomeWouldUpgrade AddonOutcome = "would upgrade"
+	AddonOutcomeNotInstalled AddonOutcome = "not installed"
+	AddonOutcomeDisabled     AddonOutcome = "disabled"
+)
+
+// AddonStatus holds the value-comparable resolved outcome and version metadata for one add-on.
+type AddonStatus struct {
+	Outcome     AddonOutcome
+	Version     string
+	PrevVersion string
+}
+
 type AddonPlan struct {
-	Resolved      bool
-	JobSetEnabled bool
-	KueueEnabled  bool
+	Resolved       bool
+	JobSetEnabled  bool
+	KueueEnabled   bool
+	JobSet         AddonStatus
+	Kueue          AddonStatus
+	summaryEmitted bool
+}
+
+// MarkJobSetInstalled records that JobSet was installed during the current submission.
+func (p *AddonPlan) MarkJobSetInstalled(version string) {
+	p.JobSetEnabled = true
+	p.JobSet = AddonStatus{Outcome: AddonOutcomeInstalledNow, Version: version}
+}
+
+// MarkKueueInstalled records that Kueue was installed during the current submission.
+func (p *AddonPlan) MarkKueueInstalled(version string) {
+	p.KueueEnabled = true
+	p.Kueue = AddonStatus{Outcome: AddonOutcomeInstalledNow, Version: version}
+}
+
+// MarkKueueUpgraded records that an existing Kueue deployment was upgraded during the current submission.
+func (p *AddonPlan) MarkKueueUpgraded(targetVersion string) {
+	p.KueueEnabled = true
+	p.Kueue = AddonStatus{
+		Outcome:     AddonOutcomeUpgraded,
+		PrevVersion: p.Kueue.Version,
+		Version:     targetVersion,
+	}
 }
 
 // ConnectivityChecker holds injectable environment and GitHub reachability probe hooks.
@@ -1045,11 +1092,12 @@ const (
 )
 
 type jobSetAddonProbe struct {
-	state     addonState
-	crdExists bool
-	epReady   bool
-	epErr     error
-	checkedEP bool
+	state          addonState
+	crdExists      bool
+	epReady        bool
+	epErr          error
+	checkedEP      bool
+	currentVersion string
 }
 
 type kueueAddonProbe struct {
@@ -1068,6 +1116,7 @@ type jobSetRawProbe struct {
 	svcExists    bool
 	svcForbidden bool
 	epForbidden  bool
+	depVersion   string
 }
 
 type kueueRawProbe struct {
@@ -1079,9 +1128,12 @@ type kueueRawProbe struct {
 }
 
 type addonActions struct {
-	installJobSet bool
-	installKueue  bool
-	upgradeKueue  bool
+	installJobSet      bool
+	installKueue       bool
+	upgradeKueue       bool
+	wouldInstallJobSet bool
+	wouldInstallKueue  bool
+	wouldUpgradeKueue  bool
 }
 
 type forbiddenAddonCheck struct {

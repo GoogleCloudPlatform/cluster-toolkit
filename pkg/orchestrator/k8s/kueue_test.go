@@ -1006,7 +1006,7 @@ func TestGetKueueDeployment_InvalidJSON(t *testing.T) {
 	if !exists {
 		t.Errorf("expected exists=true when deployment read succeeded with malformed schema")
 	}
-	if !strings.Contains(err.Error(), "failed to decode kueue deployment") {
+	if !strings.Contains(err.Error(), "failed to decode deployment kueue-system/kueue-controller-manager") {
 		t.Errorf("expected decode error message, got: %v", err)
 	}
 }
@@ -1238,9 +1238,9 @@ func TestGetKueueVersion_ImageRefFormats(t *testing.T) {
 		wantErr string
 	}{
 		{name: "registry with port, tag, and digest", image: "localhost:5000/kueue/kueue:v0.16.1@sha256:abcdef", want: "v0.16.1"},
-		{name: "registry with port and no tag", image: "localhost:5000/kueue/kueue", wantErr: "no tag found in Kueue image"},
-		{name: "trailing colon empty tag", image: "registry.k8s.io/kueue/kueue:", wantErr: "no tag found in Kueue image"},
-		{name: "digest only", image: "registry.k8s.io/kueue/kueue@sha256:abcdef", wantErr: "no tag found in Kueue image"},
+		{name: "registry with port and no tag", image: "localhost:5000/kueue/kueue", wantErr: "no tag found in controller image"},
+		{name: "trailing colon empty tag", image: "registry.k8s.io/kueue/kueue:", wantErr: "no tag found in controller image"},
+		{name: "digest only", image: "registry.k8s.io/kueue/kueue@sha256:abcdef", wantErr: "no tag found in controller image"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

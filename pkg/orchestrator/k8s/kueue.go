@@ -909,47 +909,12 @@ func (c *Client) verifyKueueWebhookReady(dep *appsv1.Deployment, depForbidden bo
 }
 
 func probeKueueDeploymentWithClient(kc KubeClient) (*appsv1.Deployment, bool, bool, error) {
-	obj, err := kc.GetResource(DeploymentGVR, kueueNamespace, kueueControllerDeployment)
-	switch {
-	case err == nil:
-		dep, decErr := DecodeUnstructured[appsv1.Deployment](obj)
-		if decErr != nil {
-			return nil, true, false, fmt.Errorf("failed to decode kueue deployment: %w", decErr)
-		}
-		return dep, true, false, nil
-	case IsNotFoundOrNoMatchError(err):
-		return nil, false, false, nil
-	case IsForbiddenError(err):
-		return nil, true, true, nil
-	default:
-		return nil, false, false, fmt.Errorf("failed to check for Kueue deployment: %w", err)
-	}
+	return ProbeDeployment(kc, kueueNamespace, kueueControllerDeployment)
 }
 
 // getKueueVersion extracts the deployed version of the Kueue controller from its Deployment object.
 func getKueueVersion(dep *appsv1.Deployment) (string, error) {
-	if dep == nil {
-		return "", fmt.Errorf("kueue deployment object is nil")
-	}
-	containers := dep.Spec.Template.Spec.Containers
-	if len(containers) == 0 {
-		return "", fmt.Errorf("no containers found in Kueue deployment")
-	}
-	image := strings.TrimSpace(containers[0].Image)
-	for _, ct := range containers {
-		if ct.Name == "manager" {
-			image = strings.TrimSpace(ct.Image)
-			break
-		}
-		if strings.Contains(ct.Image, "kueue") {
-			image = strings.TrimSpace(ct.Image)
-		}
-	}
-	parsed, ok := ParseImageRef(image)
-	if !ok || parsed.Tag == "" {
-		return "", fmt.Errorf("no tag found in Kueue image: %s", image)
-	}
-	return parsed.Tag, nil
+	return ExtractControllerVersion(dep, "kueue")
 }
 
 func isVersionBelow(current, target string) bool {
