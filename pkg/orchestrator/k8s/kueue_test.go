@@ -1451,6 +1451,7 @@ func assertAirGapFastFailBeforeRBAC(t *testing.T) {
 	}
 
 	airGapKC := &k8stest.MockKubeClient{}
+	mockExec := k8stest.NewMockExecutor(nil)
 	airGapOrc := newTestClient(func(o *Client) {
 		o.KubeContext = "gke-ctx"
 		o.KubeClient = airGapKC
@@ -1460,11 +1461,7 @@ func assertAirGapFastFailBeforeRBAC(t *testing.T) {
 				return nil, errors.New("forbidden outbound HTTP")
 			},
 		}
-		o.Executor = &k8stest.FuncExecutor{
-			ExecuteFunc: func(name string, args ...string) shell.CommandResult {
-				return shell.CommandResult{ExitCode: 0}
-			},
-		}
+		o.Executor = mockExec
 	})
 	if err := airGapOrc.InstallJobSet(); err == nil || !strings.Contains(err.Error(), shell.AirGappedEnvVar) {
 		t.Fatalf("installJobSetOnFreshCluster(air-gapped) = %v, want %s error", err, shell.AirGappedEnvVar)
@@ -1472,8 +1469,8 @@ func assertAirGapFastFailBeforeRBAC(t *testing.T) {
 	if err := airGapOrc.InstallKueue("v0.15.2"); err == nil || !strings.Contains(err.Error(), shell.AirGappedEnvVar) {
 		t.Fatalf("installKueueOnFreshCluster(air-gapped) = %v, want %s error", err, shell.AirGappedEnvVar)
 	}
-	if len(airGapKC.AccessChecks) != 0 || promptCalled {
-		t.Fatalf("air-gapped installation ran accessChecks=%v prompt=%v, want none and false", airGapKC.AccessChecks, promptCalled)
+	if len(airGapKC.AccessChecks) != 0 || len(mockExec.Calls) != 0 || promptCalled {
+		t.Fatalf("air-gapped installation ran accessChecks=%v execCalls=%v prompt=%v, want none and false", airGapKC.AccessChecks, mockExec.Calls, promptCalled)
 	}
 }
 
@@ -1900,8 +1897,8 @@ func TestKueueTolerationsAndWebhookPerms(t *testing.T) {
 			t.Errorf("non-Kueue Deployment must not receive toleration %q:\n%s", want, docs[1])
 		}
 	}
-	if !slices.Contains(addonInstallPermissionChecks, permissionCheck{"create", "mutatingwebhookconfigurations.admissionregistration.k8s.io"}) ||
-		!slices.Contains(addonInstallPermissionChecks, permissionCheck{"create", "validatingwebhookconfigurations.admissionregistration.k8s.io"}) {
+	if !slices.Contains(addonInstallPermissionChecks, permissionCheck{verb: "create", gr: schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "mutatingwebhookconfigurations"}}) ||
+		!slices.Contains(addonInstallPermissionChecks, permissionCheck{verb: "create", gr: schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingwebhookconfigurations"}}) {
 		t.Errorf("addonInstallPermissionChecks missing webhook create checks: %+v", addonInstallPermissionChecks)
 	}
 	if wrapped := WrapKueueApplyError("localqueue", KueueAPIVersion, errors.New(`no matches for kind "LocalQueue" in version "kueue.x-k8s.io/v1beta2"`)); !strings.Contains(wrapped.Error(), "--queue") || !strings.Contains(wrapped.Error(), DisableKueueEnvVar) {

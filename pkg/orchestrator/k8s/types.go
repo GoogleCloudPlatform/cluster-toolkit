@@ -1038,8 +1038,8 @@ type existingGatewayPV struct {
 
 // permissionCheck is one cluster-scoped RBAC SelfSubjectAccessReview query.
 type permissionCheck struct {
-	verb     string
-	resource string
+	verb string
+	gr   schema.GroupResource
 }
 
 // addonState represents the 3-state classification of an optional Kubernetes workload add-on (JobSet or Kueue),

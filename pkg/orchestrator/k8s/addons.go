@@ -102,12 +102,12 @@ var errEndpointsUnreadable = errors.New("endpoints could not be read")
 
 // addonInstallPermissionChecks are the cluster-scoped RBAC permissions required to install JobSet or Kueue.
 var addonInstallPermissionChecks = []permissionCheck{
-	{"create", "namespaces"},
-	{"create", "customresourcedefinitions.apiextensions.k8s.io"},
-	{"create", "clusterroles.rbac.authorization.k8s.io"},
-	{"create", "clusterrolebindings.rbac.authorization.k8s.io"},
-	{"create", "mutatingwebhookconfigurations.admissionregistration.k8s.io"},
-	{"create", "validatingwebhookconfigurations.admissionregistration.k8s.io"},
+	{verb: "create", gr: schema.GroupResource{Resource: "namespaces"}},
+	{verb: "create", gr: schema.GroupResource{Group: "apiextensions.k8s.io", Resource: "customresourcedefinitions"}},
+	{verb: "create", gr: schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "clusterroles"}},
+	{verb: "create", gr: schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "clusterrolebindings"}},
+	{verb: "create", gr: schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "mutatingwebhookconfigurations"}},
+	{verb: "create", gr: schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingwebhookconfigurations"}},
 }
 
 // jobSetObjectsWithSelectors are the controller Deployments and Services in jobset-system whose
@@ -475,13 +475,12 @@ func (c *Client) missingPermissions(checks []permissionCheck) ([]string, error) 
 	}
 	var missing []string
 	for _, chk := range checks {
-		resource, group, _ := strings.Cut(chk.resource, ".")
-		allowed, err := kc.CheckAccess(context.Background(), chk.verb, group, resource, "")
+		allowed, err := kc.CheckAccess(context.Background(), chk.verb, chk.gr.Group, chk.gr.Resource, "")
 		if err != nil {
-			return nil, fmt.Errorf("failed to check permission '%s %s': %w", chk.verb, chk.resource, err)
+			return nil, fmt.Errorf("failed to check permission '%s %s': %w", chk.verb, chk.gr.String(), err)
 		}
 		if !allowed {
-			missing = append(missing, fmt.Sprintf("'%s %s'", chk.verb, chk.resource))
+			missing = append(missing, fmt.Sprintf("'%s %s'", chk.verb, chk.gr.String()))
 		}
 	}
 	return missing, nil

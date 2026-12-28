@@ -57,11 +57,6 @@ var (
 	tfVersionFunc      = shell.TfVersion
 )
 
-func lazyTfVersion() string {
-	v, _ := tfVersionFunc()
-	return v
-}
-
 var (
 	annotation = make(map[string]string)
 	rootCmd    = &cobra.Command{
@@ -80,7 +75,10 @@ Source code and documentation are available at: https://github.com/GoogleCloudPl
 )
 
 func init() {
-	cobra.AddTemplateFunc("tfVersion", lazyTfVersion)
+	cobra.AddTemplateFunc("tfVersion", func() string {
+		v, _ := tfVersionFunc()
+		return v
+	})
 	addDependenciesFlags(rootCmd.PersistentFlags())
 	addColorFlag(rootCmd.PersistentFlags())
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
