@@ -149,7 +149,7 @@ gcloud storage buckets add-iam-policy-binding gs://WORKLOAD_BUCKET \
 
 Target each role using `user-queue` (created in `user_namespace`) and its node selector so Kueue admits workloads to the intended `ResourceFlavor` (an unconstrained TPU job matches `trainer-flavor` first):
 
-* **Kubernetes manifests:** set the label `kueue.x-k8s.io/queue-name: user-queue` and the matching `nodeSelector`.
+* **Kubernetes manifests:** set the label `kueue.x-k8s.io/queue-name: user-queue` and the matching `nodeSelector`. For a sample with one trainer job and one rollout job, see [`kueue-job-sample.yaml`](kueue-job-sample.yaml). If you changed `user_namespace`, set the same namespace on both jobs.
 * **`gcluster job submit`:** pass `--queue user-queue` and `--node-constraint KEY=VALUE`. TPU 7x jobs also need `--topology`, for example `--topology 2x2x1`.
 
 Role-to-label mapping:

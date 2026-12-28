@@ -182,6 +182,7 @@ while [ "$JNUM" -gt 0 ]; do
 	JNUM=$(jobs | wc -l)
 done
 
+run_test "examples/gke-rl-tpu/gke-rl-tpu.yaml" "examples/gke-rl-tpu/gke-rl-tpu-deployment.yaml" "region=us-central1,zone=us-central1-c"
 run_test "examples/science/af3-slurm/af3-slurm.yaml" "examples/science/af3-slurm/af3-slurm-deployment.yaml"
 run_test "community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/blueprint.yaml" "community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/deployment.yaml"
 

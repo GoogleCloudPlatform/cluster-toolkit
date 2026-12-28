@@ -1655,7 +1655,7 @@ blueprints:
   blueprint_name: gke-rl-tpu
   scheduler: gke
   description: "This blueprint creates a GKE cluster for distributed reinforcement learning (RL) on Cloud TPU, with separate TPU node pools and Kueue quotas for the trainer and rollout workers, and a shared CPU node pool for the orchestrator and..."
-  machine_types: [tpu7x-standard-4t, n4-highmem-80]
+  machine_types: [tpu7x-standard-4t]
   accelerators: [tpu-7x]
   workloads: [ml-training, ml-inference]
   required_services: [compute.googleapis.com, container.googleapis.com, iam.googleapis.com]
