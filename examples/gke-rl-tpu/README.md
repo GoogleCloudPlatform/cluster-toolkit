@@ -274,7 +274,6 @@ To change these settings, uncomment them in `gke-rl-tpu-deployment.yaml`:
 * `sandbox_worker_disk_size_gb`: the boot disk size in GB for each `sandbox-np` node.
 * `sandbox_worker_min_nodes`: the minimum node count for the `sandbox-np` autoscaler.
 * `sandbox_worker_max_nodes`: the maximum node count for the `sandbox-np` autoscaler.
-* `sandbox_worker_max_pods_per_node`: the maximum pods scheduled on each `sandbox-np` node.
 
 > **Note:** Match disk types to the machine family (`hyperdisk-balanced` for N4 and C4; `pd-balanced` or `pd-ssd` for N2, N2D, and E2). Make sure that your regional CPU quota covers both sandbox node pools.
 

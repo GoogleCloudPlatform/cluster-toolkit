@@ -76,7 +76,6 @@ vars:
   sandbox_worker_disk_size_gb: 200
   sandbox_worker_min_nodes: 0
   sandbox_worker_max_nodes: 20
-  sandbox_worker_max_pods_per_node: 110
 
 deployment_groups:
 - group: primary
@@ -278,7 +277,6 @@ deployment_groups:
       enable_gcfs: true
       auto_upgrade: true
       zones: [$(vars.zone)]
-      max_pods_per_node: $(vars.sandbox_worker_max_pods_per_node)
       autoscaling_total_min_nodes: $(vars.sandbox_worker_min_nodes)
       autoscaling_total_max_nodes: $(vars.sandbox_worker_max_nodes)
       service_account_scopes:

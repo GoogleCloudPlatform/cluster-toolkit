@@ -1683,7 +1683,6 @@ blueprints:
     sandbox_worker_disk_type: hyperdisk-balanced
     sandbox_worker_machine_type: n4-standard-32
     sandbox_worker_max_nodes: 20
-    sandbox_worker_max_pods_per_node: 110
     sandbox_worker_min_nodes: 0
     system_node_pool_machine_type: n2d-standard-8
     trainer_machine_type: tpu7x-standard-4t
@@ -1730,7 +1729,7 @@ blueprints:
   - id: sandbox-worker-pool
     source: modules/compute/gke-node-pool
     use: [gke-rl-cluster, node_pool_service_account]
-    settings: [auto_upgrade, autoscaling_total_max_nodes, autoscaling_total_min_nodes, disk_size_gb, disk_type, enable_gcfs, kubernetes_labels, machine_type, max_pods_per_node, name, num_node_pools, num_slices, service_account_scopes, taints, threads_per_core, zones]
+    settings: [auto_upgrade, autoscaling_total_max_nodes, autoscaling_total_min_nodes, disk_size_gb, disk_type, enable_gcfs, kubernetes_labels, machine_type, name, num_node_pools, num_slices, service_account_scopes, taints, threads_per_core, zones]
   - id: workload-manager-install
     source: modules/management/kubectl-apply
     use: [gke-rl-cluster]
