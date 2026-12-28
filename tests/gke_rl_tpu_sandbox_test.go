@@ -117,7 +117,7 @@ func TestGKENodePoolTaintsWithNoPools(t *testing.T) {
 func TestGKERLTPUSandboxManifests(t *testing.T) {
 	rendered, err := renderTemplateFile("../examples/gke-rl-tpu/sandbox-rbac.yaml.tftpl", cty.ObjectVal(map[string]cty.Value{
 		"sandbox_namespace": cty.StringVal("rl-sandboxes"), "workload_namespace": cty.StringVal("rl"),
-		"workload_identity_sa": cty.StringVal("rl-workload-sa"), "node_cidr": cty.StringVal("192.168.0.0/18"),
+		"workload_identity_sa": cty.StringVal("workload-identity-k8s-sa"), "node_cidr": cty.StringVal("192.168.0.0/18"),
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestGKERLTPUSandboxManifests(t *testing.T) {
 		t.Error("the sandbox namespace is not created")
 	}
 
-	wantSubjects := []any{map[string]any{"kind": "ServiceAccount", "name": "rl-workload-sa", "namespace": "rl"}}
+	wantSubjects := []any{map[string]any{"kind": "ServiceAccount", "name": "workload-identity-k8s-sa", "namespace": "rl"}}
 	if got := docs["RoleBinding/sandbox-workload-binding"]["subjects"]; !reflect.DeepEqual(got, wantSubjects) {
 		t.Errorf("RoleBinding subjects = %#v, want %#v", got, wantSubjects)
 	}

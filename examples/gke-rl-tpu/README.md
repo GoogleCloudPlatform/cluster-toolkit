@@ -201,10 +201,10 @@ This adds:
 * **Worker node pool (`sandbox-np`):** autoscaled CPU nodes that run the sandboxes. Kueue ignores the `rl-sandboxes` namespace, so sandboxes don't use Kueue quota.
 * **Agent Sandbox:** the controller and resource types, installed from the project's [release manifest](https://github.com/kubernetes-sigs/agent-sandbox/releases).
 * **Access rules:** the permissions and network policies in [`sandbox-rbac.yaml.tftpl`](sandbox-rbac.yaml.tftpl), created in the `rl-sandboxes` namespace, separate from your RL jobs:
-  * Only pods that use the `rl-workload-sa` service account can create and use sandboxes. It can also run commands in any pod in `rl-sandboxes`, but not in other namespaces.
+  * Only pods that use the `workload-identity-k8s-sa` service account can create and use sandboxes. It can also run commands in any pod in `rl-sandboxes`, but not in other namespaces.
   * Sandboxes get their own service account, `sandbox-runner`, which has no permissions.
   * Every pod in `rl-sandboxes` accepts traffic only on TCP port `8000`, from pods in `user_namespace`. It can reach the internet and cluster DNS, but not private IP addresses or the metadata server.
-  * Set `--service-account rl-workload-sa` on every `gcluster job submit` job that uses sandboxes. Without it, TPU jobs also run on the host network, where they might not reach a sandbox, because GKE Dataplane V2 [doesn't support network policy rules](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy) for host network pods.
+  * Set `--service-account workload-identity-k8s-sa` on every `gcluster job submit` job that uses sandboxes. Without it, TPU jobs also run on the host network, where they might not reach a sandbox, because GKE Dataplane V2 [doesn't support network policy rules](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy) for host network pods.
 
 > **Important:** Sandboxes run on the standard container runtime and share the node's kernel. This blueprint doesn't enable a stronger isolation runtime such as [GKE Sandbox (gVisor)](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/sandbox-pods), so don't rely on it alone to contain untrusted code.
 
