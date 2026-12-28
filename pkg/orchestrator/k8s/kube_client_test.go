@@ -1368,6 +1368,8 @@ func newAPIGroupTestServer(t *testing.T) *httptest.Server {
 		case "/apis/html.example.com":
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<html>login</html>`))
+		case "/apis/empty.example.com":
+			w.WriteHeader(http.StatusOK)
 		case "/apis/missing-status.example.com":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
@@ -1438,9 +1440,14 @@ func TestDefaultKubeClient_HasAPIGroupVersion_Errors(t *testing.T) {
 		gv    string
 		check func(error) bool
 	}{
-		{name: "non-JSON 200", gv: "html.example.com", check: func(err error) bool { return strings.Contains(err.Error(), "non-JSON") }},
+		{name: "non-JSON 200", gv: "html.example.com", check: func(err error) bool {
+			return strings.Contains(err.Error(), "non-JSON") && strings.Contains(err.Error(), "HTML response from proxy/gateway")
+		}},
+		{name: "empty 200", gv: "empty.example.com", check: func(err error) bool {
+			return strings.Contains(err.Error(), "non-JSON") && strings.Contains(err.Error(), "empty body")
+		}},
 		{name: "403", gv: "forbidden.example.com", check: apierrors.IsForbidden},
-		{name: "503", gv: "unavailable.example.com", check: func(err error) bool { return err != nil }},
+		{name: "503", gv: "unavailable.example.com", check: apierrors.IsServiceUnavailable},
 	} {
 		ok, err := kc.HasAPIGroupVersion(context.Background(), tc.gv)
 		if err == nil || ok || !tc.check(err) {
@@ -1456,9 +1463,12 @@ func TestDefaultKubeClient_HasAPIGroupVersion_Errors(t *testing.T) {
 	if ok, err := (&DefaultKubeClient{}).HasAPIGroupVersion(context.Background(), "kueue.x-k8s.io"); !errors.Is(err, errDiscClientUninitialized) || ok {
 		t.Errorf("HasAPIGroupVersion(nil discClient) = (%v, %v), want errDiscClientUninitialized", ok, err)
 	}
+	if ok, err := (&DefaultKubeClient{discClient: &restGVRDiscoverer{}}).HasAPIGroupVersion(context.Background(), "kueue.x-k8s.io"); !errors.Is(err, errDiscClientUninitialized) || ok {
+		t.Errorf("HasAPIGroupVersion(nil restClient) = (%v, %v), want errDiscClientUninitialized", ok, err)
+	}
 }
 
-func TestRestGVRDiscoverer_HasAPIGroupVersion_ContextGuard(t *testing.T) {
+func TestDefaultKubeClient_HasAPIGroupVersion_ContextGuard(t *testing.T) {
 	t.Parallel()
 	var gotDeadline time.Time
 	var hasDeadline bool
@@ -1475,7 +1485,7 @@ func TestRestGVRDiscoverer_HasAPIGroupVersion_ContextGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newUnversionedRESTClient() err = %v", err)
 	}
-	disc := &restGVRDiscoverer{restClient: rc}
+	kc := &DefaultKubeClient{discClient: &restGVRDiscoverer{restClient: rc}}
 
 	for _, tc := range []struct {
 		name  string
@@ -1486,7 +1496,7 @@ func TestRestGVRDiscoverer_HasAPIGroupVersion_ContextGuard(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hasDeadline = false
-			ok, err := disc.HasAPIGroupVersion(tc.ctxFn(), "kueue.x-k8s.io")
+			ok, err := kc.HasAPIGroupVersion(tc.ctxFn(), "kueue.x-k8s.io")
 			if err != nil || !ok {
 				t.Fatalf("HasAPIGroupVersion() = (%v, %v), want (true, nil)", ok, err)
 			}
@@ -1692,6 +1702,57 @@ func TestDefaultKubeClient_CheckAccess(t *testing.T) {
 			t.Errorf("SSAR namespace = %q, want %q", gotNS, "ml-team")
 		}
 	})
+
+	t.Run("allowed with evaluation error succeeds", func(t *testing.T) {
+		kc := newSSARTestClient(t, func(w http.ResponseWriter, _ *http.Request, req authorizationv1.SelfSubjectAccessReview) {
+			req.Status.Allowed = true
+			req.Status.EvaluationError = "webhook unavailable"
+			_ = json.NewEncoder(w).Encode(req)
+		})
+		allowed, err := kc.CheckAccess(context.Background(), "create", "", "persistentvolumes", "")
+		if err != nil || !allowed {
+			t.Fatalf("CheckAccess(allowed with evalErr) = (%v, %v), want (true, nil)", allowed, err)
+		}
+	})
+}
+
+func TestDefaultKubeClient_CheckAccess_ContextGuard(t *testing.T) {
+	t.Parallel()
+	var gotDeadline time.Time
+	var hasDeadline bool
+	dyn, err := dynamic.NewForConfigAndClient(&rest.Config{Host: "https://example.invalid"}, &http.Client{
+		Transport: k8stest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotDeadline, hasDeadline = r.Context().Deadline()
+			return &http.Response{
+				StatusCode: http.StatusCreated,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":true}}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("dynamic.NewForConfigAndClient() err = %v", err)
+	}
+	kc := &DefaultKubeClient{dynClient: dyn}
+
+	for _, tc := range []struct {
+		name  string
+		ctxFn func() context.Context
+	}{
+		{name: "nil context", ctxFn: func() context.Context { return nil }},
+		{name: "unbounded context", ctxFn: context.Background},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hasDeadline = false
+			allowed, err := kc.CheckAccess(tc.ctxFn(), "create", "", "persistentvolumes", "")
+			if err != nil || !allowed {
+				t.Fatalf("CheckAccess() = (%v, %v), want (true, nil)", allowed, err)
+			}
+			if rem := time.Until(gotDeadline); !hasDeadline || rem <= 0 || rem > defaultKubeClientTimeout+time.Second {
+				t.Errorf("deadline = (%v, ok=%v), want within (0, %v]", gotDeadline, hasDeadline, defaultKubeClientTimeout)
+			}
+		})
+	}
 }
 
 func TestDefaultKubeClient_CheckAccess_Errors(t *testing.T) {

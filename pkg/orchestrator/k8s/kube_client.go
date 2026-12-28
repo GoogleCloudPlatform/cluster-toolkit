@@ -244,32 +244,6 @@ func withDefaultKubeTimeout(ctx context.Context) (context.Context, context.Cance
 	return context.WithTimeout(ctx, defaultKubeClientTimeout)
 }
 
-func (r *restGVRDiscoverer) HasAPIGroupVersion(ctx context.Context, groupVersion string) (bool, error) {
-	if r == nil || r.restClient == nil {
-		return false, errDiscClientUninitialized
-	}
-	gv := trimAPIGroupVersion(groupVersion)
-	if gv == "" {
-		return false, nil
-	}
-	ctx, cancel := withDefaultKubeTimeout(ctx)
-	defer cancel()
-	raw, err := r.restClient.Get().AbsPath("/apis/" + gv).Do(ctx).Raw()
-	if err == nil {
-		if isJSONObject(string(raw)) {
-			return true, nil
-		}
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: unexpected non-JSON response", gv)
-	}
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: timed out: %w", gv, err)
-	}
-	return false, fmt.Errorf("failed to query Kubernetes API group %q: %w", gv, err)
-}
-
 // SetDynamicClient injects a dynamic.Interface, marks it unmanaged so context switches preserve test
 // doubles, synchronizes kubeClient, and clears cached cluster API discovery state.
 func (c *Client) SetDynamicClient(dyn dynamic.Interface) {
@@ -718,10 +692,30 @@ func (c *Client) hasAPIGroupVersion(groupVersion string) (bool, error) {
 
 // HasAPIGroupVersion probes /apis/<groupVersion> using discClient's shared *rest.RESTClient.
 func (d *DefaultKubeClient) HasAPIGroupVersion(ctx context.Context, groupVersion string) (bool, error) {
-	if d.discClient == nil {
+	if d.discClient == nil || d.discClient.restClient == nil {
 		return false, errDiscClientUninitialized
 	}
-	return d.discClient.HasAPIGroupVersion(ctx, groupVersion)
+	gv := trimAPIGroupVersion(groupVersion)
+	if gv == "" {
+		return false, nil
+	}
+	ctx, cancel := withDefaultKubeTimeout(ctx)
+	defer cancel()
+	raw, err := d.discClient.restClient.Get().AbsPath("/apis/" + gv).Do(ctx).Raw()
+	if err == nil {
+		if isJSONObject(string(raw)) {
+			return true, nil
+		}
+		snippet := cmp.Or(formatProbeBodyDiagnostic(0, raw), "empty body")
+		return false, fmt.Errorf("failed to query Kubernetes API group %q: unexpected non-JSON response: %s", gv, snippet)
+	}
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false, fmt.Errorf("failed to query Kubernetes API group %q: timed out: %w", gv, err)
+	}
+	return false, fmt.Errorf("failed to query Kubernetes API group %q: %w", gv, err)
 }
 
 // CheckAccess checks whether the current identity can perform verb on (group, resource)
