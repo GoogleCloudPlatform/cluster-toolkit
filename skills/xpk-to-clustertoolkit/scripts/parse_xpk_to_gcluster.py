@@ -676,8 +676,24 @@ def parse_workload_create(
 
   for env_val in parsed.env:
     cmd.extend(["--env", env_val])
+  headless_without_mount_target = (
+      is_pathways
+      and is_flag_true(parsed.headless)
+      and not (parsed.colocated_python_sidecar_image or "").strip()
+      and not (parsed.gke_custom_templates_path or "").strip()
+  )
   seen_dests: dict[str, int] = {}
-  for storage_val in parsed.storage:
+  if headless_without_mount_target and parsed.storage:
+    dropped = ", ".join(f"`{s}`" for s in parsed.storage)
+    warnings.append(
+        f"Omitted `--storage` ({dropped}) because headless Pathways workloads"
+        " (`--pathways-headless`) do not run a workload container and xpk does"
+        " not attach storage in headless mode. Pass"
+        " `--colocated-python-sidecar-image` (or re-add `--mount` with"
+        " `--pathways-colocated-python-sidecar-image` or"
+        " `--gke-custom-templates-path`) if worker pods need those mounts."
+    )
+  for storage_val in () if headless_without_mount_target else parsed.storage:
     if storage_val.startswith(("s3://", "http://", "https://", "ftp://")):
       warnings.append(
           f"Storage URI '{storage_val}' uses an unsupported scheme. Cluster"
