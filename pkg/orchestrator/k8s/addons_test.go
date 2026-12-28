@@ -348,14 +348,20 @@ func serveJobSetManifest(orc *Client, status int, body string) {
 	}}
 }
 
-// assertNoJobSetMutation fails unless every command was a kubectl read (or starts with one of
-// alsoAllowed) and nothing was streamed.
-func assertNoJobSetMutation(t *testing.T, m *k8stest.MockExecutor, alsoAllowed ...string) {
+// assertNoKubectlCalls fails if any kubectl command (blocking or streamed) ran.
+func assertNoKubectlCalls(t *testing.T, m *k8stest.MockExecutor) {
 	t.Helper()
-	allowed := append([]string{"kubectl get "}, alsoAllowed...)
+	if len(m.Calls) != 0 || len(m.StreamCalls) != 0 {
+		t.Errorf("expected 0 subprocess calls, got calls=%v stream=%v", m.Calls, m.StreamCalls)
+	}
+}
+
+// assertNoJobSetMutation fails unless every command was a kubectl get read and nothing was streamed.
+func assertNoJobSetMutation(t *testing.T, m *k8stest.MockExecutor) {
+	t.Helper()
 	for _, c := range m.Calls {
-		if !slices.ContainsFunc(allowed, func(p string) bool { return strings.HasPrefix(c, p) }) {
-			t.Errorf("unexpected command %q; only commands starting with %q are allowed", c, allowed)
+		if !strings.HasPrefix(c, "kubectl get ") {
+			t.Errorf("unexpected command %q; only kubectl get reads are allowed", c)
 		}
 	}
 	if len(m.StreamCalls) != 0 {
@@ -463,8 +469,7 @@ func TestCheckAndInstallJobSetCRD_ExistingInstallWaitsWithoutModifying(t *testin
 			if got := kc.ListCounts["endpointslices"]; got != tc.wantEndpointCalls {
 				t.Errorf("EndpointSlice reads = %d, want %d", got, tc.wantEndpointCalls)
 			}
-			assertNoJobSetMutation(t, mockExec)
-			assertEveryKubectlCallPinned(t, mockExec, jobSetTestKubeContext)
+			assertNoKubectlCalls(t, mockExec)
 		})
 	}
 }
@@ -576,7 +581,7 @@ func TestCheckAndInstallJobSetCRD_MalformedEndpointsIsHardError(t *testing.T) {
 	if got := kc.ListCounts["endpointslices"]; got != 1 {
 		t.Errorf("EndpointSlice reads = %d, want 1", got)
 	}
-	assertNoJobSetMutation(t, mockExec)
+	assertNoKubectlCalls(t, mockExec)
 }
 
 func TestCheckAndInstallJobSetCRD_PartialInstallNeverModifies(t *testing.T) {
@@ -637,11 +642,7 @@ func TestCheckAndInstallJobSetCRD_PartialInstallNeverModifies(t *testing.T) {
 			if got := len(kc.APIGroupCalls); got != tc.wantAPIGroupProbes {
 				t.Errorf("API group probes = %d, want %d; calls: %v", got, tc.wantAPIGroupProbes, kc.APIGroupCalls)
 			}
-			if len(mockExec.Calls) != 0 {
-				t.Errorf("kubectl calls = %d, want 0; calls: %v", len(mockExec.Calls), mockExec.Calls)
-			}
-			assertNoJobSetMutation(t, mockExec)
-			assertEveryKubectlCallPinned(t, mockExec, jobSetTestKubeContext)
+			assertNoKubectlCalls(t, mockExec)
 		})
 	}
 }
@@ -677,7 +678,7 @@ func TestCheckAndInstallJobSetCRD_ReadErrorsNeverModify(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "Unable to connect to the server") {
 				t.Fatalf("checkAndInstallJobSetCRD() error = %v, want %q with the API error", err, tc.wantErr)
 			}
-			assertNoJobSetMutation(t, mockExec)
+			assertNoKubectlCalls(t, mockExec)
 		})
 	}
 }
@@ -730,7 +731,7 @@ func TestCheckAndInstallJobSetCRD_FreshClusterInstalls(t *testing.T) {
 }
 
 func TestCheckAndInstallJobSetCRD_FreshClusterWithoutPermissions(t *testing.T) {
-	orc, mockExec, kc := newJobSetTestOrchestrator(t, freshJobSetKubeState(), freshJobSetResponses())
+	orc, mockExec, kc := newJobSetTestOrchestrator(t, freshJobSetKubeState(), nil)
 	kc.CheckAccessFunc = func(_ context.Context, _, group, resource, _ string) (bool, error) {
 		if (group == "apiextensions.k8s.io" && resource == "customresourcedefinitions") ||
 			(group == "rbac.authorization.k8s.io" && resource == "clusterrolebindings") {
@@ -750,7 +751,7 @@ func TestCheckAndInstallJobSetCRD_FreshClusterWithoutPermissions(t *testing.T) {
 		"gcluster made no changes",
 		"jobset.install: true",
 	}, []string{"apply -f"})
-	assertNoJobSetMutation(t, mockExec)
+	assertNoKubectlCalls(t, mockExec)
 }
 
 func TestCheckAndInstallJobSetCRD_FreshInstallFailureHints(t *testing.T) {
@@ -1307,7 +1308,7 @@ func TestCheckAndInstallJobSetCRD_AbortsWhenNamespaceHasJobSetObjects(t *testing
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			orc, mockExec, _ := newJobSetTestOrchestrator(t, freshJobSetKubeState(), freshJobSetResponses())
+			orc, mockExec, _ := newJobSetTestOrchestrator(t, freshJobSetKubeState(), nil)
 			orc.KubeClient = tc.newKube()
 
 			err := resolveJobSetOnlyForTest(orc)
@@ -1316,8 +1317,7 @@ func TestCheckAndInstallJobSetCRD_AbortsWhenNamespaceHasJobSetObjects(t *testing
 			}
 			prefix := cmp.Or(tc.wantPrefix, "failed to install JobSet: ")
 			assertContainsAll(t, err.Error(), []string{prefix, tc.wantErr}, []string{"apply -f"})
-			assertNoJobSetMutation(t, mockExec)
-			assertEveryKubectlCallPinned(t, mockExec, jobSetTestKubeContext)
+			assertNoKubectlCalls(t, mockExec)
 			if _, statErr := os.Stat(generatedJobSetManifest()); !os.IsNotExist(statErr) {
 				t.Errorf("os.Stat(%s) error = %v, want the manifest not to be written", generatedJobSetManifest(), statErr)
 			}

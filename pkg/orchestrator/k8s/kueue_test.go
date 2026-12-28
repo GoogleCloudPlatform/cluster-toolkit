@@ -754,11 +754,7 @@ func TestCheckAndInstallKueue_VersionNormalization(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	mock := &k8stest.FuncExecutor{
-		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
-			return shell.CommandResult{ExitCode: 0}
-		},
-	}
+	mock := &k8stest.FuncExecutor{}
 	origPrompt := shell.PromptYesNo
 	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
 	shell.PromptYesNo = func(prompt string) bool { return true }

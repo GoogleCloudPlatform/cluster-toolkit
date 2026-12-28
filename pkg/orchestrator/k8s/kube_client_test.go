@@ -1370,6 +1370,9 @@ func newAPIGroupTestServer(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(`<html>login</html>`))
 		case "/apis/empty.example.com":
 			w.WriteHeader(http.StatusOK)
+		case "/apis/large-text.example.com":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte(strings.Repeat("x", maxProbeErrorBodyBytes) + "TAIL_TRUNCATED"))
 		case "/apis/missing-status.example.com":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
@@ -1435,16 +1438,20 @@ func TestDefaultKubeClient_HasAPIGroupVersion_Errors(t *testing.T) {
 	t.Parallel()
 	kc, _ := newAPIGroupTestClient(t)
 
+	nonJSONWith := func(sub string) func(error) bool {
+		return func(err error) bool {
+			return strings.Contains(err.Error(), "non-JSON") && strings.Contains(err.Error(), sub)
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		gv    string
 		check func(error) bool
 	}{
-		{name: "non-JSON 200", gv: "html.example.com", check: func(err error) bool {
-			return strings.Contains(err.Error(), "non-JSON") && strings.Contains(err.Error(), "HTML response from proxy/gateway")
-		}},
-		{name: "empty 200", gv: "empty.example.com", check: func(err error) bool {
-			return strings.Contains(err.Error(), "non-JSON") && strings.Contains(err.Error(), "empty body")
+		{name: "non-JSON 200", gv: "html.example.com", check: nonJSONWith("HTML response from proxy/gateway")},
+		{name: "empty 200", gv: "empty.example.com", check: nonJSONWith("empty body")},
+		{name: "oversized non-JSON 200", gv: "large-text.example.com", check: func(err error) bool {
+			return strings.Contains(err.Error(), "non-JSON") && !strings.Contains(err.Error(), "TAIL_TRUNCATED")
 		}},
 		{name: "403", gv: "forbidden.example.com", check: apierrors.IsForbidden},
 		{name: "503", gv: "unavailable.example.com", check: apierrors.IsServiceUnavailable},

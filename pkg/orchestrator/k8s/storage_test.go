@@ -556,13 +556,11 @@ func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
 				return nil, apierrors.NewNotFound(PVGVR.GroupResource(), name)
 			},
 		}
-		now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 		g := newMockedTestClient(exec)
 		g.KubeContext = kubeCtx
 		g.SetKubeClient(mock)
-		g.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := g.NewStorageManager(nil)
-		sm.Now = func() time.Time { return now }
+		_ = newFakePollClock(t, g, sm)
 		var existing existingGatewayPV
 		existing.Metadata.Labels = map[string]string{ManagedByLabel: ManagedByValue}
 		existing.Status.Phase = "Released"
@@ -822,7 +820,6 @@ func TestStaleGatewayPVCleanup_ErrorsAndEdgeCases(t *testing.T) {
 
 	t.Run("waitForGatewayRelease succeeds when PV disappears and fails fast on API error", func(t *testing.T) {
 		var calls int
-		now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		mock := &k8stest.MockKubeClient{
 			GetFunc: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
@@ -834,9 +831,8 @@ func TestStaleGatewayPVCleanup_ErrorsAndEdgeCases(t *testing.T) {
 			},
 		}
 		c.SetKubeClient(mock)
-		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := c.NewStorageManager(nil)
-		sm.Now = func() time.Time { return now }
+		_ = newFakePollClock(t, c, sm)
 		if _, _, err := sm.waitForGatewayRelease(mock, pvName, "pvc", "ns", ""); err != nil {
 			t.Fatalf("waitForGatewayRelease() = %v, want nil", err)
 		}
@@ -859,7 +855,6 @@ func TestWaitForGatewayRelease_TransientErrors(t *testing.T) {
 
 	t.Run("retries transient 503 until PV disappears", func(t *testing.T) {
 		var calls int
-		now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		mock := &k8stest.MockKubeClient{
 			GetFunc: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
@@ -875,9 +870,8 @@ func TestWaitForGatewayRelease_TransientErrors(t *testing.T) {
 			},
 		}
 		c.SetKubeClient(mock)
-		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := c.NewStorageManager(nil)
-		sm.Now = func() time.Time { return now }
+		_ = newFakePollClock(t, c, sm)
 		if _, _, err := sm.waitForGatewayRelease(mock, pvName, "pvc", "ns", ""); err != nil {
 			t.Fatalf("waitForGatewayRelease(transient 503) = %v, want nil", err)
 		}
@@ -888,13 +882,11 @@ func TestWaitForGatewayRelease_TransientErrors(t *testing.T) {
 
 	t.Run("surfaces persistent transient error at deadline without PVC hint", func(t *testing.T) {
 		transientErr := apierrors.NewServiceUnavailable("apiserver busy")
-		now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		mock := &k8stest.MockKubeClient{GetErr: transientErr}
 		c.SetKubeClient(mock)
-		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := c.NewStorageManager(nil)
-		sm.Now = func() time.Time { return now }
+		_ = newFakePollClock(t, c, sm)
 		_, _, err := sm.waitForGatewayRelease(mock, pvName, "pvc", "ns", "")
 		if !errors.Is(err, transientErr) || strings.Contains(err.Error(), "waiting for PVC") {
 			t.Fatalf("waitForGatewayRelease(persistent 503) = %v, want wrapped ServiceUnavailable without PVC hint", err)
@@ -914,7 +906,6 @@ func TestWaitForGatewayRelease_AllTransientPredicatesAndRecovery(t *testing.T) {
 			&net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded},
 		} {
 			var calls int
-			now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 			c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 			mock := &k8stest.MockKubeClient{
 				GetFunc: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
@@ -926,9 +917,8 @@ func TestWaitForGatewayRelease_AllTransientPredicatesAndRecovery(t *testing.T) {
 				},
 			}
 			c.SetKubeClient(mock)
-			c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 			sm := c.NewStorageManager(nil)
-			sm.Now = func() time.Time { return now }
+			_ = newFakePollClock(t, c, sm)
 			if _, _, err := sm.waitForGatewayRelease(mock, pvName, "pvc", "ns", ""); err != nil || calls != 2 {
 				t.Fatalf("waitForGatewayRelease(%v) = %v (calls=%d), want nil after 2 polls", trErr, err, calls)
 			}
@@ -945,7 +935,6 @@ func TestWaitForGatewayRelease_AllTransientPredicatesAndRecovery(t *testing.T) {
 
 	t.Run("clears recovered transient error so subsequent timeout still reports PVC hint", func(t *testing.T) {
 		var calls int
-		now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		mock := &k8stest.MockKubeClient{
 			GetFunc: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
@@ -957,9 +946,8 @@ func TestWaitForGatewayRelease_AllTransientPredicatesAndRecovery(t *testing.T) {
 			},
 		}
 		c.SetKubeClient(mock)
-		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := c.NewStorageManager(nil)
-		sm.Now = func() time.Time { return now }
+		_ = newFakePollClock(t, c, sm)
 		if _, _, err := sm.waitForGatewayRelease(mock, pvName, "pvc", "ns", ""); err == nil || !strings.Contains(err.Error(), "waiting for PVC ns/pvc") {
 			t.Fatalf("waitForGatewayRelease(recovered transient -> timeout) = %v, want PVC remediation hint", err)
 		}
@@ -976,7 +964,6 @@ func TestGatewayPVCleanup_UIDPreconditionsAndConcurrentRecreate(t *testing.T) {
 		const oldUID k8stypes.UID = "uid-old-111"
 		const newUID k8stypes.UID = "uid-new-222"
 		var calls int
-		now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		c.SetKubeClient(&k8stest.MockKubeClient{
 			GetFunc: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
@@ -991,9 +978,8 @@ func TestGatewayPVCleanup_UIDPreconditionsAndConcurrentRecreate(t *testing.T) {
 				}}, nil
 			},
 		})
-		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := c.NewStorageManager(nil)
-		sm.Now = func() time.Time { return now }
+		_ = newFakePollClock(t, c, sm)
 		if err := sm.CheckExistingGatewayPV(pvName, "pvc", "ns", "metadata:\n  name: "+pvName+"\n", false); err != nil {
 			t.Fatalf("CheckExistingGatewayPV(terminating -> recreated UID) = %v, want nil", err)
 		}
@@ -1024,12 +1010,10 @@ func TestGatewayPVCleanup_UIDPreconditionsAndConcurrentRecreate(t *testing.T) {
 				}}, nil
 			},
 		}
-		now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		c.SetKubeClient(mock)
-		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 		sm := c.NewStorageManager(nil)
-		sm.Now = func() time.Time { return now }
+		_ = newFakePollClock(t, c, sm)
 		if err := sm.CheckExistingGatewayPV(pvName, "pvc", "ns", "metadata:\n  name: "+pvName+"\n", false); err != nil {
 			t.Fatalf("CheckExistingGatewayPV(stale -> recreated UID) = %v, want nil", err)
 		}
@@ -1141,12 +1125,10 @@ func TestCheckExistingGatewayPV_RevalidatesReplacement(t *testing.T) {
 			if tc.deleteConflict {
 				mock.DeleteErrs = map[string]error{"persistentvolumes": apierrors.NewConflict(PVGVR.GroupResource(), pvName, errors.New("UID precondition failed"))}
 			}
-			now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 			c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 			c.SetKubeClient(mock)
-			c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
 			sm := c.NewStorageManager(nil)
-			sm.Now = func() time.Time { return now }
+			_ = newFakePollClock(t, c, sm)
 			err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
 			if tc.wantErr == "" {
 				if err != nil {

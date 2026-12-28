@@ -706,7 +706,7 @@ func (d *DefaultKubeClient) HasAPIGroupVersion(ctx context.Context, groupVersion
 		if isJSONObject(string(raw)) {
 			return true, nil
 		}
-		snippet := cmp.Or(formatProbeBodyDiagnostic(0, raw), "empty body")
+		snippet := cmp.Or(formatProbeBodyDiagnostic(0, raw[:min(len(raw), maxProbeErrorBodyBytes)]), "empty body")
 		return false, fmt.Errorf("failed to query Kubernetes API group %q: unexpected non-JSON response: %s", gv, snippet)
 	}
 	if apierrors.IsNotFound(err) {
