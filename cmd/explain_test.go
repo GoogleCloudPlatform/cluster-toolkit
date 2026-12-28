@@ -641,6 +641,16 @@ func (s *MySuite) TestExplainWorkloadAcceleratorsAndOtherExactMatches(c *C) {
 		c.Assert(err, IsNil, Commentf("query=%q", q))
 		c.Check(strings.Contains(outRL, "Blueprint: examples/gke-rl-tpu/gke-rl-tpu.yaml"), Equals, true, Commentf("query=%q", q))
 	}
+	for q, want := range map[string]string{
+		"nemo grpo gke": "examples/gke-a3-highgpu/gke-a3-highgpu.yaml",
+		"megatron grpo": "examples/gke-a3-highgpu/gke-a3-highgpu.yaml",
+		"deep learning": "examples/machine-learning/a3-highgpu-8g/a3high-slurm-blueprint.yaml",
+		"gke a4 rlhf":   "examples/gke-a4/gke-a4.yaml",
+	} {
+		out, err := runExplainForTest(strings.Fields(q)...)
+		c.Assert(err, IsNil, Commentf("query=%q", q))
+		c.Check(strings.Contains(out, "Blueprint: "+want), Equals, true, Commentf("query=%q", q))
+	}
 
 	outN2, err := runExplainForTest("n2")
 	c.Assert(err, IsNil)

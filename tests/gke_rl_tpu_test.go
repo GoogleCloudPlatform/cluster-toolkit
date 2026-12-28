@@ -116,9 +116,11 @@ func checkGKERLTPUDeployment(t *testing.T, bp config.Blueprint, wantNodes int64,
 		for _, setting := range []string{"spot", "reservation_affinity"} {
 			assertRawEquals(t, role+" "+setting, eval(role+"-pool", setting), vars[role+"_"+setting])
 		}
+		assertRawEquals(t, role+" rl-role label", eval(role+"-pool", "kubernetes_labels").AsValueMap()["rl-role"], cty.StringVal(role))
 	}
 	kueue := eval("workload-manager-install", "kueue")
 	templateVars := kueue.GetAttr("config_template_vars")
+	assertRawEquals(t, "trainer_quota", templateVars.GetAttr("trainer_quota"), cty.NumberIntVal(4))
 	assertRawEquals(t, "rollout_quota", templateVars.GetAttr("rollout_quota"), cty.NumberIntVal(8*wantNodes))
 	if _, err := renderTemplateFile(filepath.Join(primary, kueue.GetAttr("config_path").AsString()), templateVars); err != nil {
 		t.Errorf("rendering the staged Kueue template: %v", err)
@@ -134,7 +136,7 @@ func TestGKERLTPUKueueTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quotas, accelerators := map[string]string{}, map[string]string{}
+	quotas, flavorLabels := map[string]string{}, map[string]map[string]cty.Value{}
 	for _, doc := range strings.Split(rendered.AsString(), "\n---") {
 		obj, err := yamlDecodeCtyFunc().Call([]cty.Value{cty.StringVal(doc)})
 		if err != nil {
@@ -142,9 +144,7 @@ func TestGKERLTPUKueueTemplate(t *testing.T) {
 		}
 		switch obj.GetAttr("kind").AsString() {
 		case "ResourceFlavor":
-			if label, ok := obj.GetAttr("spec").GetAttr("nodeLabels").AsValueMap()["cloud.google.com/gke-tpu-accelerator"]; ok {
-				accelerators[obj.GetAttr("metadata").GetAttr("name").AsString()] = label.AsString()
-			}
+			flavorLabels[obj.GetAttr("metadata").GetAttr("name").AsString()] = obj.GetAttr("spec").GetAttr("nodeLabels").AsValueMap()
 			continue
 		case "ClusterQueue":
 		default:
@@ -161,9 +161,9 @@ func TestGKERLTPUKueueTemplate(t *testing.T) {
 			t.Errorf("%s TPU quota = %q, want %q", flavor, quotas[flavor], want)
 		}
 	}
-	for flavor, want := range map[string]string{"trainer-flavor": "tpu-v5p-slice", "rollout-flavor": "tpu-v6e-slice"} {
-		if accelerators[flavor] != want {
-			t.Errorf("%s accelerator = %q, want %q", flavor, accelerators[flavor], want)
-		}
+	for role, accelerator := range map[string]string{"trainer": "tpu-v5p-slice", "rollout": "tpu-v6e-slice"} {
+		labels := flavorLabels[role+"-flavor"]
+		assertRawEquals(t, role+" accelerator", labels["cloud.google.com/gke-tpu-accelerator"], cty.StringVal(accelerator))
+		assertRawEquals(t, role+" rl-role", labels["rl-role"], cty.StringVal(role))
 	}
 }

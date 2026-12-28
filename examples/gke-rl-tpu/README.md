@@ -20,6 +20,8 @@ Reinforcement learning (RL) improves a model iteratively by generating outputs (
 
 For both TPU roles, each slice is provisioned as its own node pool (numbered when more than one slice is requested, for example `rollout-pool-0` and `rollout-pool-1`), so capacity scales independently.
 
+> **Note:** Changing a role between one slice and several renames its node pool, which recreates it. Changing a topology so that the two roles start or stop matching also recreates the rollout pools. Make these changes when no jobs are running.
+
 This blueprint uses [TPU 7x](https://docs.cloud.google.com/tpu/docs/tpu7x) (`tpu7x-standard-4t`) as an example. To use another TPU type, change the machine type and topology variables, and update `disk_type`, `enable_dranet`, and the placement policies in [`gke-rl-tpu.yaml`](gke-rl-tpu.yaml) to match the Cluster Toolkit example for that TPU, such as [`gke-tpu-v6e`](../gke-tpu-v6e/README.md) or [`gke-tpu-v5p`](../gke-tpu-v5p/README.md).
 
 This blueprint is framework-agnostic; for example, it can back JAX-native RL post-training libraries such as [Tunix](https://github.com/google/tunix) ([documentation](https://tunix.readthedocs.io/)), which uses separate trainer and rollout engines for algorithms like PPO, GRPO, and async or multi-turn agentic RL.
@@ -99,7 +101,7 @@ Before you start, make sure you have performed the following tasks:
    * `pathways_memory_quota`: the Kueue memory admission quota for `pathways-flavor`, not node sizing.
    * `system_node_pool_machine_type`: the machine type for the GKE system node pool.
 
-    > **Note:** Each Pathways head requires its own `cpu-np` node, so an RL orchestrator and a Pathways head cannot share a node. When setting `pathways_cpu_quota` and `pathways_memory_quota`, sum the combined CPU and memory pod requests of all heads and orchestrators you expect to run concurrently (not node sizing). Kueue TPU quotas for `trainer-flavor` and `rollout-flavor` are calculated automatically from your slice count, machine type, and topology.
+    > **Note:** Each Pathways head requires its own `cpu-np` node, so an RL orchestrator and a Pathways head cannot share a node. When setting `pathways_cpu_quota` and `pathways_memory_quota`, sum the combined CPU and memory pod requests of all heads and orchestrators you expect to run concurrently (not node sizing), and set the quotas above that total. If they are full, Kueue can assign a CPU pod from your own Kubernetes manifest to a TPU flavor, where it can stay pending or run on a TPU node. Kueue TPU quotas for `trainer-flavor` and `rollout-flavor` are calculated automatically from your slice count, machine type, and topology.
 
 5. Generate [Application Default Credentials (ADC)](https://cloud.google.com/docs/authentication/provide-credentials-adc#google-idp):
 
@@ -148,7 +150,7 @@ gcloud storage buckets add-iam-policy-binding gs://WORKLOAD_BUCKET \
 Target each role using `user-queue` (created in `user_namespace`) and its node selector so Kueue admits workloads to the intended `ResourceFlavor` (an unconstrained TPU job matches `trainer-flavor` first):
 
 * **Kubernetes manifests:** set the label `kueue.x-k8s.io/queue-name: user-queue` and the matching `nodeSelector`.
-* **`gcluster job submit`:** pass `--queue user-queue` and `--node-constraint KEY=VALUE`.
+* **`gcluster job submit`:** pass `--queue user-queue` and `--node-constraint KEY=VALUE`. TPU 7x jobs also need `--topology`, for example `--topology 2x2x1`.
 
 Role-to-label mapping:
 
@@ -156,7 +158,7 @@ Role-to-label mapping:
 * **Rollout workers:** `rl-role=rollout` → `rollout-pool-*` (`rollout-flavor`).
 * **Orchestrator and Pathways head:** `cloud.google.com/gke-nodepool=cpu-np` → `cpu-np` (`pathways-flavor`).
 
-With `gcluster job submit --pathways`, `pathways-head` targets `cpu-np` automatically while `--node-constraint` pins TPU workers to either `trainer-pool` or `rollout-pool-*`. When `rollout_tpu_topology` matches `trainer_tpu_topology`, both pools automatically share a placement policy so multi-host `gcluster job submit` works without extra flags.
+With `gcluster job submit --pathways`, `pathways-head` targets `cpu-np` automatically while `--node-constraint` pins TPU workers to either `trainer-pool` or `rollout-pool-*`. When `rollout_tpu_topology` matches `trainer_tpu_topology`, both pools automatically share a placement policy so multi-host `gcluster job submit` works without `--placement-policy`.
 
 For all submission flags, Pathways options, and examples, see the [`gcluster job` guide](../../docs/gcluster_job_guide.md).
 

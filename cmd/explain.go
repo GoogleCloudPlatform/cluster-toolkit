@@ -1993,7 +1993,7 @@ var explainFillerWords = map[string]bool{
 	"a": true, "an": true, "the": true, "on": true, "in": true,
 	"with": true, "for": true, "to": true, "of": true, "by": true,
 	"and": true, "or": true, "run": true, "model": true, "models": true,
-	"using": true, "save": true, "learning": true,
+	"using": true, "save": true,
 }
 
 var trainingIntentTokens = map[string]bool{
@@ -2093,8 +2093,8 @@ func parseSpecQueryFromTokens(rawTokens []string, blueprints []catalog.Blueprint
 	var notices []string
 	prevWasModelFamily := false
 
-	for _, tok := range rawTokens {
-		if explainFillerWords[tok] || (prevWasModelFamily && bareModelVersionPattern.MatchString(tok)) {
+	for i, tok := range rawTokens {
+		if explainFillerWords[tok] || (tok == "learning" && slices.Contains(rawTokens[:i], "reinforcement")) || (prevWasModelFamily && bareModelVersionPattern.MatchString(tok)) {
 			prevWasModelFamily = false
 			continue
 		}
@@ -2755,10 +2755,20 @@ func workloadsWithinFamily(workloads []string, canonical string) bool {
 	return len(workloads) > 0
 }
 
+// pathBonusTokens drops RL tokens from NeMo and Megatron queries. Those frameworks run on GPUs,
+// so they shouldn't rank the TPU RL blueprint first.
+func pathBonusTokens(sp normalizedSpec) []string {
+	tokens := specRawTokens(sp)
+	if !slices.Contains(tokens, "nemo") && !slices.Contains(tokens, "megatron") {
+		return tokens
+	}
+	return slices.DeleteFunc(slices.Clone(tokens), func(tok string) bool { return rlTokens[tok] })
+}
+
 func maxWorkloadOrHardwarePathBonus(bp catalog.BlueprintEntry, sp normalizedSpec, suppressVLLMBoost bool) int {
 	lowerPath := strings.ToLower(bp.Path)
 	best := 0
-	for _, raw := range specRawTokens(sp) {
+	for _, raw := range pathBonusTokens(sp) {
 		lowerRaw := strings.ToLower(raw)
 		if (suppressVLLMBoost && lowerRaw == "vllm") || (sp.Category == "hardware" && slices.Contains(sp.Aliases, lowerRaw)) {
 			continue
