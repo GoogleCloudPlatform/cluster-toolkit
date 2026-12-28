@@ -127,10 +127,10 @@ Follow the instructions printed by `gcluster deploy` to configure `kubectl`, or 
 
 For Pathways or checkpointing jobs, grant `roles/storage.objectUser` on a dedicated workload bucket (do not use the Terraform state bucket):
 
-* Jobs running as the blueprint-created `rl-workload-sa` in `user_namespace` (for example, `gcluster job submit --service-account rl-workload-sa`) authenticate as `DEPLOYMENT_NAME-gke-wl-sa`.
+* Jobs running as the blueprint-created `workload-identity-k8s-sa` in `user_namespace` (for example, `gcluster job submit --service-account workload-identity-k8s-sa`) authenticate as `DEPLOYMENT_NAME-gke-wl-sa`.
 * TPU jobs without `--service-account` run with `hostNetwork: true` and authenticate as `DEPLOYMENT_NAME-gke-np-sa`.
 * Pathways jobs without `--service-account` need both: the Pathways head runs on `cpu-np` and authenticates as `DEPLOYMENT_NAME-gke-wl-sa`, and the TPU workers authenticate as `DEPLOYMENT_NAME-gke-np-sa`.
-* CPU-only jobs, such as the orchestrator, need `--service-account rl-workload-sa` to access the bucket.
+* CPU-only jobs, such as the orchestrator, need `--service-account workload-identity-k8s-sa` to access the bucket.
 
 ```bash
 gcloud storage buckets add-iam-policy-binding gs://WORKLOAD_BUCKET \
@@ -149,7 +149,7 @@ gcloud storage buckets add-iam-policy-binding gs://WORKLOAD_BUCKET \
 
 Target each role using `user-queue` (created in `user_namespace`) and its node selector so Kueue admits workloads to the intended `ResourceFlavor` (an unconstrained TPU job matches `trainer-flavor` first):
 
-* **Kubernetes manifests:** set the label `kueue.x-k8s.io/queue-name: user-queue` and the matching `nodeSelector`. For a sample with one trainer job and one rollout job, see [`kueue-job-sample.yaml`](kueue-job-sample.yaml). If you changed `user_namespace`, set the same namespace on both jobs.
+* **Kubernetes manifests:** set the label `kueue.x-k8s.io/queue-name: user-queue` and the matching `nodeSelector`. For a sample with one trainer job and one rollout job, see [`kueue-job-sample.yaml`](kueue-job-sample.yaml). If you changed `user_namespace`, set the same namespace on both jobs and also create the `default-netdev` `ResourceClaimTemplate` (`deviceClassName: netdev.google.com`, `allocationMode: All`) in that namespace, since `gke-node-pool` installs it only in `default`.
 * **`gcluster job submit`:** pass `--queue user-queue` and `--node-constraint KEY=VALUE`. TPU 7x jobs also need `--topology`, for example `--topology 2x2x1`.
 
 Role-to-label mapping:

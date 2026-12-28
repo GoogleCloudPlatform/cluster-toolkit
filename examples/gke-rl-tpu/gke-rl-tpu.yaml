@@ -128,7 +128,6 @@ deployment_groups:
       enable_dataplane_v2: true
       enable_private_ipv6_google_access: false
       configure_workload_identity_sa: true
-      k8s_service_account_name: rl-workload-sa
       namespace: $(vars.user_namespace)
       master_authorized_networks:
       - cidr_block: $(vars.authorized_cidr) # Allows your machine to run the kubectl command. Required for multi network setup.
