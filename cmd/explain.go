@@ -1978,7 +1978,7 @@ var knownSpecAliasTable = []specAliasDef{
 	{Canonical: "e2", Category: "hardware", Aliases: []string{"e2"}, Tokens: []string{"e2"}},
 	{Canonical: "t2a", Category: "hardware", Aliases: []string{"t2a"}, Tokens: []string{"t2a"}},
 
-	{Canonical: "ml-training", Category: "workload", Aliases: []string{"ml-training"}, Tokens: []string{"training", "train", "ml-training", "pretraining", "pretrain", "finetuning", "fine-tuning", "finetune", "fine-tune", "sft", "rlhf", "lora", "qlora", "dpo", "grpo", "pytorch", "torch", "jax", "nemo", "fsdp", "megatron", "ml"}},
+	{Canonical: "ml-training", Category: "workload", Aliases: []string{"ml-training"}, Tokens: []string{"training", "train", "ml-training", "pretraining", "pretrain", "finetuning", "fine-tuning", "finetune", "fine-tune", "sft", "rlhf", "lora", "qlora", "dpo", "grpo", "rl", "reinforcement", "reinforcement-learning", "ppo", "tunix", "pytorch", "torch", "jax", "nemo", "fsdp", "megatron", "ml"}},
 	{Canonical: "ml-inference", Category: "workload", Aliases: []string{"ml-inference"}, Tokens: []string{"inference", "ml-inference", "serving", "serve", "vllm", "sglang", "tgi", "triton", "nim", "llama", "deepseek", "qwen", "gemma", "mistral", "mixtral"}},
 	{Canonical: "hpc", Category: "workload", Aliases: []string{"hpc"}, Tokens: []string{"hpc", "mpi", "openmpi", "spack", "gromacs", "eda", "cae", "openfoam", "fluent", "starccm"}},
 
@@ -1993,7 +1993,7 @@ var explainFillerWords = map[string]bool{
 	"a": true, "an": true, "the": true, "on": true, "in": true,
 	"with": true, "for": true, "to": true, "of": true, "by": true,
 	"and": true, "or": true, "run": true, "model": true, "models": true,
-	"using": true, "save": true,
+	"using": true, "save": true, "learning": true,
 }
 
 var trainingIntentTokens = map[string]bool{
@@ -2001,7 +2001,14 @@ var trainingIntentTokens = map[string]bool{
 	"finetune": true, "fine-tune": true, "finetuning": true, "fine-tuning": true,
 	"pretrain": true, "pretraining": true, "sft": true, "rlhf": true,
 	"lora": true, "qlora": true, "dpo": true, "grpo": true,
+	"rl": true, "reinforcement": true, "reinforcement-learning": true, "ppo": true, "tunix": true,
 	"fsdp": true, "megatron": true, "nemo": true,
+}
+
+// rlTokens rank RL blueprints (an "rl" path segment) above the other training blueprints.
+var rlTokens = map[string]bool{
+	"rl": true, "reinforcement": true, "reinforcement-learning": true,
+	"rlhf": true, "grpo": true, "ppo": true, "tunix": true,
 }
 
 var explicitServingTokens = map[string]bool{
@@ -2757,7 +2764,7 @@ func maxWorkloadOrHardwarePathBonus(bp catalog.BlueprintEntry, sp normalizedSpec
 			continue
 		}
 		b := workloadOrHardwarePathBonus(lowerPath, lowerRaw)
-		if b == 0 && sp.Category == "workload" && !isGenericWorkloadToken(lowerRaw) && matchKeywordSubstring(bp, lowerRaw) {
+		if b == 0 && sp.Category == "workload" && !isGenericWorkloadToken(lowerRaw) && !rlTokens[lowerRaw] && matchKeywordSubstring(bp, lowerRaw) {
 			b = 12
 		}
 		if b > best {
@@ -2768,6 +2775,9 @@ func maxWorkloadOrHardwarePathBonus(bp catalog.BlueprintEntry, sp normalizedSpec
 }
 
 func workloadOrHardwarePathBonus(lowerPath, lowerRaw string) int {
+	if rlTokens[lowerRaw] {
+		lowerRaw = "rl"
+	}
 	if lowerRaw == "" || !containsSegment(lowerPath, lowerRaw) {
 		return 0
 	}

@@ -54,6 +54,19 @@ vars:
   # The namespace to be configured for running workloads
   user_namespace: default
 
+## --- TPU capacity (on-demand unless set) ---
+  # Set a reservation or Spot separately for each role. A role can't use both.
+  # trainer_reservation_affinity:
+  #   consume_reservation_type: SPECIFIC_RESERVATION
+  #   specific_reservations:
+  #   - name: RESERVATION_NAME
+  # trainer_spot: true
+  # rollout_reservation_affinity:
+  #   consume_reservation_type: SPECIFIC_RESERVATION
+  #   specific_reservations:
+  #   - name: RESERVATION_NAME
+  # rollout_spot: true
+
 ## --- Optional overrides (defaults shown) ---
   # pathways_cpu_node_pool_machine_type: n4-highmem-80
   # pathways_cpu_quota: "256"

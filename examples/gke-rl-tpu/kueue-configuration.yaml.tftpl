@@ -56,9 +56,7 @@ spec:
   preemption:
     reclaimWithinCohort: Never # Don't preempt other queues in the cohort.
     withinClusterQueue: LowerPriority
-  namespaceSelector:
-    matchLabels:
-      kubernetes.io/metadata.name: "${namespace}"
+  namespaceSelector: {} # match all. A namespace also needs a LocalQueue to submit jobs.
   resourceGroups:
   - coveredResources: ["google.com/tpu", "cpu", "memory"]
     flavors:

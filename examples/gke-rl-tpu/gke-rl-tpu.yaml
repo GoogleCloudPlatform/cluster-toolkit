@@ -41,6 +41,12 @@ vars:
   rollout_tpu_topology: 2x2x1
   rollout_machine_type: tpu7x-standard-4t
 
+  # TPU capacity for each role. Pools are on-demand unless one of these is set.
+  trainer_reservation_affinity: {consume_reservation_type: "NO_RESERVATION", specific_reservations: []}
+  trainer_spot: false
+  rollout_reservation_affinity: {consume_reservation_type: "NO_RESERVATION", specific_reservations: []}
+  rollout_spot: false
+
   # Shared CPU pool for Pathways heads and the RL orchestrator.
   # Pathways heads for large models can need more than 512 GB of memory.
   pathways_cpu_node_pool_machine_type: n4-highmem-80
@@ -155,6 +161,8 @@ deployment_groups:
       name: trainer-pool
       disk_type: hyperdisk-balanced
       machine_type: $(vars.trainer_machine_type)
+      reservation_affinity: $(vars.trainer_reservation_affinity)
+      spot: $(vars.trainer_spot)
       auto_upgrade: true
       enable_dranet: true
       zones: [$(vars.zone)]
@@ -192,6 +200,8 @@ deployment_groups:
       name: rollout-pool
       disk_type: hyperdisk-balanced
       machine_type: $(vars.rollout_machine_type)
+      reservation_affinity: $(vars.rollout_reservation_affinity)
+      spot: $(vars.rollout_spot)
       auto_upgrade: true
       enable_dranet: true
       zones: [$(vars.zone)]

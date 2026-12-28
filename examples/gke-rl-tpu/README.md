@@ -92,6 +92,8 @@ Before you start, make sure you have performed the following tasks:
 
    Optional overrides (uncomment in `gke-rl-tpu-deployment.yaml` to change):
 
+   * `trainer_reservation_affinity`, `rollout_reservation_affinity`: the TPU reservation for each role.
+   * `trainer_spot`, `rollout_spot`: whether each role uses Spot capacity. A role can't use both Spot and a reservation. GKE can reclaim Spot nodes at any time.
    * `pathways_cpu_node_pool_machine_type`: the machine type for the autoscaled `cpu-np` pool. Pathways heads for large models can need more than 512 GB of memory.
    * `pathways_cpu_quota`: the Kueue CPU admission quota (in vCPUs) for `pathways-flavor`, not node sizing.
    * `pathways_memory_quota`: the Kueue memory admission quota for `pathways-flavor`, not node sizing.

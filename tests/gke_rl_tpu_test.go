@@ -16,13 +16,16 @@ package tests
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/modulewriter"
 	"hpc-toolkit/pkg/sourcereader"
 	"hpc-toolkit/pkg/validators"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -34,6 +37,10 @@ func TestGKERLTPUExpand(t *testing.T) {
 	t.Setenv("GCLUSTER_AIR_GAPPED", "true")
 
 	for topology, wantNodes := range map[string]int64{"2x2x1": 1, "2x2x2": 2} {
+		wantPolicy := "trainer-policy-id"
+		if topology != "2x2x1" {
+			wantPolicy = "rollout-policy-id"
+		}
 		t.Run(topology, func(t *testing.T) {
 			bp, _, err := config.NewBlueprint("../examples/gke-rl-tpu/gke-rl-tpu.yaml")
 			if err != nil {
@@ -64,7 +71,57 @@ func TestGKERLTPUExpand(t *testing.T) {
 			if got := rollout.Settings.Get("static_node_count"); !got.RawEquals(cty.NumberIntVal(wantNodes)) {
 				t.Errorf("rollout-pool static_node_count = %#v, want %d", got, wantNodes)
 			}
+			checkGKERLTPUDeployment(t, bp, wantNodes, wantPolicy)
 		})
+	}
+}
+
+// checkGKERLTPUDeployment writes the deployment folder and evaluates the generated Terraform,
+// which covers staged files and the expressions that use module outputs.
+func checkGKERLTPUDeployment(t *testing.T, bp config.Blueprint, wantNodes int64, wantPolicy string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "gke-rl-tpu")
+	if err := modulewriter.WriteDeployment(bp, dir); err != nil {
+		t.Fatalf("WriteDeployment: %v", err)
+	}
+	primary := filepath.Join(dir, "primary")
+	vars := map[string]cty.Value{}
+	for name, attr := range parseHCLFile(t, filepath.Join(primary, "terraform.tfvars")).Attributes {
+		vars[name] = evalExpr(t, attr.Expr, nil)
+	}
+	vars["trainer_spot"] = cty.True // Differs from rollout_spot, to check that each pool uses its own.
+	vars["rollout_reservation_affinity"] = cty.StringVal("rollout-reservation")
+	policy := func(name string) cty.Value {
+		return cty.ObjectVal(map[string]cty.Value{"placement_policy": cty.ObjectVal(map[string]cty.Value{"name": cty.StringVal(name)})})
+	}
+	pool := func(nodes int64) cty.Value {
+		return cty.ObjectVal(map[string]cty.Value{
+			"tpu_accelerator_type": cty.StringVal("tpu7x"), "total_static_node_count": cty.NumberIntVal(nodes), "tpu_chips_per_node": cty.NumberIntVal(4),
+		})
+	}
+	ctx := &hcl.EvalContext{Variables: map[string]cty.Value{
+		"var": cty.ObjectVal(vars),
+		"module": cty.ObjectVal(map[string]cty.Value{
+			"trainer_policy": policy("trainer-policy-id"), "rollout_policy": policy("rollout-policy-id"),
+			"trainer-pool": pool(1), "rollout-pool": pool(2 * wantNodes),
+		}),
+	}}
+	blocks := parseHCLFile(t, filepath.Join(primary, "main.tf")).Blocks
+	eval := func(module, setting string) cty.Value {
+		return evalExpr(t, findBlockAttribute(t, blocks, "module", setting, module), ctx)
+	}
+
+	assertRawEquals(t, "rollout placement policy", eval("rollout-pool", "placement_policy").GetAttr("name"), cty.StringVal(wantPolicy))
+	for _, role := range []string{"trainer", "rollout"} {
+		for _, setting := range []string{"spot", "reservation_affinity"} {
+			assertRawEquals(t, role+" "+setting, eval(role+"-pool", setting), vars[role+"_"+setting])
+		}
+	}
+	kueue := eval("workload-manager-install", "kueue")
+	templateVars := kueue.GetAttr("config_template_vars")
+	assertRawEquals(t, "rollout_quota", templateVars.GetAttr("rollout_quota"), cty.NumberIntVal(8*wantNodes))
+	if _, err := renderTemplateFile(filepath.Join(primary, kueue.GetAttr("config_path").AsString()), templateVars); err != nil {
+		t.Errorf("rendering the staged Kueue template: %v", err)
 	}
 }
 
