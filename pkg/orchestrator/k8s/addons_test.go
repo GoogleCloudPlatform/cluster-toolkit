@@ -2159,22 +2159,32 @@ func TestIsJobSetAPIAbsent_CachesPerContext(t *testing.T) {
 	c2 := newMockedTestClient(mockExec)
 	probeCalls := 0
 	kc := &k8stest.MockKubeClient{
-		HasAPIGroupVersionFunc: func(_ context.Context, gv string) (bool, error) {
+		HasAPIGroupVersionFunc: func(_ context.Context, _ string) (bool, error) {
 			probeCalls++
-			return probeCalls > 1, nil
+			switch probeCalls {
+			case 1:
+				return false, errors.New("503 service unavailable")
+			case 2:
+				return false, nil
+			default:
+				return true, nil
+			}
 		},
 	}
 	c2.KubeClient = kc
 	c2.KubeContext = "ctx-a"
 	forb := apierrors.NewForbidden(JobSetGVR.GroupResource(), "j1", errors.New("denied"))
+	if c2.isJobSetAPIAbsent(forb) {
+		t.Fatalf("expected inconclusive /apis error to fall back conservatively (absent=false)")
+	}
 	first := c2.isJobSetAPIAbsent(forb)
 	second := c2.isJobSetAPIAbsent(forb)
-	if !first || !second || len(kc.APIGroupCalls) != 1 || len(mockExec.Calls) != 0 {
-		t.Fatalf("expected cached absent=true on ctx-a with 1 probe and 0 kubectl calls, got probes=%d calls=%d", len(kc.APIGroupCalls), len(mockExec.Calls))
+	if !first || !second || !slices.Equal(kc.APIGroupCalls, []string{"jobset.x-k8s.io", "jobset.x-k8s.io"}) || len(mockExec.Calls) != 0 {
+		t.Fatalf("expected uncached retry then cached absent=true on ctx-a, got calls=%v exec=%v", kc.APIGroupCalls, mockExec.Calls)
 	}
 	c2.KubeContext = "ctx-b"
-	if c2.isJobSetAPIAbsent(forb) || len(kc.APIGroupCalls) != 2 || len(mockExec.Calls) != 0 {
-		t.Errorf("expected reprobe on ctx-b, probes=%d calls=%d", len(kc.APIGroupCalls), len(mockExec.Calls))
+	if c2.isJobSetAPIAbsent(forb) || !slices.Equal(kc.APIGroupCalls, []string{"jobset.x-k8s.io", "jobset.x-k8s.io", "jobset.x-k8s.io"}) || len(mockExec.Calls) != 0 {
+		t.Errorf("expected reprobe on ctx-b, got calls=%v exec=%v", kc.APIGroupCalls, mockExec.Calls)
 	}
 }
 

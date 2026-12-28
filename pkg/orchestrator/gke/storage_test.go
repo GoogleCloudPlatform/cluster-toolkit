@@ -1714,8 +1714,11 @@ func newExistingGatewayPVTestSM(t *testing.T, pvName, pvJSON string, pvErr, delE
 	if delErr != nil {
 		kc.DeleteErrs = map[string]error{"persistentvolumes": delErr}
 	}
-	kc.GetFunc = func(gvr schema.GroupVersionResource, _, name string) (*unstructured.Unstructured, error) {
-		if gvr != k8s.PVGVR || name != pvName {
+	kc.GetFunc = func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
+		if gvr == k8s.PVGVR && ns != "" {
+			t.Errorf("GetResource(%s, %q, %q): cluster-scoped PV lookup must pass empty namespace", gvr.Resource, ns, name)
+		}
+		if gvr != k8s.PVGVR || ns != "" || name != pvName {
 			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
 		}
 		calls++
@@ -4595,8 +4598,12 @@ func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) 
 
 func assertGKEAccessChecks(t *testing.T, label string, kc *k8stest.MockKubeClient, exec *k8stest.MockExecutor, wantAccess int) {
 	t.Helper()
-	if len(kc.AccessChecks) != wantAccess {
-		t.Errorf("%s: CheckAccess calls = %d, want %d", label, len(kc.AccessChecks), wantAccess)
+	want := slices.Repeat([]k8stest.AccessCheck{{
+		Verb:     "create",
+		Resource: "persistentvolumes",
+	}}, wantAccess)
+	if !slices.Equal(kc.AccessChecks, want) {
+		t.Errorf("%s: AccessChecks = %+v, want %+v", label, kc.AccessChecks, want)
 	}
 	if len(exec.Calls) != 0 {
 		t.Errorf("%s: expected 0 kubectl calls, got %v", label, exec.Calls)
@@ -4884,12 +4891,7 @@ func assertFilestoreGatewayLifecycleCase(t *testing.T, scenario, pvJSON string, 
 	if err != nil {
 		t.Fatalf("%s: ProcessMounts failed: %v", scenario, err)
 	}
-	if len(exec.Calls) != 0 {
-		t.Fatalf("%s: expected 0 kubectl calls, got %v", scenario, exec.Calls)
-	}
-	if len(kc.AccessChecks) != 1 {
-		t.Fatalf("%s: CheckAccess calls = %d, want 1", scenario, len(kc.AccessChecks))
-	}
+	assertGKEAccessChecks(t, scenario, kc, exec, 1)
 	var wantDeleted []string
 	if expectDelete {
 		wantDeleted = []string{pvName}
@@ -4925,12 +4927,7 @@ func TestFilestoreGateway_RBACParity(t *testing.T) {
 
 	_, _, err = sm.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{ProjectID: "my-proj"})
 	k8stest.AssertErrContains(t, err, "SelfSubjectAccessReview denied")
-	if len(kcDeny.AccessChecks) != 2 {
-		t.Fatalf("CheckAccess calls = %d, want 2", len(kcDeny.AccessChecks))
-	}
-	if len(mockDeny.Calls) != 0 {
-		t.Fatalf("expected 0 kubectl calls, got %v", mockDeny.Calls)
-	}
+	assertGKEAccessChecks(t, "Filestore RBAC parity", kcDeny, mockDeny, 2)
 
 	t.Run("dry-run skips PV create RBAC check", func(t *testing.T) {
 		mockDryRun := k8stest.NewMockExecutor(nil)

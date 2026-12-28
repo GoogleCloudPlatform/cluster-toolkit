@@ -722,27 +722,18 @@ func TestSetTelemetryProjectID_Wiring(t *testing.T) {
 }
 
 func TestExecute_LazyTfVersion(t *testing.T) {
+	_, resetTelemetryState := setupIsolatedExecuteTest(t)
 	origTfVersion := tfVersionFunc
 	origCommitInfo := GitCommitInfo
 	origTagVersion := GitTagVersion
 	origBranch := GitBranch
-	origOut := rootCmd.OutOrStdout()
-	origErr := rootCmd.ErrOrStderr()
 	origTmpl := rootCmd.VersionTemplate()
-	origCollector := telemetryCollector
-	origUserCfg := userConfigExists
 	t.Cleanup(func() {
 		tfVersionFunc = origTfVersion
 		GitCommitInfo = origCommitInfo
 		GitTagVersion = origTagVersion
 		GitBranch = origBranch
-		rootCmd.SetOut(origOut)
-		rootCmd.SetErr(origErr)
-		rootCmd.SetArgs(nil)
 		rootCmd.SetVersionTemplate(origTmpl)
-		telemetryCollector = origCollector
-		userConfigExists = origUserCfg
-		telemetryFlushed.Store(false)
 		_ = rootCmd.Flags().Set("version", "false")
 		_ = rootCmd.Flags().Set("help", "false")
 		_ = job.JobCmd.Flags().Set("help", "false")
@@ -752,77 +743,63 @@ func TestExecute_LazyTfVersion(t *testing.T) {
 	GitTagVersion = "v1.111.0"
 	GitBranch = "develop"
 
-	t.Run("gcluster job --help never calls tfVersionFunc", func(t *testing.T) {
-		var calls int
-		tfVersionFunc = func() (string, error) {
-			calls++
-			return "1.12.2", nil
-		}
-		var out bytes.Buffer
-		rootCmd.SetOut(&out)
-		rootCmd.SetErr(&out)
-		rootCmd.SetArgs([]string{"job", "--help"})
-		telemetryFlushed.Store(false)
-		userConfigExists = false
-		telemetryCollector = nil
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		tfVer     string
+		tfErr     error
+		wantCalls int
+		wantSub   string
+		forbidSub string
+	}{
+		{
+			name:      "gcluster job --help never calls tfVersionFunc",
+			args:      []string{"job", "--help"},
+			tfVer:     "1.12.2",
+			wantCalls: 0,
+		},
+		{
+			name:      "--version calls tfVersionFunc lazily and renders Terraform version",
+			args:      []string{"--version"},
+			tfVer:     "1.12.2",
+			wantCalls: 1,
+			wantSub:   "Terraform version: 1.12.2\n",
+		},
+		{
+			name:      "--version omits Terraform line when tfVersionFunc fails",
+			args:      []string{"--version"},
+			tfErr:     errors.New("terraform not found"),
+			wantCalls: 1,
+			forbidSub: "Terraform version:",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetTelemetryState()
+			_ = rootCmd.Flags().Set("version", "false")
+			_ = rootCmd.Flags().Set("help", "false")
+			_ = job.JobCmd.Flags().Set("help", "false")
+			var calls int
+			tfVersionFunc = func() (string, error) {
+				calls++
+				return tc.tfVer, tc.tfErr
+			}
+			var out bytes.Buffer
+			rootCmd.SetOut(&out)
+			rootCmd.SetErr(&out)
+			rootCmd.SetArgs(tc.args)
 
-		if err := Execute(); err != nil {
-			t.Fatalf("Execute(job --help) err = %v", err)
-		}
-		if calls != 0 {
-			t.Errorf("tfVersionFunc called %d times for 'gcluster job --help', want 0", calls)
-		}
-	})
-
-	t.Run("--version calls tfVersionFunc lazily and renders Terraform version", func(t *testing.T) {
-		var calls int
-		tfVersionFunc = func() (string, error) {
-			calls++
-			return "1.12.2", nil
-		}
-		var out bytes.Buffer
-		rootCmd.SetOut(&out)
-		rootCmd.SetErr(&out)
-		rootCmd.SetArgs([]string{"--version"})
-		telemetryFlushed.Store(false)
-		userConfigExists = false
-		telemetryCollector = nil
-		_ = rootCmd.Flags().Set("version", "false")
-
-		if err := Execute(); err != nil {
-			t.Fatalf("Execute(--version) err = %v", err)
-		}
-		if calls != 1 {
-			t.Errorf("tfVersionFunc called %d times for --version, want 1", calls)
-		}
-		if !strings.Contains(out.String(), "Terraform version: 1.12.2\n") {
-			t.Errorf("--version output = %q, want Terraform version line", out.String())
-		}
-	})
-
-	t.Run("--version omits Terraform line when tfVersionFunc fails", func(t *testing.T) {
-		var calls int
-		tfVersionFunc = func() (string, error) {
-			calls++
-			return "", errors.New("terraform not found")
-		}
-		var out bytes.Buffer
-		rootCmd.SetOut(&out)
-		rootCmd.SetErr(&out)
-		rootCmd.SetArgs([]string{"--version"})
-		telemetryFlushed.Store(false)
-		userConfigExists = false
-		telemetryCollector = nil
-		_ = rootCmd.Flags().Set("version", "false")
-
-		if err := Execute(); err != nil {
-			t.Fatalf("Execute(--version) err = %v", err)
-		}
-		if calls != 1 {
-			t.Errorf("tfVersionFunc called %d times for --version, want 1", calls)
-		}
-		if strings.Contains(out.String(), "Terraform version:") {
-			t.Errorf("--version output = %q, want no Terraform version line on error", out.String())
-		}
-	})
+			if err := Execute(); err != nil {
+				t.Fatalf("Execute(%v) err = %v", tc.args, err)
+			}
+			if calls != tc.wantCalls {
+				t.Errorf("tfVersionFunc called %d times, want %d", calls, tc.wantCalls)
+			}
+			if tc.wantSub != "" && !strings.Contains(out.String(), tc.wantSub) {
+				t.Errorf("output = %q, want substring %q", out.String(), tc.wantSub)
+			}
+			if tc.forbidSub != "" && strings.Contains(out.String(), tc.forbidSub) {
+				t.Errorf("output = %q, want no %q", out.String(), tc.forbidSub)
+			}
+		})
+	}
 }

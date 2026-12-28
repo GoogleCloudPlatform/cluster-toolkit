@@ -160,12 +160,18 @@ func TestOpenInspectOutput_UnwritableCWDFallback(t *testing.T) {
 }
 
 func TestHasKueueInstalledFailsOpen(t *testing.T) {
-	c := newMockedTestClient(k8stest.NewMockExecutor(nil))
-	c.KubeClient = &k8stest.MockKubeClient{
+	mockExec := k8stest.NewMockExecutor(nil)
+	c := newMockedTestClient(mockExec)
+	c.KubeContext = k8stest.TestContext
+	kc := &k8stest.MockKubeClient{
 		APIGroupErrs: map[string]error{"kueue.x-k8s.io": errors.New("Unable to connect to the server: timeout")},
 	}
+	c.KubeClient = kc
 	if !c.HasKueueInstalled() {
 		t.Errorf("expected HasKueueInstalled() to fail open (true) on transient error")
+	}
+	if len(kc.APIGroupCalls) != 1 || kc.APIGroupCalls[0] != "kueue.x-k8s.io" || len(mockExec.Calls) != 0 {
+		t.Errorf("calls = (api=%v, exec=%v), want ([kueue.x-k8s.io], [])", kc.APIGroupCalls, mockExec.Calls)
 	}
 }
 

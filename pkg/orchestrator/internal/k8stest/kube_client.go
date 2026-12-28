@@ -180,7 +180,17 @@ func (m *MockKubeClient) ListResources(gvr schema.GroupVersionResource, namespac
 	return out, nil
 }
 
+func validateClusterScopedNamespace(gvr schema.GroupVersionResource, op, namespace string) error {
+	if gvr.Resource == "persistentvolumes" && namespace != "" {
+		return fmt.Errorf("cluster-scoped %s %s must pass empty namespace, got %q", gvr.Resource, op, namespace)
+	}
+	return nil
+}
+
 func (m *MockKubeClient) GetResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
+	if err := validateClusterScopedNamespace(gvr, "lookup", namespace); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	if m.GetCounts != nil {
 		m.GetCounts[gvr.Resource]++
@@ -219,6 +229,9 @@ func (m *MockKubeClient) GetResource(gvr schema.GroupVersionResource, namespace,
 }
 
 func (m *MockKubeClient) DeleteResource(gvr schema.GroupVersionResource, namespace, name string, pre *metav1.Preconditions) error {
+	if err := validateClusterScopedNamespace(gvr, "delete", namespace); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.DeleteErrs[gvr.Resource]; err != nil {
