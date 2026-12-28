@@ -2657,6 +2657,44 @@ func TestExtractControllerVersion(t *testing.T) {
 			}}}}},
 			want: "v1.2.3",
 		},
+		{
+			name: "container_name_hint_wins_over_sidecar",
+			hint: "jobset",
+			dep: &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+				{Name: "istio-proxy", Image: "docker.io/istio/proxyv2:1.22.0"},
+				{Name: "jobset", Image: "registry.example.com/custom/ctrl:v0.12.0"},
+			}}}}},
+			want: "v0.12.0",
+		},
+		{
+			name: "multi_container_unmatched_avoids_sidecar_and_uses_label",
+			hint: "jobset",
+			dep: &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{appVersionLabel: "v0.12.0"}},
+				Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+					{Name: "istio-proxy", Image: "docker.io/istio/proxyv2:1.22.0"},
+					{Name: "controller", Image: "registry.example.com/custom/ctrl:v0.9.9"},
+				}}}},
+			},
+			want: "v0.12.0",
+		},
+		{
+			name: "multi_container_unmatched_without_label_errors_instead_of_picking_sidecar",
+			hint: "jobset",
+			dep: &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+				{Name: "istio-proxy", Image: "docker.io/istio/proxyv2:1.22.0"},
+				{Name: "controller", Image: "registry.example.com/custom/ctrl:v0.9.9"},
+			}}}}},
+			wantErr: "no controller image matched",
+		},
+		{
+			name: "single_container_unmatched_still_extracts_tag",
+			hint: "jobset",
+			dep: &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+				{Name: "controller", Image: "registry.example.com/custom/ctrl:v0.12.0"},
+			}}}}},
+			want: "v0.12.0",
+		},
 	}
 
 	for _, tc := range cases {

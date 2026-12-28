@@ -813,7 +813,6 @@ const (
 type AddonOutcome string
 
 const (
-	AddonOutcomeUnknown      AddonOutcome = ""
 	AddonOutcomeInstalled    AddonOutcome = "installed"
 	AddonOutcomeInstalledNow AddonOutcome = "installed now"
 	AddonOutcomeUpgraded     AddonOutcome = "upgraded"

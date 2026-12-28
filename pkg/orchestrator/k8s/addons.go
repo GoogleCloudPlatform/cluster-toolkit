@@ -1034,8 +1034,9 @@ func ProbeDeployment(kc KubeClient, namespace, name string) (dep *appsv1.Deploym
 
 // ExtractControllerVersion extracts the controller version from dep, preferring the
 // image tag parsed via ParseImageRef (selecting container "manager", then a container
-// matching imageHint, then the first container) and falling back to the
-// app.kubernetes.io/version label for digest-pinned images without a tag.
+// matching imageHint by image leaf, container name, or image path, or the sole container
+// when unambiguous) and falling back to the app.kubernetes.io/version label when no
+// controller image tag can be determined.
 func ExtractControllerVersion(dep *appsv1.Deployment, imageHint string) (string, error) {
 	if dep == nil {
 		return "", fmt.Errorf("deployment object is nil")
@@ -1051,27 +1052,45 @@ func ExtractControllerVersion(dep *appsv1.Deployment, imageHint string) (string,
 	if ver := controllerVersionFromLabels(dep); ver != "" {
 		return ver, nil
 	}
+	if image == "" {
+		return "", fmt.Errorf("no controller image matched %q in deployment", imageHint)
+	}
 	return "", fmt.Errorf("no tag found in controller image: %s", image)
 }
 
 func selectControllerContainerImage(containers []corev1.Container, imageHint string) string {
 	hint := strings.ToLower(strings.TrimSpace(imageHint))
-	var repoMatch, anyMatch string
+	var leafMatch, nameMatch, pathMatch string
 	for _, ct := range containers {
 		img := strings.TrimSpace(ct.Image)
 		if ct.Name == "manager" && img != "" {
 			return img
 		}
-		if hint == "" {
+		if hint == "" || img == "" {
 			continue
 		}
-		if repoMatch == "" && imageLeafMatchesHint(img, hint) {
-			repoMatch = img
-		} else if anyMatch == "" && strings.Contains(strings.ToLower(img), hint) {
-			anyMatch = img
-		}
+		leafMatch, nameMatch, pathMatch = updateContainerHintMatches(ct, img, hint, leafMatch, nameMatch, pathMatch)
 	}
-	return cmp.Or(repoMatch, anyMatch, strings.TrimSpace(containers[0].Image))
+	if matched := cmp.Or(leafMatch, nameMatch, pathMatch); matched != "" {
+		return matched
+	}
+	if len(containers) == 1 || hint == "" {
+		return strings.TrimSpace(containers[0].Image)
+	}
+	return ""
+}
+
+func updateContainerHintMatches(ct corev1.Container, img, hint, leafMatch, nameMatch, pathMatch string) (string, string, string) {
+	if leafMatch == "" && imageLeafMatchesHint(img, hint) {
+		return img, nameMatch, pathMatch
+	}
+	if nameMatch == "" && strings.Contains(strings.ToLower(ct.Name), hint) {
+		return leafMatch, img, pathMatch
+	}
+	if pathMatch == "" && strings.Contains(strings.ToLower(img), hint) {
+		return leafMatch, nameMatch, img
+	}
+	return leafMatch, nameMatch, pathMatch
 }
 
 func imageLeafMatchesHint(image, hint string) bool {
