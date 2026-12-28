@@ -13,6 +13,7 @@
 # limitations under the License.
 """Tests for scoped temporary directories and log paths across OFE."""
 
+import ast
 import importlib.util
 from pathlib import Path
 import re
@@ -51,6 +52,9 @@ WEBSERVER_STARTUP_PATH = (
     OFE_DIR / "infrastructure_files" / "gcs_bucket" / "webserver" / "startup.sh"
 )
 DEV_GUIDE_PATH = OFE_DIR / "docs" / "developer_guide.md"
+CLUSTERS_VIEW_PATH = (
+    OFE_DIR / "website" / "ghpcfe" / "views" / "clusters.py"
+)
 
 
 def _load_c2_daemon():
@@ -226,13 +230,23 @@ class C2DaemonTempPathTests(unittest.TestCase):
         uploaded = {}
         with mock.patch.object(
             self.daemon, "_upload_log_files", side_effect=uploaded.update
-        ), mock.patch.object(self.daemon, "_rerun_ansible"), mock.patch.object(
+        ), mock.patch.object(
+            self.daemon, "_download_gcs_directory"
+        ), mock.patch.object(
+            self.daemon.subprocess, "run"
+        ), mock.patch.object(
             self.daemon, "send_message"
         ) as mock_send:
             self.daemon.cb_sync({"ackid": "ack-1"})
 
+        ansible_local = uploaded.get("controller_logs/tmp/ansible.log", "")
+        self.assertTrue(ansible_local.endswith("/ansible.log"), ansible_local)
         self.assertEqual(
-            uploaded,
+            {
+                k: v
+                for k, v in uploaded.items()
+                if k != "controller_logs/tmp/ansible.log"
+            },
             {
                 "controller_logs/tmp/setup.log": "/var/log/slurm/setup.log",
                 "controller_logs/var/log/messages": "/var/log/messages",
@@ -247,6 +261,25 @@ class C2DaemonTempPathTests(unittest.TestCase):
                 ),
             },
         )
+        clusters_tree = ast.parse(CLUSTERS_VIEW_PATH.read_text(encoding="utf-8"))
+        log_view = next(
+            n
+            for n in clusters_tree.body
+            if isinstance(n, ast.ClassDef) and n.name == "ClusterLogFileView"
+        )
+        valid_logs = next(
+            n.value
+            for n in log_view.body
+            if isinstance(n, ast.Assign)
+            and [ast.unparse(t) for t in n.targets] == ["valid_logs"]
+        )
+        view_gcs_keys = {
+            f"controller_logs/{kv['args'].elts[1].value}"
+            for entry in valid_logs.elts
+            if (kv := {k.value: v for k, v in zip(entry.keys, entry.values)})
+            and ast.unparse(kv["type"]) == "GCSFile"
+        }
+        self.assertEqual(view_gcs_keys, set(uploaded))
         mock_send.assert_called_once_with(
             "ACK", {"ackid": "ack-1", "status": "i"}
         )

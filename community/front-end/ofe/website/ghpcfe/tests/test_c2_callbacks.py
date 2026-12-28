@@ -1143,17 +1143,20 @@ class C2StaticAndMigrationTests(unittest.TestCase):
                         self.assertIn(cb_val.value, registered, view_file.name)
                         cmd_arg = node.args[1]
                         self.assertIsInstance(cmd_arg, ast.Constant)
-                        cb_data_keys = frozenset()
+                        cb_data = {}
                         if "callback_data" in kwargs:
                             cb_data_node = kwargs["callback_data"]
                             self.assertIsInstance(cb_data_node, ast.Dict)
-                            cb_data_keys = frozenset(
-                                k.value for k in cb_data_node.keys
-                            )
+                            cb_data = {
+                                k.value: ast.unparse(v)
+                                for k, v in zip(
+                                    cb_data_node.keys, cb_data_node.values
+                                )
+                            }
                         observed[class_node.name] = (
                             cmd_arg.value,
                             cb_val.value,
-                            cb_data_keys,
+                            cb_data,
                         )
 
         self.assertEqual(
@@ -1162,22 +1165,22 @@ class C2StaticAndMigrationTests(unittest.TestCase):
                 "BackendCustomAppInstall": (
                     "INSTALL_APPLICATION",
                     "app_install",
-                    frozenset({"app_id"}),
+                    {"app_id": "app.id"},
                 ),
                 "BackendSpackInstall": (
                     "SPACK_INSTALL",
                     "spack_install",
-                    frozenset({"app_id"}),
+                    {"app_id": "app.id"},
                 ),
                 "BackendSyncCluster": (
                     "SYNC",
                     "cluster_sync",
-                    frozenset(),
+                    {},
                 ),
                 "BackendJobRun": (
                     "RUN_JOB",
                     "job_run",
-                    frozenset({"job_id"}),
+                    {"job_id": "job.id"},
                 ),
             },
         )
