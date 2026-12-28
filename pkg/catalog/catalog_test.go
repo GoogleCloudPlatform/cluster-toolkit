@@ -524,8 +524,26 @@ func verifyLLMsRenderOutputs(t *testing.T, cat Catalog) {
 	if strings.Contains(llms1, "a4xm_reservation_name") {
 		t.Errorf("RenderLLMsTxt must not contain non-existent variable name a4xm_reservation_name")
 	}
+	verifyPerPoolReservationVars(t, llms1)
 	verifyLLMsMatrixRows(t, llms1, cat.Blueprints)
 	verifyLLMsFullOutput(t, cat)
+}
+
+func verifyPerPoolReservationVars(t *testing.T, llms string) {
+	t.Helper()
+	found := false
+	for line := range strings.SplitSeq(llms, "\n") {
+		perPool := strings.Contains(line, "GKE per-pool reservation variables")
+		found = found || perPool
+		for _, v := range []string{"`trainer_reservation_affinity`", "`rollout_reservation_affinity`"} {
+			if strings.Contains(line, "reservation variables") && strings.Contains(line, v) != perPool {
+				t.Errorf("%s must be listed only as a GKE per-pool reservation variable, got line: %s", v, line)
+			}
+		}
+	}
+	if !found {
+		t.Error("RenderLLMsTxt is missing the GKE per-pool reservation variables")
+	}
 }
 
 func verifyLLMsMatrixRows(t *testing.T, llmsTxt string, blueprints []BlueprintEntry) {
