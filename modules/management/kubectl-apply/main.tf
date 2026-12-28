@@ -281,7 +281,7 @@ locals {
   } : {}
 
   agent_sandbox_config_values = !local.install_agent_sandbox ? "" : yamlencode({
-    replicas     = try(var.agent_sandbox.replicas, null)
+    replicas     = try(var.agent_sandbox.controller_replicas, null)
     nodeSelector = local.agent_sandbox_node_selector
     tolerations  = local.agent_sandbox_tolerations
     resources    = local.agent_sandbox_resources

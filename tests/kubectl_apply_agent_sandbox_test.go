@@ -17,6 +17,7 @@ package tests
 import (
 	"bytes"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -178,17 +179,17 @@ func buildAgentSandboxVarValue(in agentSandboxEvalInput) cty.Value {
 		"effect":   cty.String,
 	}))
 	objType := cty.Object(map[string]cty.Type{
-		"install":           cty.Bool,
-		"version":           cty.String,
-		"extensions":        cty.Bool,
-		"replicas":          cty.Number,
-		"controller_cpu":    cty.String,
-		"controller_memory": cty.String,
-		"node_selector":     cty.Map(cty.String),
-		"tolerations":       tolListType,
-		"extra_args":        cty.List(cty.String),
-		"manifest_url":      cty.String,
-		"dependencies":      cty.List(cty.String),
+		"install":             cty.Bool,
+		"version":             cty.String,
+		"extensions":          cty.Bool,
+		"controller_replicas": cty.Number,
+		"controller_cpu":      cty.String,
+		"controller_memory":   cty.String,
+		"node_selector":       cty.Map(cty.String),
+		"tolerations":         tolListType,
+		"extra_args":          cty.List(cty.String),
+		"manifest_url":        cty.String,
+		"dependencies":        cty.List(cty.String),
 	})
 	if in.nullVar {
 		return cty.NullVal(objType)
@@ -206,23 +207,23 @@ func buildAgentSandboxVarValue(in agentSandboxEvalInput) cty.Value {
 	if in.extensions != nil {
 		extVal = cty.BoolVal(*in.extensions)
 	}
-	repVal := cty.NumberIntVal(1)
+	repVal := cty.NullVal(cty.Number)
 	if in.replicas != nil {
 		repVal = cty.NumberFloatVal(*in.replicas)
 	}
 
 	return cty.ObjectVal(map[string]cty.Value{
-		"install":           installVal,
-		"version":           verVal,
-		"extensions":        extVal,
-		"replicas":          repVal,
-		"controller_cpu":    optStringVal(in.controllerCPU),
-		"controller_memory": optStringVal(in.controllerMemory),
-		"node_selector":     buildStringMapCty(in.nodeSelector, in.nullNodeSelector),
-		"tolerations":       buildTolerationsListCty(in.tolerations, in.nullTolerations),
-		"extra_args":        buildStringListCty(in.extraArgs, in.nullExtraArgs),
-		"manifest_url":      optStringVal(in.manifestURL),
-		"dependencies":      buildStringListCty(in.dependencies, in.nullDependencies),
+		"install":             installVal,
+		"version":             verVal,
+		"extensions":          extVal,
+		"controller_replicas": repVal,
+		"controller_cpu":      optStringVal(in.controllerCPU),
+		"controller_memory":   optStringVal(in.controllerMemory),
+		"node_selector":       buildStringMapCty(in.nodeSelector, in.nullNodeSelector),
+		"tolerations":         buildTolerationsListCty(in.tolerations, in.nullTolerations),
+		"extra_args":          buildStringListCty(in.extraArgs, in.nullExtraArgs),
+		"manifest_url":        optStringVal(in.manifestURL),
+		"dependencies":        buildStringListCty(in.dependencies, in.nullDependencies),
 	})
 }
 
@@ -361,8 +362,8 @@ func TestKubectlApplyAgentSandboxDefaults(t *testing.T) {
 	}
 
 	cfg := parseAgentSandboxConfigValues(t, res)
-	if cfg["replicas"] != 1 {
-		t.Errorf("replicas = %#v, want 1", cfg["replicas"])
+	if cfg["replicas"] != nil {
+		t.Errorf("replicas = %#v, want null to keep the upstream value", cfg["replicas"])
 	}
 	wantTols := []any{
 		map[string]any{
@@ -551,17 +552,17 @@ func TestKubectlApplyAgentSandboxDisabledAndNull(t *testing.T) {
 			var errs []string
 			if tc.name == "null subfields with install=false" {
 				res, errs = evalAgentSandboxHCLWithVar(t, parsed, cty.ObjectVal(map[string]cty.Value{
-					"install":           cty.NullVal(cty.Bool),
-					"version":           cty.NullVal(cty.String),
-					"extensions":        cty.NullVal(cty.Bool),
-					"replicas":          cty.NullVal(cty.Number),
-					"controller_cpu":    cty.NullVal(cty.String),
-					"controller_memory": cty.NullVal(cty.String),
-					"node_selector":     cty.NullVal(cty.Map(cty.String)),
-					"tolerations":       cty.NullVal(cty.List(cty.Object(map[string]cty.Type{"key": cty.String, "operator": cty.String, "value": cty.String, "effect": cty.String}))),
-					"extra_args":        cty.NullVal(cty.List(cty.String)),
-					"manifest_url":      cty.NullVal(cty.String),
-					"dependencies":      cty.NullVal(cty.List(cty.String)),
+					"install":             cty.NullVal(cty.Bool),
+					"version":             cty.NullVal(cty.String),
+					"extensions":          cty.NullVal(cty.Bool),
+					"controller_replicas": cty.NullVal(cty.Number),
+					"controller_cpu":      cty.NullVal(cty.String),
+					"controller_memory":   cty.NullVal(cty.String),
+					"node_selector":       cty.NullVal(cty.Map(cty.String)),
+					"tolerations":         cty.NullVal(cty.List(cty.Object(map[string]cty.Type{"key": cty.String, "operator": cty.String, "value": cty.String, "effect": cty.String}))),
+					"extra_args":          cty.NullVal(cty.List(cty.String)),
+					"manifest_url":        cty.NullVal(cty.String),
+					"dependencies":        cty.NullVal(cty.List(cty.String)),
 				}), nil, "")
 			} else {
 				res, errs = evalAgentSandboxHCL(t, parsed, tc.in)
@@ -720,7 +721,12 @@ func agentSandboxTemplateFuncs() template.FuncMap {
 		"set":        func(m map[string]any, k string, v any) map[string]any { m[k] = v; return m },
 		"list":       func(v ...any) []any { return v },
 		"concat":     func(lists ...[]any) []any { return slices.Concat(lists...) },
-		"fail":       func(msg string) (string, error) { return "", errors.New(msg) },
+		"dict":       func() map[string]any { return map[string]any{} },
+		"mergeOverwrite": func(dst, src map[string]any) map[string]any {
+			deepMergeMaps(dst, src)
+			return dst
+		},
+		"fail": func(msg string) (string, error) { return "", errors.New(msg) },
 		"default": func(def, v any) any {
 			if v == nil {
 				return def
@@ -760,16 +766,41 @@ func renderAgentSandboxChart(t *testing.T, overrides map[string]any) (map[string
 		return nil, err
 	}
 	byKind := map[string]map[string]any{}
-	for _, doc := range regexp.MustCompile(`(?m)^---$`).Split(buf.String(), -1) {
+	for dec := yaml.NewDecoder(&buf); ; {
 		var m map[string]any
-		if err := yaml.Unmarshal([]byte(doc), &m); err != nil {
-			t.Fatalf("rendered invalid YAML: %v\n%s", err, doc)
+		if err := dec.Decode(&m); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("rendered invalid YAML: %v", err)
 		}
 		if kind, ok := m["kind"].(string); ok {
 			byKind[kind] = m
 		}
 	}
 	return byKind, nil
+}
+
+// Helm splits "set" values on commas, so a comma between two dependencies fails the install.
+func TestHelmInstallDependencyAnchor(t *testing.T) {
+	ctx := &hcl.EvalContext{
+		Functions: map[string]function.Function{"join": stdlib.JoinFunc},
+		Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{
+			"dependencies": cty.ListVal([]cty.Value{cty.StringVal("system"), cty.StringVal("sandbox-controller")}),
+		})},
+	}
+	release := parseHCLFile(t, filepath.Join(kubectlApplyModuleDir, "helm_install", "main.tf")).Blocks[0]
+	for _, dynamic := range release.Body.Blocks {
+		if dynamic.Type != "dynamic" || dynamic.Labels[0] != "set" {
+			continue
+		}
+		set := dynamic.Body.Blocks[0].Body.Attributes
+		if name, _ := set["name"].Expr.Value(nil); !name.IsKnown() || !name.RawEquals(cty.StringVal("tf_dependency_anchor")) {
+			continue
+		}
+		assertRawEquals(t, "tf_dependency_anchor", evalExpr(t, set["value"].Expr, ctx), cty.StringVal("system;sandbox-controller"))
+		return
+	}
+	t.Fatal("tf_dependency_anchor not found")
 }
 
 func TestAgentSandboxChartRender(t *testing.T) {
@@ -794,6 +825,8 @@ spec:
       containers:
       - name: controller
         args: ["--extensions"]
+        resources:
+          requests: {cpu: "1", memory: 1Gi}
 `
 	docs, err := renderAgentSandboxChart(t, map[string]any{
 		"upstreamManifest": upstream,
@@ -814,7 +847,7 @@ spec:
 	for name, tc := range map[string]struct{ got, want any }{
 		"replicas":     {spec["replicas"], 2},
 		"nodeSelector": {pod["nodeSelector"], map[string]any{"workload": "sandbox-controller"}},
-		"resources":    {container["resources"], map[string]any{"requests": map[string]any{"cpu": "2"}}},
+		"resources":    {container["resources"], map[string]any{"requests": map[string]any{"cpu": "2", "memory": "1Gi"}}},
 		"args":         {container["args"], []any{"--extensions", "--test-arg"}},
 	} {
 		if !reflect.DeepEqual(tc.got, tc.want) {

@@ -34,7 +34,7 @@
 {{- if gt (len $containers) 0 }}
 {{- $c := index $containers 0 }}
 {{- if $.Values.resources }}
-{{- $_ := set $c "resources" $.Values.resources }}
+{{- $_ := set $c "resources" (mergeOverwrite (default (dict) $c.resources) $.Values.resources) }}
 {{- end }}
 {{- if $.Values.extraArgs }}
 {{- $_ := set $c "args" (concat (default (list) $c.args) $.Values.extraArgs) }}

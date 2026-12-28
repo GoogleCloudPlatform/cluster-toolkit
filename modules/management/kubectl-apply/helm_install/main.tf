@@ -42,8 +42,9 @@ resource "helm_release" "apply_chart" {
   dynamic "set" {
     for_each = length(var.dependencies) > 0 ? [1] : []
     content {
-      name  = "tf_dependency_anchor"
-      value = join(",", var.dependencies)
+      name = "tf_dependency_anchor"
+      # Helm splits "set" values on commas, so join with a different separator.
+      value = join(";", var.dependencies)
     }
   }
 

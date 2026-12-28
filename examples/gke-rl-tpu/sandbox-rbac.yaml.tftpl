@@ -65,14 +65,13 @@ metadata:
   name: sandbox-allow-rl-ingress
   namespace: "${sandbox_namespace}"
 spec:
-  podSelector:
-    matchLabels:
-      app: agent-sandbox-rl
+  podSelector: {} # Every pod in the sandbox namespace.
   policyTypes:
   - Ingress
   ingress:
-  # ipBlock admits hostNetwork: true TPU rollout pods, which use node IPs.
   # namespaceSelector admits RL pods that use the pod network.
+  # ipBlock is best effort for hostNetwork: true pods, which use node IPs. GKE Dataplane V2
+  # doesn't support network policy rules for them.
   - from:
     - ipBlock:
         cidr: "${node_cidr}"
@@ -89,9 +88,7 @@ metadata:
   name: sandbox-default-egress
   namespace: "${sandbox_namespace}"
 spec:
-  podSelector:
-    matchLabels:
-      app: agent-sandbox-rl
+  podSelector: {} # Every pod in the sandbox namespace.
   policyTypes:
   - Egress
   egress:
@@ -115,9 +112,7 @@ metadata:
   name: sandbox-allow-dns
   namespace: "${sandbox_namespace}"
 spec:
-  podSelector:
-    matchLabels:
-      app: agent-sandbox-rl
+  podSelector: {} # Every pod in the sandbox namespace.
   policyTypes:
   - Egress
   egress:

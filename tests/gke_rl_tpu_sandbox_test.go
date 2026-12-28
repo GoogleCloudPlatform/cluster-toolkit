@@ -133,6 +133,9 @@ func TestGKERLTPUSandboxManifests(t *testing.T) {
 		if kind != "Namespace" && kind != "ClusterRole" && meta["namespace"] != "rl-sandboxes" {
 			t.Errorf("%s %s namespace = %v, want rl-sandboxes", kind, meta["name"], meta["namespace"])
 		}
+		if kind == "NetworkPolicy" && !reflect.DeepEqual(m["spec"].(map[string]any)["podSelector"], map[string]any{}) {
+			t.Errorf("%s must apply to every pod in the namespace, got %#v", meta["name"], m["spec"])
+		}
 	}
 	if docs["Namespace/rl-sandboxes"] == nil {
 		t.Error("the sandbox namespace is not created")

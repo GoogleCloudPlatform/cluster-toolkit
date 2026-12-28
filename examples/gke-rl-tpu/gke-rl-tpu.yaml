@@ -257,6 +257,10 @@ deployment_groups:
       - key: workload
         value: sandbox-controller
         effect: NO_SCHEDULE
+    reconfigure_ignores:
+      google_container_node_pool:
+      # Don't upgrade sandbox nodes on redeploy after a GKE control-plane patch auto-upgrade.
+      - version
     outputs: [node_pool_names]
 
   - id: sandbox-worker-pool
@@ -290,6 +294,10 @@ deployment_groups:
       - key: workload
         value: sandbox
         effect: NO_SCHEDULE
+    reconfigure_ignores:
+      google_container_node_pool:
+      # Don't upgrade sandbox nodes on redeploy after a GKE control-plane patch auto-upgrade.
+      - version
     outputs: [node_pool_names]
 
   - id: workload-manager-install
@@ -320,16 +328,12 @@ deployment_groups:
         install: $(vars.enable_agent_sandbox)
         version: $(vars.agent_sandbox_version)
         extensions: true
-        replicas: 2
+        controller_replicas: 2
         controller_cpu: "2"
         controller_memory: 4Gi
         node_selector:
           workload: sandbox-controller
-        tolerations:
-        - key: workload
-          operator: Equal
-          value: sandbox-controller
-          effect: NoSchedule
+        tolerations: $(sandbox-controller-pool.tolerations)
         dependencies: $(sandbox-controller-pool.node_pool_names)
       apply_manifests:
       - name: sandbox-rbac

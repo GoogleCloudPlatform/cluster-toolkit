@@ -258,15 +258,15 @@ variable "k8s_aibom" {
 }
 
 variable "agent_sandbox" {
-  description = "Install [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) from upstream release manifests. `manifest_url` overrides `version` and `extensions`. The controller tolerates the GKE system node pool taint unless `node_selector` or `tolerations` is set. Create `Sandbox*` resources in a separate `kubectl-apply` module that uses this one, not in `apply_manifests` here, because the resource types might not exist yet."
+  description = "Install [Kubernetes Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) from upstream release manifests. `manifest_url` overrides `version` and `extensions`. The controller tolerates the GKE system node pool taint unless `node_selector` or `tolerations` is set. Don't create `Sandbox*` resources in `apply_manifests` here, because the resource types might not exist yet. Create them in a later deployment group, or in a second `kubectl-apply` module that sets `gke_cluster_exists` to the `k8s_prerequisites_ready` output of this one."
   type = object({
-    install           = optional(bool, false)
-    version           = optional(string, "v1.0.15")
-    extensions        = optional(bool, true)
-    replicas          = optional(number, 1)
-    controller_cpu    = optional(string, null)
-    controller_memory = optional(string, null)
-    node_selector     = optional(map(string), {})
+    install             = optional(bool, false)
+    version             = optional(string, "v1.0.15")
+    extensions          = optional(bool, true)
+    controller_replicas = optional(number, null)
+    controller_cpu      = optional(string, null)
+    controller_memory   = optional(string, null)
+    node_selector       = optional(map(string), {})
     tolerations = optional(list(object({
       key      = optional(string, null)
       operator = optional(string, null)
@@ -285,11 +285,11 @@ variable "agent_sandbox" {
   }
 
   validation {
-    condition = try(var.agent_sandbox.replicas, null) == null || (
-      var.agent_sandbox.replicas >= 1 &&
-      floor(var.agent_sandbox.replicas) == var.agent_sandbox.replicas
+    condition = try(var.agent_sandbox.controller_replicas, null) == null || (
+      var.agent_sandbox.controller_replicas >= 1 &&
+      floor(var.agent_sandbox.controller_replicas) == var.agent_sandbox.controller_replicas
     )
-    error_message = "agent_sandbox.replicas must be a positive integer (>= 1) or null."
+    error_message = "agent_sandbox.controller_replicas must be a positive integer (>= 1) or null."
   }
 
   validation {
