@@ -43,6 +43,7 @@ LIVE_AGENT_COMMANDS: Dict[str, List[str]] = {
     "gemini": ["gemini", "-p", "{prompt}", "-o", "json", "--yolo"],
     "codex": ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "approval_policy=never", "-c", "sandbox_workspace_write.network_access=true", "{prompt}"],
     "claude": ["claude", "-p", "{prompt}", "--dangerously-skip-permissions"],
+    "rovo": ["rovo", "run", "--", "{prompt}"],
 }
 LIVE_AGENT_NOT_RUN_PATTERNS = [re.compile(p, f) for p, f in (
     (r"Please set an Auth method|not logged in|login required|(invalid|missing) api key|API key not valid|error: unexpected argument|unrecognized option|Unknown argument", re.IGNORECASE),
@@ -554,8 +555,9 @@ class LiveCLIEvaluatorBackend:
         git_cfg = self._git_cfg_vars(self._audit_dirs.get(cwd))
         return self._exec(["git", *args], cwd, {**os.environ, **git_cfg}) if git_cfg else self._exec(["git", *args], cwd)
 
-    @staticmethod
-    def _not_run_reason(text: str) -> str:
+    def _not_run_reason(self, text: str) -> str:
+        if self.agent == "rovo" and (text or "").lstrip().startswith("OAuth authentication failed:"):
+            return "OAuth authentication failed"
         for pat in LIVE_AGENT_NOT_RUN_PATTERNS:
             m = pat.search(text or "")
             if m:
