@@ -15,12 +15,15 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: "${sandbox_namespace}"
+  name: ${jsonencode(sandbox_namespace)}
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: Role
 metadata:
   name: sandbox-workload-client
+  namespace: ${jsonencode(sandbox_namespace)}
 rules:
 - apiGroups: ["agents.x-k8s.io"]
   resources: ["sandboxes"]
@@ -42,28 +45,28 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: sandbox-workload-binding
-  namespace: "${sandbox_namespace}"
+  namespace: ${jsonencode(sandbox_namespace)}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
+  kind: Role
   name: sandbox-workload-client
 subjects:
 - kind: ServiceAccount
-  name: "${workload_identity_sa}"
-  namespace: "${workload_namespace}"
+  name: ${jsonencode(workload_identity_sa)}
+  namespace: ${jsonencode(workload_namespace)}
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: sandbox-runner
-  namespace: "${sandbox_namespace}"
+  namespace: ${jsonencode(sandbox_namespace)}
 automountServiceAccountToken: false
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: sandbox-allow-rl-ingress
-  namespace: "${sandbox_namespace}"
+  namespace: ${jsonencode(sandbox_namespace)}
 spec:
   podSelector: {} # Every pod in the sandbox namespace.
   policyTypes:
@@ -74,10 +77,10 @@ spec:
   # doesn't support network policy rules for them.
   - from:
     - ipBlock:
-        cidr: "${node_cidr}"
+        cidr: ${jsonencode(node_cidr)}
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: "${workload_namespace}"
+          kubernetes.io/metadata.name: ${jsonencode(workload_namespace)}
     ports:
     - protocol: TCP
       port: 8000
@@ -86,7 +89,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: sandbox-default-egress
-  namespace: "${sandbox_namespace}"
+  namespace: ${jsonencode(sandbox_namespace)}
 spec:
   podSelector: {} # Every pod in the sandbox namespace.
   policyTypes:
@@ -110,7 +113,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: sandbox-allow-dns
-  namespace: "${sandbox_namespace}"
+  namespace: ${jsonencode(sandbox_namespace)}
 spec:
   podSelector: {} # Every pod in the sandbox namespace.
   policyTypes:

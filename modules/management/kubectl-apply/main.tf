@@ -254,6 +254,7 @@ locals {
   agent_sandbox_user_tolerations = [
     for t in(try(var.agent_sandbox.tolerations, null) != null ? var.agent_sandbox.tolerations : []) :
     tomap({ for tk, tv in t : tk => tv if tv != null })
+    if t != null
   ]
 
   agent_sandbox_tolerations = (
@@ -267,8 +268,8 @@ locals {
     })]
   )
 
-  agent_sandbox_controller_cpu    = try(var.agent_sandbox.controller_cpu, null)
-  agent_sandbox_controller_memory = try(var.agent_sandbox.controller_memory, null)
+  agent_sandbox_controller_cpu    = try(var.agent_sandbox.controller_cpu, null) != null && trimspace(var.agent_sandbox.controller_cpu) != "" ? trimspace(var.agent_sandbox.controller_cpu) : null
+  agent_sandbox_controller_memory = try(var.agent_sandbox.controller_memory, null) != null && trimspace(var.agent_sandbox.controller_memory) != "" ? trimspace(var.agent_sandbox.controller_memory) : null
   agent_sandbox_resources = local.agent_sandbox_controller_cpu != null || local.agent_sandbox_controller_memory != null ? {
     requests = merge(
       local.agent_sandbox_controller_cpu != null ? { cpu = local.agent_sandbox_controller_cpu } : {},
@@ -290,8 +291,15 @@ locals {
 }
 
 data "http" "agent_sandbox_manifest" {
-  count = local.install_agent_sandbox ? 1 : 0
-  url   = local.agent_sandbox_manifest_url
+  count              = local.install_agent_sandbox ? 1 : 0
+  url                = local.agent_sandbox_manifest_url
+  request_timeout_ms = 30000
+
+  retry {
+    attempts     = 3
+    min_delay_ms = 1000
+    max_delay_ms = 5000
+  }
 
   lifecycle {
     postcondition {

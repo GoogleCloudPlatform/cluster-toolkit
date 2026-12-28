@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+%{ if enable_agent_sandbox ~}
 managerConfig:
   controllerManagerConfigYaml: |
     # Kueue skips the short-lived pods in the sandbox namespace.
@@ -23,4 +24,5 @@ managerConfig:
         values:
         - kube-system
         - kueue-system
-        - "${sandbox_namespace}"
+        - ${jsonencode(sandbox_namespace)}
+%{ endif ~}

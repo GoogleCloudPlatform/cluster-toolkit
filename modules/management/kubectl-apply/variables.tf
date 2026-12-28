@@ -293,22 +293,22 @@ variable "agent_sandbox" {
   }
 
   validation {
-    condition     = try(var.agent_sandbox.manifest_url, null) == null || trimspace(var.agent_sandbox.manifest_url) == "" || startswith(var.agent_sandbox.manifest_url, "https://")
+    condition     = try(var.agent_sandbox.manifest_url, null) == null || trimspace(var.agent_sandbox.manifest_url) == "" || startswith(trimspace(var.agent_sandbox.manifest_url), "https://")
     error_message = "agent_sandbox.manifest_url must be null, empty, or start with 'https://'."
   }
 
   validation {
     condition = alltrue([
       for t in(try(var.agent_sandbox.tolerations, null) != null ? var.agent_sandbox.tolerations : []) :
-      t.operator == null || contains(["Equal", "Exists"], t.operator)
+      t != null && (t.operator == null || contains(["Equal", "Exists"], t.operator))
     ])
-    error_message = "Each agent_sandbox.tolerations entry must have operator 'Equal', 'Exists', or null."
+    error_message = "Each agent_sandbox.tolerations entry must be non-null and have operator 'Equal', 'Exists', or null."
   }
 
   validation {
     condition = alltrue([
       for t in(try(var.agent_sandbox.tolerations, null) != null ? var.agent_sandbox.tolerations : []) :
-      t.effect == null || t.effect == "" || contains(["NoSchedule", "PreferNoSchedule", "NoExecute"], t.effect)
+      t == null || t.effect == null || t.effect == "" || contains(["NoSchedule", "PreferNoSchedule", "NoExecute"], t.effect)
     ])
     error_message = "Each agent_sandbox.tolerations entry must have a Kubernetes effect ('NoSchedule', 'PreferNoSchedule', 'NoExecute'), empty string, or null (not GKE taint spellings such as 'NO_SCHEDULE')."
   }
@@ -316,7 +316,7 @@ variable "agent_sandbox" {
   validation {
     condition = alltrue([
       for t in(try(var.agent_sandbox.tolerations, null) != null ? var.agent_sandbox.tolerations : []) :
-      !(t.operator == "Exists" && t.value != null && t.value != "")
+      t == null || !(t.operator == "Exists" && t.value != null && t.value != "")
     ])
     error_message = "agent_sandbox.tolerations entries with operator 'Exists' must not set a non-empty value."
   }
@@ -324,7 +324,7 @@ variable "agent_sandbox" {
   validation {
     condition = alltrue([
       for t in(try(var.agent_sandbox.tolerations, null) != null ? var.agent_sandbox.tolerations : []) :
-      !((t.key == null || t.key == "") && t.operator != "Exists")
+      t == null || !((t.key == null || t.key == "") && t.operator != "Exists")
     ])
     error_message = "agent_sandbox.tolerations entries with an empty or omitted key must set operator to 'Exists'."
   }

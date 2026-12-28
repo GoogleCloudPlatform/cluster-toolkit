@@ -202,8 +202,8 @@ This adds:
 * **Agent Sandbox:** the controller and resource types, installed from the project's [release manifest](https://github.com/kubernetes-sigs/agent-sandbox/releases).
 * **Access rules:** the permissions and network policies in [`sandbox-rbac.yaml.tftpl`](sandbox-rbac.yaml.tftpl), created in the `rl-sandboxes` namespace, separate from your RL jobs:
   * Only pods that use the `workload-identity-k8s-sa` service account can create and use sandboxes. It can also run commands in any pod in `rl-sandboxes`, but not in other namespaces.
-  * Sandboxes get their own service account, `sandbox-runner`, which has no permissions.
-  * Every pod in `rl-sandboxes` accepts traffic only on TCP port `8000`, from pods in `user_namespace`. It can reach the internet and cluster DNS, but not private IP addresses or the metadata server.
+  * The `rl-sandboxes` namespace enforces the `baseline` Pod Security Standard. Sandboxes get their own service account, `sandbox-runner`, which has no permissions.
+  * Every pod in `rl-sandboxes` accepts traffic only on TCP port `8000`, from pods in `user_namespace` (and the cluster node subnet as best effort). It can reach the internet and cluster DNS, but not private IP addresses or the metadata server.
   * Set `--service-account workload-identity-k8s-sa` on every `gcluster job submit` job that uses sandboxes. Without it, TPU jobs also run on the host network, where they might not reach a sandbox, because GKE Dataplane V2 [doesn't support network policy rules](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy) for host network pods.
 
 > **Important:** Sandboxes run on the standard container runtime and share the node's kernel. This blueprint doesn't enable a stronger isolation runtime such as [GKE Sandbox (gVisor)](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/sandbox-pods), so don't rely on it alone to contain untrusted code.
@@ -265,7 +265,7 @@ Keep `networkPolicyManagement: Unmanaged` and the `sandbox-runner` service accou
 
 To change these settings, uncomment them in `gke-rl-tpu-deployment.yaml`:
 
-* `sandbox_namespace`: the Kubernetes namespace created for sandboxes; must differ from `user_namespace`. Changing it later deletes the old namespace and everything in it.
+* `sandbox_namespace`: the Kubernetes namespace created for sandboxes; must differ from `user_namespace` and reserved namespaces (`default`, `kube-system`, `kueue-system`, `agent-sandbox-system`). Changing it later deletes the old namespace and everything in it.
 * `agent_sandbox_version`: the Agent Sandbox release tag to install; must support `v1beta1` CRDs.
 * `sandbox_controller_machine_type`: the machine type for `sandbox-controller`.
 * `sandbox_controller_disk_type`: the boot disk type for `sandbox-controller`.
@@ -278,7 +278,7 @@ To change these settings, uncomment them in `gke-rl-tpu-deployment.yaml`:
 
 > **Note:** Match disk types to the machine family (`hyperdisk-balanced` for N4 and C4; `pd-balanced` or `pd-ssd` for N2, N2D, and E2). Make sure that your regional CPU quota covers both sandbox node pools.
 
-Setting `enable_agent_sandbox` back to `false` and redeploying removes the Agent Sandbox resource types, along with every sandbox, claim, template, and warm pool in the cluster. It also deletes the `rl-sandboxes` namespace and everything in it.
+Setting `enable_agent_sandbox` back to `false` and redeploying removes the Agent Sandbox resource types, along with every sandbox, claim, template, and warm pool in the cluster. It also deletes the `rl-sandboxes` namespace and everything in it. Delete any active `SandboxClaim`, `SandboxWarmPool`, and `Sandbox` resources first so finalizers don't delay uninstall.
 
 ## Clean up
 

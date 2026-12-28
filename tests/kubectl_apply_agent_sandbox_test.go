@@ -503,23 +503,43 @@ func TestKubectlApplyAgentSandboxDedicatedPool(t *testing.T) {
 		}
 	})
 
-	t.Run("cpu-only resource sizing omits memory", func(t *testing.T) {
-		res, errs := evalAgentSandboxHCL(t, parsed, agentSandboxEvalInput{
-			install:       boolPtr(true),
-			controllerCPU: strPtr("500m"),
+}
+
+func TestKubectlApplyAgentSandboxResourceSizing(t *testing.T) {
+	parsed := readKubectlApplyAgentSandboxHCL(t)
+	cases := []struct {
+		name string
+		in   agentSandboxEvalInput
+		want map[string]any
+	}{
+		{
+			name: "cpu-only omits memory",
+			in:   agentSandboxEvalInput{install: boolPtr(true), controllerCPU: strPtr("500m")},
+			want: map[string]any{"requests": map[string]any{"cpu": "500m"}, "limits": map[string]any{"cpu": "500m"}},
+		},
+		{
+			name: "memory-only omits cpu",
+			in:   agentSandboxEvalInput{install: boolPtr(true), controllerMemory: strPtr("4Gi")},
+			want: map[string]any{"requests": map[string]any{"memory": "4Gi"}, "limits": map[string]any{"memory": "4Gi"}},
+		},
+		{
+			name: "blank cpu and memory produce empty resources",
+			in:   agentSandboxEvalInput{install: boolPtr(true), controllerCPU: strPtr(" "), controllerMemory: strPtr("")},
+			want: map[string]any{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, errs := evalAgentSandboxHCL(t, parsed, tc.in)
+			if len(errs) > 0 {
+				t.Fatalf("unexpected validation errors: %v", errs)
+			}
+			cfg := parseAgentSandboxConfigValues(t, res)
+			if !reflect.DeepEqual(cfg["resources"], tc.want) {
+				t.Errorf("resources = %#v, want %#v", cfg["resources"], tc.want)
+			}
 		})
-		if len(errs) > 0 {
-			t.Fatalf("unexpected validation errors: %v", errs)
-		}
-		cfg := parseAgentSandboxConfigValues(t, res)
-		wantRes := map[string]any{
-			"requests": map[string]any{"cpu": "500m"},
-			"limits":   map[string]any{"cpu": "500m"},
-		}
-		if !reflect.DeepEqual(cfg["resources"], wantRes) {
-			t.Errorf("resources = %#v, want %#v", cfg["resources"], wantRes)
-		}
-	})
+	}
 }
 
 func TestKubectlApplyAgentSandboxDisabledAndNull(t *testing.T) {
@@ -717,11 +737,22 @@ func agentSandboxTemplateFuncs() template.FuncMap {
 		"regexMatch": func(re, s string) bool { return regexp.MustCompile(re).MatchString(s) },
 		"trim":       strings.TrimSpace,
 		"kindIs":     func(kind string, v any) bool { return kind == "invalid" && v == nil },
-		"int":        func(v int) int { return v },
-		"set":        func(m map[string]any, k string, v any) map[string]any { m[k] = v; return m },
-		"list":       func(v ...any) []any { return v },
-		"concat":     func(lists ...[]any) []any { return slices.Concat(lists...) },
-		"dict":       func() map[string]any { return map[string]any{} },
+		"int": func(v any) int {
+			switch n := v.(type) {
+			case int:
+				return n
+			case int64:
+				return int(n)
+			case float64:
+				return int(n)
+			default:
+				panic("unsupported int conversion")
+			}
+		},
+		"set":    func(m map[string]any, k string, v any) map[string]any { m[k] = v; return m },
+		"list":   func(v ...any) []any { return v },
+		"concat": func(lists ...[]any) []any { return slices.Concat(lists...) },
+		"dict":   func() map[string]any { return map[string]any{} },
 		"mergeOverwrite": func(dst, src map[string]any) map[string]any {
 			deepMergeMaps(dst, src)
 			return dst
@@ -780,27 +811,42 @@ func renderAgentSandboxChart(t *testing.T, overrides map[string]any) (map[string
 	return byKind, nil
 }
 
-// Helm splits "set" values on commas, so a comma between two dependencies fails the install.
-func TestHelmInstallDependencyAnchor(t *testing.T) {
-	ctx := &hcl.EvalContext{
-		Functions: map[string]function.Function{"join": stdlib.JoinFunc},
-		Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{
-			"dependencies": cty.ListVal([]cty.Value{cty.StringVal("system"), cty.StringVal("sandbox-controller")}),
-		})},
-	}
-	release := parseHCLFile(t, filepath.Join(kubectlApplyModuleDir, "helm_install", "main.tf")).Blocks[0]
-	for _, dynamic := range release.Body.Blocks {
-		if dynamic.Type != "dynamic" || dynamic.Labels[0] != "set" {
+func findHelmDependencyAnchorBlock(t *testing.T) *hclsyntax.Block {
+	t.Helper()
+	for _, b := range parseHCLFile(t, filepath.Join(kubectlApplyModuleDir, "helm_install", "main.tf")).Blocks {
+		if b.Type != "resource" || !slices.Equal(b.Labels, []string{"helm_release", "apply_chart"}) {
 			continue
 		}
-		set := dynamic.Body.Blocks[0].Body.Attributes
-		if name, _ := set["name"].Expr.Value(nil); !name.IsKnown() || !name.RawEquals(cty.StringVal("tf_dependency_anchor")) {
-			continue
+		for _, dyn := range b.Body.Blocks {
+			if dyn.Type == "dynamic" && slices.Equal(dyn.Labels, []string{"set"}) {
+				if name, _ := dyn.Body.Blocks[0].Body.Attributes["name"].Expr.Value(nil); name.IsKnown() && name.RawEquals(cty.StringVal("tf_dependency_anchor")) {
+					return dyn
+				}
+			}
 		}
-		assertRawEquals(t, "tf_dependency_anchor", evalExpr(t, set["value"].Expr, ctx), cty.StringVal("system;sandbox-controller"))
-		return
 	}
 	t.Fatal("tf_dependency_anchor not found")
+	return nil
+}
+
+// Helm splits "set" values on commas, so a comma between two dependencies fails the install.
+func TestHelmInstallDependencyAnchor(t *testing.T) {
+	dyn := findHelmDependencyAnchorBlock(t)
+	funcs := map[string]function.Function{"join": stdlib.JoinFunc, "length": stdlib.LengthFunc}
+	evalWith := func(deps cty.Value, expr hcl.Expression) cty.Value {
+		return evalExpr(t, expr, &hcl.EvalContext{
+			Functions: funcs,
+			Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{"dependencies": deps})},
+		})
+	}
+	if got := evalWith(cty.ListValEmpty(cty.String), dyn.Body.Attributes["for_each"].Expr); got.LengthInt() != 0 {
+		t.Errorf("empty for_each length = %d, want 0", got.LengthInt())
+	}
+	deps := cty.ListVal([]cty.Value{cty.StringVal("system"), cty.StringVal("sandbox-controller")})
+	if got := evalWith(deps, dyn.Body.Attributes["for_each"].Expr); got.LengthInt() != 1 {
+		t.Errorf("non-empty for_each length = %d, want 1", got.LengthInt())
+	}
+	assertRawEquals(t, "tf_dependency_anchor", evalWith(deps, dyn.Body.Blocks[0].Body.Attributes["value"].Expr), cty.StringVal("system;sandbox-controller"))
 }
 
 func TestAgentSandboxChartRender(t *testing.T) {
@@ -822,19 +868,28 @@ spec:
   replicas: 1
   template:
     spec:
+      nodeSelector:
+        kubernetes.io/os: linux
       containers:
       - name: controller
         args: ["--extensions"]
         resources:
           requests: {cpu: "1", memory: 1Gi}
 `
-	docs, err := renderAgentSandboxChart(t, map[string]any{
-		"upstreamManifest": upstream,
-		"replicas":         2,
-		"nodeSelector":     map[string]any{"workload": "sandbox-controller"},
-		"resources":        map[string]any{"requests": map[string]any{"cpu": "2"}},
-		"extraArgs":        []any{"--test-arg"},
+	replicas := 2.0
+	hclRes, errs := evalAgentSandboxHCL(t, readKubectlApplyAgentSandboxHCL(t), agentSandboxEvalInput{
+		install:          boolPtr(true),
+		replicas:         &replicas,
+		controllerCPU:    strPtr("2"),
+		nodeSelector:     map[string]string{"workload": "sandbox-controller"},
+		tolerations:      []nvidiaDRAToleration{{key: strPtr("workload"), operator: strPtr("Equal"), value: strPtr("sandbox-controller"), effect: strPtr("NoSchedule")}},
+		extraArgs:        []string{"--test-arg"},
+		upstreamManifest: strings.ReplaceAll(upstream, "\n", "\r\n"),
 	})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected HCL validation errors: %v", errs)
+	}
+	docs, err := renderAgentSandboxChart(t, simulateHelmValuesMerge(t, hclRes.valuesYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -846,8 +901,9 @@ spec:
 	container := pod["containers"].([]any)[0].(map[string]any)
 	for name, tc := range map[string]struct{ got, want any }{
 		"replicas":     {spec["replicas"], 2},
-		"nodeSelector": {pod["nodeSelector"], map[string]any{"workload": "sandbox-controller"}},
-		"resources":    {container["resources"], map[string]any{"requests": map[string]any{"cpu": "2", "memory": "1Gi"}}},
+		"nodeSelector": {pod["nodeSelector"], map[string]any{"kubernetes.io/os": "linux", "workload": "sandbox-controller"}},
+		"tolerations":  {pod["tolerations"], []any{map[string]any{"effect": "NoSchedule", "key": "workload", "operator": "Equal", "value": "sandbox-controller"}}},
+		"resources":    {container["resources"], map[string]any{"requests": map[string]any{"cpu": "2", "memory": "1Gi"}, "limits": map[string]any{"cpu": "2"}}},
 		"args":         {container["args"], []any{"--extensions", "--test-arg"}},
 	} {
 		if !reflect.DeepEqual(tc.got, tc.want) {

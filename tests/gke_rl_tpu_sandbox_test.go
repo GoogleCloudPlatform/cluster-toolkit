@@ -15,14 +15,17 @@
 package tests
 
 import (
+	"errors"
+	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/modulewriter"
 	"hpc-toolkit/pkg/sourcereader"
-	"hpc-toolkit/pkg/validators"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
@@ -31,39 +34,28 @@ import (
 
 func TestGKERLTPUSandboxExpand(t *testing.T) {
 	origFS := sourcereader.ModuleFS
-	sourcereader.ModuleFS = os.DirFS("..").(sourcereader.BaseFS)
+	sourcereader.ModuleFS = repoModuleFS{os.DirFS("..").(sourcereader.BaseFS)}
 	t.Cleanup(func() { sourcereader.ModuleFS = origFS })
 	t.Setenv("GHPC_MOCK_MACHINE_CONFIG", `{"tpus":{"tpu7x-standard-4t":{"count":4}},"cpus":{"tpu7x-standard-4t":{"count":192}}}`)
 	t.Setenv("GCLUSTER_AIR_GAPPED", "true")
 
-	for name, enabled := range map[string]bool{"disabled": false, "enabled": true} {
-		t.Run(name, func(t *testing.T) {
-			bp, _, err := config.NewBlueprint("../examples/gke-rl-tpu/gke-rl-tpu.yaml")
+	cases := []struct {
+		name      string
+		overrides map[string]cty.Value
+		enabled   bool
+	}{
+		{name: "default_disabled", overrides: nil, enabled: false},
+		{name: "enabled", overrides: map[string]cty.Value{"enable_agent_sandbox": cty.True}, enabled: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bp, err := expandGKERLTPU(t, tc.overrides)
 			if err != nil {
-				t.Fatal(err)
-			}
-			for k, v := range map[string]cty.Value{
-				"project_id": cty.StringVal("demo-proj"), "region": cty.StringVal("us-central1"),
-				"zone": cty.StringVal("us-central1-c"), "authorized_cidr": cty.StringVal("10.0.0.0/32"),
-				"enable_agent_sandbox": cty.BoolVal(enabled),
-			} {
-				bp.Vars = bp.Vars.With(k, v)
-			}
-			for _, v := range []string{
-				"test_project_exists", "test_apis_enabled", "test_region_exists", "test_zone_exists",
-				"test_zone_in_region", "test_machine_type_in_zone", "test_disk_type_in_zone",
-			} {
-				bp.SkipValidator(v)
-			}
-			if err := bp.Expand(); err != nil {
-				t.Fatalf("Expand: %v", err)
-			}
-			if err := validators.Execute(bp); err != nil {
-				t.Fatalf("validators.Execute: %v", err)
+				t.Fatalf("expandGKERLTPU: %v", err)
 			}
 
 			wantPools := int64(0)
-			if enabled {
+			if tc.enabled {
 				wantPools = 1
 			}
 			for _, id := range []config.ModuleID{"sandbox-controller-pool", "sandbox-worker-pool"} {
@@ -80,7 +72,39 @@ func TestGKERLTPUSandboxExpand(t *testing.T) {
 						t.Errorf("%s.%s = %#v, want %d", id, setting, got, want)
 					}
 				}
+				if got := mod.Settings.Get("threads_per_core"); !got.IsNull() {
+					t.Errorf("%s.threads_per_core = %#v, want null", id, got)
+				}
 			}
+
+			dir := filepath.Join(t.TempDir(), "gke-rl-tpu")
+			if err := modulewriter.WriteDeployment(bp, dir); err != nil {
+				t.Fatalf("WriteDeployment: %v", err)
+			}
+			primary := filepath.Join(dir, "primary")
+			vars := map[string]cty.Value{}
+			for name, attr := range parseHCLFile(t, filepath.Join(primary, "terraform.tfvars")).Attributes {
+				vars[name] = evalExpr(t, attr.Expr, nil)
+			}
+			ctx := &hcl.EvalContext{Variables: map[string]cty.Value{
+				"var": cty.ObjectVal(vars),
+				"module": cty.ObjectVal(map[string]cty.Value{
+					"gke-rl-cluster":          cty.ObjectVal(map[string]cty.Value{"k8s_service_account_name": cty.StringVal("workload-identity-k8s-sa")}),
+					"gke-rl-net":              cty.ObjectVal(map[string]cty.Value{"subnetwork_address": cty.StringVal("192.168.0.0/18")}),
+					"sandbox-controller-pool": cty.ObjectVal(map[string]cty.Value{"tolerations": cty.EmptyTupleVal, "node_pool_names": cty.EmptyTupleVal}),
+					"trainer-pool":            cty.ObjectVal(map[string]cty.Value{"tpu_accelerator_type": cty.StringVal("tpu7x"), "total_static_node_count": cty.NumberIntVal(1), "tpu_chips_per_node": cty.NumberIntVal(4)}),
+					"rollout-pool":            cty.ObjectVal(map[string]cty.Value{"tpu_accelerator_type": cty.StringVal("tpu7x"), "total_static_node_count": cty.NumberIntVal(2), "tpu_chips_per_node": cty.NumberIntVal(4)}),
+				}),
+			}}
+			blocks := parseHCLFile(t, filepath.Join(primary, "main.tf")).Blocks
+			eval := func(setting string) cty.Value {
+				return evalExpr(t, findBlockAttribute(t, blocks, "module", setting, "workload-manager-install"), ctx)
+			}
+			assertRawEquals(t, "agent_sandbox.install", eval("agent_sandbox").GetAttr("install"), cty.BoolVal(tc.enabled))
+			assertRawEquals(t, "apply_manifests[0].enable", eval("apply_manifests").Index(cty.Zero).GetAttr("enable"), cty.BoolVal(tc.enabled))
+			kueueVars := eval("kueue").GetAttr("helm_values_template_vars")
+			assertRawEquals(t, "kueue.enable_agent_sandbox", kueueVars.GetAttr("enable_agent_sandbox"), cty.BoolVal(tc.enabled))
+			assertRawEquals(t, "kueue.sandbox_namespace", kueueVars.GetAttr("sandbox_namespace"), cty.StringVal("rl-sandboxes"))
 		})
 	}
 }
@@ -123,58 +147,105 @@ func TestGKERLTPUSandboxManifests(t *testing.T) {
 		t.Fatal(err)
 	}
 	docs := map[string]map[string]any{}
-	for _, doc := range strings.Split(rendered.AsString(), "\n---") {
+	for dec := yaml.NewDecoder(strings.NewReader(rendered.AsString())); ; {
 		var m map[string]any
-		if err := yaml.Unmarshal([]byte(doc), &m); err != nil {
-			t.Fatalf("invalid YAML: %v\n%s", err, doc)
+		if err := dec.Decode(&m); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("invalid YAML: %v", err)
+		}
+		if len(m) == 0 {
+			continue
 		}
 		kind, meta := m["kind"].(string), m["metadata"].(map[string]any)
 		docs[kind+"/"+meta["name"].(string)] = m
-		if kind != "Namespace" && kind != "ClusterRole" && meta["namespace"] != "rl-sandboxes" {
+		if kind != "Namespace" && meta["namespace"] != "rl-sandboxes" {
 			t.Errorf("%s %s namespace = %v, want rl-sandboxes", kind, meta["name"], meta["namespace"])
 		}
 		if kind == "NetworkPolicy" && !reflect.DeepEqual(m["spec"].(map[string]any)["podSelector"], map[string]any{}) {
 			t.Errorf("%s must apply to every pod in the namespace, got %#v", meta["name"], m["spec"])
 		}
 	}
-	if docs["Namespace/rl-sandboxes"] == nil {
-		t.Error("the sandbox namespace is not created")
-	}
 
-	wantSubjects := []any{map[string]any{"kind": "ServiceAccount", "name": "workload-identity-k8s-sa", "namespace": "rl"}}
-	if got := docs["RoleBinding/sandbox-workload-binding"]["subjects"]; !reflect.DeepEqual(got, wantSubjects) {
-		t.Errorf("RoleBinding subjects = %#v, want %#v", got, wantSubjects)
+	ns := docs["Namespace/rl-sandboxes"]
+	if ns == nil {
+		t.Fatal("the sandbox namespace is not created")
 	}
-	wantIngress := []any{map[string]any{
-		"from": []any{
-			map[string]any{"ipBlock": map[string]any{"cidr": "192.168.0.0/18"}},
-			map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "rl"}}},
-		},
-		"ports": []any{map[string]any{"protocol": "TCP", "port": 8000}},
-	}}
-	if got := docs["NetworkPolicy/sandbox-allow-rl-ingress"]["spec"].(map[string]any)["ingress"]; !reflect.DeepEqual(got, wantIngress) {
-		t.Errorf("sandbox ingress = %#v, want %#v", got, wantIngress)
+	ingressSpec := docs["NetworkPolicy/sandbox-allow-rl-ingress"]["spec"].(map[string]any)
+	egressSpec := docs["NetworkPolicy/sandbox-default-egress"]["spec"].(map[string]any)
+	checks := map[string]struct{ got, want any }{
+		"namespace labels": {ns["metadata"].(map[string]any)["labels"], map[string]any{"pod-security.kubernetes.io/enforce": "baseline"}},
+		"role exists":      {docs["Role/sandbox-workload-client"] != nil, true},
+		"roleRef":          {docs["RoleBinding/sandbox-workload-binding"]["roleRef"], map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "sandbox-workload-client"}},
+		"subjects":         {docs["RoleBinding/sandbox-workload-binding"]["subjects"], []any{map[string]any{"kind": "ServiceAccount", "name": "workload-identity-k8s-sa", "namespace": "rl"}}},
+		"sa automount":     {docs["ServiceAccount/sandbox-runner"]["automountServiceAccountToken"], false},
+		"ingress types":    {ingressSpec["policyTypes"], []any{"Ingress"}},
+		"ingress rules": {ingressSpec["ingress"], []any{map[string]any{
+			"from": []any{
+				map[string]any{"ipBlock": map[string]any{"cidr": "192.168.0.0/18"}},
+				map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "rl"}}},
+			},
+			"ports": []any{map[string]any{"protocol": "TCP", "port": 8000}},
+		}}},
+		"egress types": {egressSpec["policyTypes"], []any{"Egress"}},
+		"egress rules": {egressSpec["egress"], []any{map[string]any{"to": []any{
+			map[string]any{"ipBlock": map[string]any{"cidr": "0.0.0.0/0", "except": []any{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"}}},
+			map[string]any{"ipBlock": map[string]any{"cidr": "::/0", "except": []any{"fc00::/7", "fe80::/10"}}},
+		}}}},
+		"dns policy exists": {docs["NetworkPolicy/sandbox-allow-dns"] != nil, true},
+	}
+	for name, tc := range checks {
+		if !reflect.DeepEqual(tc.got, tc.want) {
+			t.Errorf("%s = %#v, want %#v", name, tc.got, tc.want)
+		}
 	}
 }
 
 func TestGKERLTPUKueueIgnoresSandboxNamespace(t *testing.T) {
 	path := "../examples/gke-rl-tpu/kueue-helm-values.yaml.tftpl"
-	layers, errs := evalKueueHCL(t, readKubectlApplyKueueHCL(t), kueueEvalInput{
-		install: true, enablePathways: true, helmValuesPath: &path,
-		helmValuesTemplateVar: map[string]cty.Value{"sandbox_namespace": cty.StringVal("rl-sandboxes")},
+	parsed := readKubectlApplyKueueHCL(t)
+
+	t.Run("enabled", func(t *testing.T) {
+		layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{
+			install: true, enablePathways: true, helmValuesPath: &path,
+			helmValuesTemplateVar: map[string]cty.Value{
+				"enable_agent_sandbox": cty.True,
+				"sandbox_namespace":    cty.StringVal("rl-sandboxes"),
+			},
+		})
+		if len(errs) > 0 {
+			t.Fatalf("unexpected validation errors: %v", errs)
+		}
+		cfg := decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers))
+		want := map[string]any{"matchExpressions": []any{map[string]any{
+			"key": "kubernetes.io/metadata.name", "operator": "NotIn",
+			"values": []any{"kube-system", "kueue-system", "rl-sandboxes"},
+		}}}
+		if got := cfg["managedJobsNamespaceSelector"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("managedJobsNamespaceSelector = %#v, want %#v", got, want)
+		}
+		if cfg["integrations"] == nil || cfg["waitForPodsReady"] == nil {
+			t.Errorf("module defaults were lost: %#v", cfg)
+		}
 	})
-	if len(errs) > 0 {
-		t.Fatalf("unexpected validation errors: %v", errs)
-	}
-	cfg := decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers))
-	want := map[string]any{"matchExpressions": []any{map[string]any{
-		"key": "kubernetes.io/metadata.name", "operator": "NotIn",
-		"values": []any{"kube-system", "kueue-system", "rl-sandboxes"},
-	}}}
-	if got := cfg["managedJobsNamespaceSelector"]; !reflect.DeepEqual(got, want) {
-		t.Errorf("managedJobsNamespaceSelector = %#v, want %#v", got, want)
-	}
-	if cfg["integrations"] == nil || cfg["waitForPodsReady"] == nil {
-		t.Errorf("module defaults were lost: %#v", cfg)
-	}
+
+	t.Run("disabled_is_noop", func(t *testing.T) {
+		baseLayers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, enablePathways: true})
+		if len(errs) > 0 {
+			t.Fatalf("base eval errors: %v", errs)
+		}
+		layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{
+			install: true, enablePathways: true, helmValuesPath: &path,
+			helmValuesTemplateVar: map[string]cty.Value{
+				"enable_agent_sandbox": cty.False,
+				"sandbox_namespace":    cty.StringVal("rl-sandboxes"),
+			},
+		})
+		if len(errs) > 0 {
+			t.Fatalf("disabled eval errors: %v", errs)
+		}
+		if !reflect.DeepEqual(layers, baseLayers) {
+			t.Errorf("disabled kueue-helm-values changed Helm values:\ngot:  %#v\nwant: %#v", layers, baseLayers)
+		}
+	})
 }

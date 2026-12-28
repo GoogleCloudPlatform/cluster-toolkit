@@ -21,16 +21,25 @@
 {{- if regexMatch "(?m)^kind:[ \t]*Deployment[ \t]*$" $trimmed }}
 {{- $hasDeployment = true }}
 {{- $dep := fromYaml $trimmed }}
-{{- if not (kindIs "invalid" $.Values.replicas) }}
-{{- $_ := set $dep.spec "replicas" (int $.Values.replicas) }}
+{{- if $dep.Error }}
+{{- fail (printf "agent_sandbox manifest contains invalid Deployment YAML: %s" $dep.Error) }}
 {{- end }}
+{{- $spec := default (dict) $dep.spec }}
+{{- $_ := set $dep "spec" $spec }}
+{{- if not (kindIs "invalid" $.Values.replicas) }}
+{{- $_ := set $spec "replicas" (int $.Values.replicas) }}
+{{- end }}
+{{- $template := default (dict) $spec.template }}
+{{- $_ := set $spec "template" $template }}
+{{- $podSpec := default (dict) $template.spec }}
+{{- $_ := set $template "spec" $podSpec }}
 {{- if $.Values.nodeSelector }}
-{{- $_ := set $dep.spec.template.spec "nodeSelector" $.Values.nodeSelector }}
+{{- $_ := set $podSpec "nodeSelector" (mergeOverwrite (default (dict) $podSpec.nodeSelector) $.Values.nodeSelector) }}
 {{- end }}
 {{- if $.Values.tolerations }}
-{{- $_ := set $dep.spec.template.spec "tolerations" $.Values.tolerations }}
+{{- $_ := set $podSpec "tolerations" $.Values.tolerations }}
 {{- end }}
-{{- $containers := $dep.spec.template.spec.containers }}
+{{- $containers := default (list) $podSpec.containers }}
 {{- if gt (len $containers) 0 }}
 {{- $c := index $containers 0 }}
 {{- if $.Values.resources }}
