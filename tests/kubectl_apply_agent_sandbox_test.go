@@ -195,27 +195,15 @@ func buildAgentSandboxVarValue(in agentSandboxEvalInput) cty.Value {
 		return cty.NullVal(objType)
 	}
 
-	installVal := cty.BoolVal(false)
-	if in.install != nil {
-		installVal = cty.BoolVal(*in.install)
-	}
-	verVal := cty.StringVal("v1.0.15")
-	if in.version != nil {
-		verVal = cty.StringVal(*in.version)
-	}
-	extVal := cty.BoolVal(true)
-	if in.extensions != nil {
-		extVal = cty.BoolVal(*in.extensions)
-	}
 	repVal := cty.NullVal(cty.Number)
 	if in.replicas != nil {
 		repVal = cty.NumberFloatVal(*in.replicas)
 	}
 
 	return cty.ObjectVal(map[string]cty.Value{
-		"install":             installVal,
-		"version":             verVal,
-		"extensions":          extVal,
+		"install":             optBoolVal(in.install),
+		"version":             optStringVal(in.version),
+		"extensions":          optBoolVal(in.extensions),
 		"controller_replicas": repVal,
 		"controller_cpu":      optStringVal(in.controllerCPU),
 		"controller_memory":   optStringVal(in.controllerMemory),
@@ -225,6 +213,13 @@ func buildAgentSandboxVarValue(in agentSandboxEvalInput) cty.Value {
 		"manifest_url":        optStringVal(in.manifestURL),
 		"dependencies":        buildStringListCty(in.dependencies, in.nullDependencies),
 	})
+}
+
+func optBoolVal(b *bool) cty.Value {
+	if b == nil {
+		return cty.NullVal(cty.Bool)
+	}
+	return cty.BoolVal(*b)
 }
 
 func agentSandboxEvalFunctions() map[string]function.Function {
@@ -237,17 +232,9 @@ func agentSandboxEvalFunctions() map[string]function.Function {
 
 func evalAgentSandboxHCL(t *testing.T, parsed agentSandboxParsedHCL, in agentSandboxEvalInput) (agentSandboxEvalResult, []string) {
 	t.Helper()
-	return evalAgentSandboxHCLWithVar(t, parsed, buildAgentSandboxVarValue(in), in.systemNodePoolID, in.upstreamManifest)
-}
-
-func evalAgentSandboxHCLWithVar(
-	t *testing.T,
-	parsed agentSandboxParsedHCL,
-	agentSandboxVar cty.Value,
-	systemNodePoolID *string,
-	upstreamManifest string,
-) (agentSandboxEvalResult, []string) {
-	t.Helper()
+	agentSandboxVar := buildAgentSandboxVarValue(in)
+	systemNodePoolID := in.systemNodePoolID
+	upstreamManifest := in.upstreamManifest
 	localMap := map[string]cty.Value{}
 	ctx := &hcl.EvalContext{
 		Functions: agentSandboxEvalFunctions(),
@@ -568,25 +555,7 @@ func TestKubectlApplyAgentSandboxDisabledAndNull(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var res agentSandboxEvalResult
-			var errs []string
-			if tc.name == "null subfields with install=false" {
-				res, errs = evalAgentSandboxHCLWithVar(t, parsed, cty.ObjectVal(map[string]cty.Value{
-					"install":             cty.NullVal(cty.Bool),
-					"version":             cty.NullVal(cty.String),
-					"extensions":          cty.NullVal(cty.Bool),
-					"controller_replicas": cty.NullVal(cty.Number),
-					"controller_cpu":      cty.NullVal(cty.String),
-					"controller_memory":   cty.NullVal(cty.String),
-					"node_selector":       cty.NullVal(cty.Map(cty.String)),
-					"tolerations":         cty.NullVal(cty.List(cty.Object(map[string]cty.Type{"key": cty.String, "operator": cty.String, "value": cty.String, "effect": cty.String}))),
-					"extra_args":          cty.NullVal(cty.List(cty.String)),
-					"manifest_url":        cty.NullVal(cty.String),
-					"dependencies":        cty.NullVal(cty.List(cty.String)),
-				}), nil, "")
-			} else {
-				res, errs = evalAgentSandboxHCL(t, parsed, tc.in)
-			}
+			res, errs := evalAgentSandboxHCL(t, parsed, tc.in)
 			if len(errs) > 0 {
 				t.Fatalf("unexpected validation errors: %v", errs)
 			}
@@ -764,9 +733,12 @@ func agentSandboxTemplateFuncs() template.FuncMap {
 			}
 			return v
 		},
-		"fromYaml": func(s string) (map[string]any, error) {
-			var m map[string]any
-			return m, yaml.Unmarshal([]byte(s), &m)
+		"fromYaml": func(s string) map[string]any {
+			m := map[string]any{}
+			if err := yaml.Unmarshal([]byte(s), &m); err != nil {
+				return map[string]any{"Error": err.Error()}
+			}
+			return m
 		},
 		"toYaml": func(v any) (string, error) {
 			b, err := yaml.Marshal(v)
@@ -921,5 +893,10 @@ spec:
 
 	if _, err := renderAgentSandboxChart(t, map[string]any{"upstreamManifest": "<html>Sign in</html>"}); err == nil || !strings.Contains(err.Error(), "contains no Deployment") {
 		t.Errorf("want an error for a manifest without a Deployment, got %v", err)
+	}
+
+	badDeployment := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: [unclosed\n"
+	if _, err := renderAgentSandboxChart(t, map[string]any{"upstreamManifest": badDeployment}); err == nil || !strings.Contains(err.Error(), "contains invalid Deployment YAML") {
+		t.Errorf("want an error for invalid Deployment YAML, got %v", err)
 	}
 }

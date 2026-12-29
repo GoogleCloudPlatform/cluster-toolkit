@@ -338,7 +338,6 @@ deployment_groups:
       - name: sandbox-rbac
         enable: $(vars.enable_agent_sandbox)
         source: $(ghpc_stage("sandbox-rbac.yaml.tftpl"))
-        namespace: $(vars.user_namespace)
         template_vars:
           sandbox_namespace: $(vars.sandbox_namespace)
           workload_namespace: $(vars.user_namespace)

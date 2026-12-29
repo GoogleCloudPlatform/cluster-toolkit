@@ -100,12 +100,30 @@ func TestGKERLTPUSandboxExpand(t *testing.T) {
 			eval := func(setting string) cty.Value {
 				return evalExpr(t, findBlockAttribute(t, blocks, "module", setting, "workload-manager-install"), ctx)
 			}
-			assertRawEquals(t, "agent_sandbox.install", eval("agent_sandbox").GetAttr("install"), cty.BoolVal(tc.enabled))
-			assertRawEquals(t, "apply_manifests[0].enable", eval("apply_manifests").Index(cty.Zero).GetAttr("enable"), cty.BoolVal(tc.enabled))
-			kueueVars := eval("kueue").GetAttr("helm_values_template_vars")
-			assertRawEquals(t, "kueue.enable_agent_sandbox", kueueVars.GetAttr("enable_agent_sandbox"), cty.BoolVal(tc.enabled))
-			assertRawEquals(t, "kueue.sandbox_namespace", kueueVars.GetAttr("sandbox_namespace"), cty.StringVal("rl-sandboxes"))
+			checkGKERLTPUSandboxWorkloadManager(t, bp, primary, eval, tc.enabled)
 		})
+	}
+}
+
+func checkGKERLTPUSandboxWorkloadManager(t *testing.T, bp config.Blueprint, primary string, eval func(string) cty.Value, enabled bool) {
+	t.Helper()
+	ctrlPool, err := bp.Module("sandbox-controller-pool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRawEquals(t, "agent_sandbox.install", eval("agent_sandbox").GetAttr("install"), cty.BoolVal(enabled))
+	assertRawEquals(t, "agent_sandbox.node_selector", eval("agent_sandbox").GetAttr("node_selector"), ctrlPool.Settings.Get("kubernetes_labels"))
+	manifest := eval("apply_manifests").Index(cty.Zero)
+	assertRawEquals(t, "apply_manifests[0].enable", manifest.GetAttr("enable"), cty.BoolVal(enabled))
+	if _, err := renderTemplateFile(filepath.Join(primary, manifest.GetAttr("source").AsString()), manifest.GetAttr("template_vars")); err != nil {
+		t.Fatalf("rendering staged sandbox-rbac template: %v", err)
+	}
+	kueue := eval("kueue")
+	kueueVars := kueue.GetAttr("helm_values_template_vars")
+	assertRawEquals(t, "kueue.enable_agent_sandbox", kueueVars.GetAttr("enable_agent_sandbox"), cty.BoolVal(enabled))
+	assertRawEquals(t, "kueue.sandbox_namespace", kueueVars.GetAttr("sandbox_namespace"), cty.StringVal("rl-sandboxes"))
+	if _, err := renderTemplateFile(filepath.Join(primary, kueue.GetAttr("helm_values_path").AsString()), kueueVars); err != nil {
+		t.Fatalf("rendering staged kueue helm values template: %v", err)
 	}
 }
 
