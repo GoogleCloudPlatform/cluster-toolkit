@@ -847,7 +847,9 @@ func TestLLMsTxtDocLinksResolveInsideReleaseBundle(t *testing.T) {
 	repoOnlyPrefixes := []string{"README.md", "cmd/", "modules/", "docs/"}
 	for _, m := range regexp.MustCompile(`\]\(([^)\s]+)\)`).FindAllStringSubmatch(llms, -1) {
 		target := m[1]
-		if rel, ok := strings.CutPrefix(target, githubBlobMainURL); ok {
+		// Drop any #fragment so os.Stat checks the file path itself.
+		targetPath, _, _ := strings.Cut(target, "#")
+		if rel, ok := strings.CutPrefix(targetPath, githubBlobMainURL); ok {
 			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
 				t.Errorf("llms.txt links to %s, but %s does not exist in the repo", target, rel)
 			}
@@ -856,14 +858,17 @@ func TestLLMsTxtDocLinksResolveInsideReleaseBundle(t *testing.T) {
 			}
 			continue
 		}
-		if strings.Contains(target, "://") {
+		if strings.Contains(targetPath, "://") {
 			continue
 		}
-		if slices.ContainsFunc(repoOnlyPrefixes, func(p string) bool { return strings.HasPrefix(target, p) }) {
+		if slices.ContainsFunc(repoOnlyPrefixes, func(p string) bool { return strings.HasPrefix(targetPath, p) }) {
 			t.Errorf("llms.txt links to %s relatively, but the release bundle doesn't ship it; use githubBlobMainURL", target)
 		}
-		if !slices.ContainsFunc(shippedPrefixes, func(p string) bool { return strings.HasPrefix(target, p) }) {
+		if !slices.ContainsFunc(shippedPrefixes, func(p string) bool { return strings.HasPrefix(targetPath, p) }) {
 			t.Errorf("llms.txt relative link %s is not in a known bundled path", target)
+		}
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(targetPath))); err != nil {
+			t.Errorf("llms.txt links to %s, but %s does not exist in the repo", target, targetPath)
 		}
 	}
 }
