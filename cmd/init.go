@@ -1352,10 +1352,16 @@ func warnIfEphemeralInstall(w io.Writer, binCmd string) {
 	if !isEphemeral && exeRaw != "" {
 		// A persistent binary (e.g. an extracted release bundle or a source
 		// build) run by full path: putting its folder on PATH is enough.
+		// Always suggest an absolute folder: a relative PATH entry (such as
+		// ".") breaks after a directory change and is an untrusted search path.
+		dir := filepath.Dir(exeRaw)
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
 		writef(w,
 			"\nWARNING: '%s' isn't on PATH (or another gcluster comes first on PATH), so coding agents may not be able to run it across turns.\n"+
 				"Add its folder to PATH (and to your shell profile to keep it):\n%s\n",
-			binCmd, addToPathHint(filepath.Dir(exeRaw)))
+			binCmd, addToPathHint(dir))
 		return
 	}
 	installHint := "  uv tool install google-cloud-cluster-toolkit   # or: pipx install google-cloud-cluster-toolkit"

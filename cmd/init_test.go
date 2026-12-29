@@ -652,6 +652,17 @@ func (s *MySuite) TestInitWarnSuggestsPathForPersistentBinaryOffPath(c *C) {
 	c.Check(strings.Contains(win.String(), "export PATH"), Equals, false)
 	c.Check(strings.Contains(win.String(), "pip install"), Equals, false)
 
+	// A relative executable path is turned into an absolute PATH entry.
+	initGOOS = "linux"
+	gclusterExecutable = func() string { return filepath.Join("bin", "gcluster") }
+	initLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	absBin, err := filepath.Abs("bin")
+	c.Assert(err, IsNil)
+	var rel bytes.Buffer
+	warnIfEphemeralInstall(&rel, "bin/gcluster")
+	c.Check(strings.Contains(rel.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", absBin)), Equals, true)
+	c.Check(strings.Contains(rel.String(), "export PATH=\"bin:"), Equals, false)
+
 	// Ephemeral uv cache paths keep the persistent-install hint even when PATH matches.
 	initGOOS = "linux"
 	uvBin := "/home/alice/.cache/uv/archive-v0/deadbeef/bin/gcluster"
