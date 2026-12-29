@@ -803,7 +803,7 @@ func (c *Client) classifyKueueRaw(kc KubeClient) (kueueRawProbe, error) {
 		raw.crdInstalled, raw.crdForbidden, crdErr = ProbeGVRResourceExists(kc, CRDGVR, "Kueue CRD", KueueCRDName, "")
 	})
 	wg.Go(func() {
-		raw.dep, raw.depInstalled, raw.depForbidden, depErr = probeKueueDeploymentWithClient(kc)
+		raw.dep, raw.depInstalled, raw.depForbidden, depErr = ProbeDeployment(kc, kueueNamespace, kueueControllerDeployment)
 	})
 	wg.Wait()
 
@@ -856,7 +856,7 @@ func (c *Client) buildKueueAddonProbe(crdInstalled, depInstalled, depForbidden b
 		var ver string
 		if dep != nil {
 			logging.Info("Kueue deployment found.")
-			if v, errVer := getKueueVersion(dep); errVer == nil {
+			if v, errVer := ExtractControllerVersion(dep, "kueue"); errVer == nil {
 				ver = v
 				if policy.UpgradeOutdatedKueue && ver != "" {
 					if _, _, _, ok := parseVersion(ver); !ok {
@@ -906,15 +906,6 @@ func (c *Client) verifyKueueWebhookReady(dep *appsv1.Deployment, depForbidden bo
 	}
 	logging.Info("Kueue is already installed.")
 	return nil
-}
-
-func probeKueueDeploymentWithClient(kc KubeClient) (*appsv1.Deployment, bool, bool, error) {
-	return ProbeDeployment(kc, kueueNamespace, kueueControllerDeployment)
-}
-
-// getKueueVersion extracts the deployed version of the Kueue controller from its Deployment object.
-func getKueueVersion(dep *appsv1.Deployment) (string, error) {
-	return ExtractControllerVersion(dep, "kueue")
 }
 
 func isVersionBelow(current, target string) bool {

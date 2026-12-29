@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1034,8 +1035,8 @@ func ProbeDeployment(kc KubeClient, namespace, name string) (dep *appsv1.Deploym
 
 // ExtractControllerVersion extracts the controller version from dep, preferring the
 // image tag parsed via ParseImageRef (selecting container "manager", then a container
-// matching imageHint by image leaf, container name, or image path, or the sole container
-// when unambiguous) and falling back to the app.kubernetes.io/version label when no
+// matching imageHint by image leaf or container name, or the sole container when
+// unambiguous) and falling back to the app.kubernetes.io/version label when no
 // controller image tag can be determined.
 func ExtractControllerVersion(dep *appsv1.Deployment, imageHint string) (string, error) {
 	if dep == nil {
@@ -1060,7 +1061,7 @@ func ExtractControllerVersion(dep *appsv1.Deployment, imageHint string) (string,
 
 func selectControllerContainerImage(containers []corev1.Container, imageHint string) string {
 	hint := strings.ToLower(strings.TrimSpace(imageHint))
-	var leafMatch, nameMatch, pathMatch string
+	var leafMatch, nameMatch string
 	for _, ct := range containers {
 		img := strings.TrimSpace(ct.Image)
 		if ct.Name == "manager" && img != "" {
@@ -1069,28 +1070,19 @@ func selectControllerContainerImage(containers []corev1.Container, imageHint str
 		if hint == "" || img == "" {
 			continue
 		}
-		leafMatch, nameMatch, pathMatch = updateContainerHintMatches(ct, img, hint, leafMatch, nameMatch, pathMatch)
+		if leafMatch == "" && imageLeafMatchesHint(img, hint) {
+			leafMatch = img
+		} else if nameMatch == "" && strings.Contains(strings.ToLower(ct.Name), hint) {
+			nameMatch = img
+		}
 	}
-	if matched := cmp.Or(leafMatch, nameMatch, pathMatch); matched != "" {
+	if matched := cmp.Or(leafMatch, nameMatch); matched != "" {
 		return matched
 	}
-	if len(containers) == 1 || hint == "" {
+	if len(containers) == 1 {
 		return strings.TrimSpace(containers[0].Image)
 	}
 	return ""
-}
-
-func updateContainerHintMatches(ct corev1.Container, img, hint, leafMatch, nameMatch, pathMatch string) (string, string, string) {
-	if leafMatch == "" && imageLeafMatchesHint(img, hint) {
-		return img, nameMatch, pathMatch
-	}
-	if nameMatch == "" && strings.Contains(strings.ToLower(ct.Name), hint) {
-		return leafMatch, img, pathMatch
-	}
-	if pathMatch == "" && strings.Contains(strings.ToLower(img), hint) {
-		return leafMatch, nameMatch, img
-	}
-	return leafMatch, nameMatch, pathMatch
 }
 
 func imageLeafMatchesHint(image, hint string) bool {
@@ -1098,11 +1090,7 @@ func imageLeafMatchesHint(image, hint string) bool {
 	if !ok {
 		return false
 	}
-	leaf := parsed.Repo
-	if idx := strings.LastIndex(leaf, "/"); idx >= 0 {
-		leaf = leaf[idx+1:]
-	}
-	return strings.Contains(strings.ToLower(leaf), hint)
+	return strings.Contains(strings.ToLower(path.Base(parsed.Repo)), hint)
 }
 
 func controllerVersionFromLabels(dep *appsv1.Deployment) string {
@@ -1327,48 +1315,32 @@ func formatAddonSummaryLine(name, disableEnvVar string, status AddonStatus) stri
 	}
 }
 
-func buildAddonPlan(jsProbe jobSetAddonProbe, kueueProbe kueueAddonProbe, actions addonActions) AddonPlan {
+func buildAddonPlan(jsProbe jobSetAddonProbe, kueueProbe kueueAddonProbe, actions addonActions, policy AddonPolicy) AddonPlan {
 	return AddonPlan{
 		Resolved:      true,
-		JobSetEnabled: jsProbe.state == addonStateInstalled,
-		KueueEnabled:  kueueProbe.state == addonStateInstalled,
-		JobSet:        buildJobSetStatus(jsProbe, actions.wouldInstallJobSet),
-		Kueue:         buildKueueStatus(kueueProbe, actions.wouldInstallKueue, actions.wouldUpgradeKueue),
+		JobSetEnabled: jsProbe.state == addonStateInstalled || (policy.AutoInstallNonInteractive && actions.wouldInstallJobSet),
+		KueueEnabled:  kueueProbe.state == addonStateInstalled || (policy.AutoInstallNonInteractive && actions.wouldInstallKueue),
+		JobSet:        buildAddonStatus(jsProbe.state, jsProbe.currentVersion, DefaultJobSetVersion, actions.wouldInstallJobSet, false),
+		Kueue:         buildAddonStatus(kueueProbe.state, kueueProbe.currentVersion, DefaultKueueVersion, actions.wouldInstallKueue, actions.wouldUpgradeKueue),
 	}
 }
 
-func buildJobSetStatus(probe jobSetAddonProbe, wouldInstall bool) AddonStatus {
-	switch probe.state {
-	case addonStateDisabled:
-		return AddonStatus{Outcome: AddonOutcomeDisabled}
-	case addonStateInstalled:
-		return AddonStatus{Outcome: AddonOutcomeInstalled, Version: probe.currentVersion}
-	case addonStateMissing:
-		if wouldInstall {
-			return AddonStatus{Outcome: AddonOutcomeWouldInstall, Version: DefaultJobSetVersion}
-		}
-		return AddonStatus{Outcome: AddonOutcomeNotInstalled}
-	default:
-		return AddonStatus{}
-	}
-}
-
-func buildKueueStatus(probe kueueAddonProbe, wouldInstall, wouldUpgrade bool) AddonStatus {
-	switch probe.state {
+func buildAddonStatus(state addonState, currentVersion, defaultVersion string, wouldInstall, wouldUpgrade bool) AddonStatus {
+	switch state {
 	case addonStateDisabled:
 		return AddonStatus{Outcome: AddonOutcomeDisabled}
 	case addonStateInstalled:
 		if wouldUpgrade {
 			return AddonStatus{
 				Outcome:     AddonOutcomeWouldUpgrade,
-				PrevVersion: probe.currentVersion,
-				Version:     DefaultKueueVersion,
+				PrevVersion: currentVersion,
+				Version:     defaultVersion,
 			}
 		}
-		return AddonStatus{Outcome: AddonOutcomeInstalled, Version: probe.currentVersion}
+		return AddonStatus{Outcome: AddonOutcomeInstalled, Version: currentVersion}
 	case addonStateMissing:
 		if wouldInstall {
-			return AddonStatus{Outcome: AddonOutcomeWouldInstall, Version: DefaultKueueVersion}
+			return AddonStatus{Outcome: AddonOutcomeWouldInstall, Version: defaultVersion}
 		}
 		return AddonStatus{Outcome: AddonOutcomeNotInstalled}
 	default:
@@ -1392,7 +1364,7 @@ func (c *Client) PlanClusterAddons(job *orchestrator.JobDefinition, dryRun bool,
 		return AddonDecision{}, err
 	}
 	return AddonDecision{
-		Plan:              buildAddonPlan(jsProbe, kueueProbe, actions),
+		Plan:              buildAddonPlan(jsProbe, kueueProbe, actions, policy),
 		InstallJobSet:     actions.installJobSet,
 		InstallKueue:      actions.installKueue,
 		UpgradeKueue:      actions.upgradeKueue,
@@ -1600,10 +1572,7 @@ func (c *Client) decideAddonActions(job *orchestrator.JobDefinition, jsProbe job
 		return addonActions{}, nil
 	}
 	if dryRun {
-		if missingJobSet || missingKueue {
-			logging.Info("Dry-run mode: %s not installed; continuing with installed Kubernetes APIs without modifying cluster add-ons.", formatMissingAddonsList(missingJobSet, missingKueue))
-		}
-		return c.dryRunAddonIntent(missingJobSet, missingKueue, outdatedKueue, policy), nil
+		return c.decideDryRunAddonActions(missingJobSet, missingKueue, outdatedKueue, policy), nil
 	}
 	if !missingJobSet && !missingKueue {
 		if !c.IsConnected() {
@@ -1622,6 +1591,16 @@ func (c *Client) decideAddonActions(job *orchestrator.JobDefinition, jsProbe job
 	}, policy)
 }
 
+func (c *Client) decideDryRunAddonActions(missingJobSet, missingKueue, outdatedKueue bool, policy AddonPolicy) addonActions {
+	actions := c.dryRunAddonIntent(missingJobSet, missingKueue, outdatedKueue, policy)
+	fallbackJS := missingJobSet && !(policy.AutoInstallNonInteractive && actions.wouldInstallJobSet)
+	fallbackKueue := missingKueue && !(policy.AutoInstallNonInteractive && actions.wouldInstallKueue)
+	if fallbackJS || fallbackKueue {
+		logging.Info("Dry-run mode: %s not installed; continuing with installed Kubernetes APIs without modifying cluster add-ons.", formatMissingAddonsList(fallbackJS, fallbackKueue))
+	}
+	return actions
+}
+
 func (c *Client) dryRunAddonIntent(missingJobSet, missingKueue, outdatedKueue bool, policy AddonPolicy) addonActions {
 	if c.IsAirGapped() {
 		return addonActions{}
@@ -1629,8 +1608,8 @@ func (c *Client) dryRunAddonIntent(missingJobSet, missingKueue, outdatedKueue bo
 	canInstall := c.IsInteractive() || policy.AutoInstallNonInteractive
 	return addonActions{
 		wouldInstallJobSet: missingJobSet && canInstall,
-		wouldInstallKueue:  missingKueue && canInstall,
-		wouldUpgradeKueue:  outdatedKueue,
+		wouldInstallKueue:  missingKueue && canInstall && !policy.BlockKueueMutation,
+		wouldUpgradeKueue:  outdatedKueue && c.IsInteractive() && !policy.BlockKueueMutation,
 	}
 }
 

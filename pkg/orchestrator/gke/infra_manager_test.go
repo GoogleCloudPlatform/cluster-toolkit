@@ -1715,7 +1715,9 @@ func makeAddonMatrixResponses(canIAllowed bool) map[string][]shell.CommandResult
 
 func makeInstallReadyAddonOrchestrator(t *testing.T, jsState, kueueState testAddonState) (*GKEOrchestrator, *k8stest.MockExecutor) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	mockExec := k8stest.NewMockExecutor(makeAddonMatrixResponses(true))
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.KubeContext = "test-ctx"
@@ -2142,39 +2144,6 @@ func TestExecuteGKEAddonActions_ResetsGKECachesOnUpgradeFailure(t *testing.T) {
 	}
 }
 
-func countGKEPrefixedLines(logOutput, prefix string) []string {
-	var matched []string
-	for _, line := range strings.Split(logOutput, "\n") {
-		if idx := strings.Index(line, ": "); idx >= 0 {
-			msg := line[idx+2:]
-			if strings.HasPrefix(msg, prefix) {
-				matched = append(matched, msg)
-			}
-		}
-	}
-	return matched
-}
-
-func assertGKEAddonSummary(t *testing.T, infoOut, wantJobSet, wantKueue string) {
-	t.Helper()
-	jsLines := countGKEPrefixedLines(infoOut, "JobSet: ")
-	kueueLines := countGKEPrefixedLines(infoOut, "Kueue: ")
-	if wantJobSet == "" {
-		if len(jsLines) != 0 {
-			t.Errorf("expected 0 JobSet summary lines, got %v", jsLines)
-		}
-	} else if !slices.Equal(jsLines, []string{wantJobSet}) {
-		t.Errorf("JobSet summary lines = %v, want [%q]\nfull info:\n%s", jsLines, wantJobSet, infoOut)
-	}
-	if wantKueue == "" {
-		if len(kueueLines) != 0 {
-			t.Errorf("expected 0 Kueue summary lines, got %v", kueueLines)
-		}
-	} else if !slices.Equal(kueueLines, []string{wantKueue}) {
-		t.Errorf("Kueue summary lines = %v, want [%q]\nfull info:\n%s", kueueLines, wantKueue, infoOut)
-	}
-}
-
 func TestResolveClusterAddons_GKEVersionSummaryLogs(t *testing.T) {
 	t.Setenv(k8s.DisableJobSetEnvVar, "")
 	t.Setenv(k8s.DisableKueueEnvVar, "")
@@ -2193,7 +2162,7 @@ func TestResolveClusterAddons_GKEVersionSummaryLogs(t *testing.T) {
 		}
 		orc.client.EmitAddonSummary()
 		infoOut, _ := snap()
-		assertGKEAddonSummary(t, infoOut, "JobSet: v0.12.0 (installed)", "Kueue: v0.16.1 (installed)")
+		k8stest.AssertAddonSummaryLines(t, infoOut, "JobSet: v0.12.0 (installed)", "Kueue: v0.16.1 (installed)")
 	})
 
 	t.Run("installed_now_via_executeGKEAddonActions", func(t *testing.T) {
@@ -2206,7 +2175,7 @@ func TestResolveClusterAddons_GKEVersionSummaryLogs(t *testing.T) {
 			t.Fatalf("resolveClusterAddons(installed now) err = %v", err)
 		}
 		infoOut, _ := snap()
-		assertGKEAddonSummary(t, infoOut,
+		k8stest.AssertAddonSummaryLines(t, infoOut,
 			"JobSet: "+k8s.DefaultJobSetVersion+" (installed now)",
 			"Kueue: "+k8s.DefaultKueueVersion+" (installed now)",
 		)
@@ -2232,7 +2201,7 @@ func TestResolveClusterAddons_GKEVersionSummaryLogs(t *testing.T) {
 			t.Fatalf("resolveClusterAddons(upgraded) err = %v", err)
 		}
 		infoOut, _ := snap()
-		assertGKEAddonSummary(t, infoOut,
+		k8stest.AssertAddonSummaryLines(t, infoOut,
 			"JobSet: v0.12.0 (installed)",
 			"Kueue: v0.13.4 -> "+k8s.DefaultKueueVersion+" (upgraded)",
 		)
@@ -2250,7 +2219,7 @@ func TestResolveClusterAddons_GKEVersionSummaryLogs(t *testing.T) {
 			t.Fatalf("resolveClusterAddons(403) err = %v", err)
 		}
 		infoOut, _ := snap()
-		assertGKEAddonSummary(t, infoOut, "JobSet: installed, version unknown", "Kueue: installed, version unknown")
+		k8stest.AssertAddonSummaryLines(t, infoOut, "JobSet: installed, version unknown", "Kueue: installed, version unknown")
 	})
 
 	t.Run("missing_airgapped", func(t *testing.T) {
@@ -2263,7 +2232,7 @@ func TestResolveClusterAddons_GKEVersionSummaryLogs(t *testing.T) {
 			t.Fatalf("resolveClusterAddons(missing airgapped) err = %v", err)
 		}
 		infoOut, _ := snap()
-		assertGKEAddonSummary(t, infoOut, "JobSet: not installed; continuing without JobSet", "Kueue: not installed; continuing without Kueue")
+		k8stest.AssertAddonSummaryLines(t, infoOut, "JobSet: not installed; continuing without JobSet", "Kueue: not installed; continuing without Kueue")
 	})
 
 	t.Run("disabled_by_env", func(t *testing.T) {
@@ -2276,76 +2245,7 @@ func TestResolveClusterAddons_GKEVersionSummaryLogs(t *testing.T) {
 			t.Fatalf("resolveClusterAddons(disabled) err = %v", err)
 		}
 		infoOut, _ := snap()
-		assertGKEAddonSummary(t, infoOut, "JobSet: disabled by GCLUSTER_DISABLE_JOBSET", "Kueue: disabled by GCLUSTER_DISABLE_KUEUE")
-	})
-
-	t.Run("dry_run_would_install_and_would_upgrade", func(t *testing.T) {
-		t.Setenv(shell.AirGappedEnvVar, "")
-		orcFresh := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		orcFresh.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
-		snap1, restore1 := logging.CaptureForTesting(t)
-		err := orcFresh.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, true)
-		info1, _ := snap1()
-		restore1()
-		if err != nil {
-			t.Fatalf("resolveClusterAddons(dry-run fresh) err = %v", err)
-		}
-		assertGKEAddonSummary(t, info1,
-			"JobSet: "+k8s.DefaultJobSetVersion+" (would install)",
-			"Kueue: "+k8s.DefaultKueueVersion+" (would install)",
-		)
-
-		orcOutdated := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		kc := testHealthyAddonsKubeClient("default")
-		kc.Objects["deployments"] = []unstructured.Unstructured{
-			testJobSetDeploymentObject("jobset-controller-manager", "v0.12.0"),
-			testKueueDeploymentObject("v0.13.4", 1, 1),
-		}
-		orcOutdated.client.KubeClient = kc
-		snap2, restore2 := logging.CaptureForTesting(t)
-		err = orcOutdated.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, true)
-		info2, _ := snap2()
-		restore2()
-		if err != nil {
-			t.Fatalf("resolveClusterAddons(dry-run outdated) err = %v", err)
-		}
-		assertGKEAddonSummary(t, info2,
-			"JobSet: v0.12.0 (installed)",
-			"Kueue: v0.13.4 -> "+k8s.DefaultKueueVersion+" (would upgrade)",
-		)
-	})
-
-	t.Run("initializeJobSubmission_probes_gke_dry_run_unconditionally", func(t *testing.T) {
-		t.Setenv(k8s.DisableJobSetEnvVar, "")
-		t.Setenv(k8s.DisableKueueEnvVar, "")
-		t.Setenv(shell.AirGappedEnvVar, "")
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"gcloud container clusters describe":        {{ExitCode: 0, Stdout: `{"locations":["us-central1-a"],"nodePools":[]}`}},
-			"gcloud container clusters get-credentials": {{ExitCode: 0}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		kc := testHealthyAddonsKubeClient("default")
-		kc.Objects["deployments"] = []unstructured.Unstructured{
-			testJobSetDeploymentObject("jobset-controller-manager", "v0.12.0"),
-			testKueueDeploymentObject("v0.13.4", 1, 1),
-		}
-		orc.client.KubeClient = kc
-		snap, restore := logging.CaptureForTesting(t)
-		defer restore()
-		err := orc.initializeJobSubmission(&orchestrator.JobDefinition{
-			ClusterName:     "gke-clus",
-			ClusterLocation: "us-central1-a",
-			ProjectID:       "test-proj",
-			DryRunManifest:  filepath.Join(t.TempDir(), "out.yaml"),
-		})
-		if err != nil {
-			t.Fatalf("initializeJobSubmission(dry-run) err = %v", err)
-		}
-		infoOut, _ := snap()
-		assertGKEAddonSummary(t, infoOut,
-			"JobSet: v0.12.0 (installed)",
-			"Kueue: v0.13.4 -> "+k8s.DefaultKueueVersion+" (would upgrade)",
-		)
+		k8stest.AssertAddonSummaryLines(t, infoOut, "JobSet: disabled by GCLUSTER_DISABLE_JOBSET", "Kueue: disabled by GCLUSTER_DISABLE_KUEUE")
 	})
 
 	t.Run("declined_upgrade_emits_no_summary", func(t *testing.T) {
@@ -2363,10 +2263,141 @@ func TestResolveClusterAddons_GKEVersionSummaryLogs(t *testing.T) {
 		orc.client.Connectivity = &k8s.ConnectivityChecker{Getenv: func(string) string { return "" }, Probe: func(context.Context) bool { return true }}
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
-		if err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, false); err == nil {
-			t.Fatal("expected declined Kueue upgrade error, got nil")
+		err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, false)
+		k8stest.AssertErrContains(t, err, "user declined to re-install Kueue")
+		infoOut, _ := snap()
+		k8stest.AssertAddonSummaryLines(t, infoOut, "", "")
+	})
+}
+
+func TestResolveClusterAddons_GKEDryRunAndDynamicSlicing(t *testing.T) {
+	t.Setenv(k8s.DisableJobSetEnvVar, "")
+	t.Setenv(k8s.DisableKueueEnvVar, "")
+	t.Setenv(shell.AirGappedEnvVar, "")
+
+	t.Run("dry_run_would_install_and_interactive_would_upgrade", func(t *testing.T) {
+		orcFresh := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orcFresh.client.IsInteractiveFunc = func() bool { return false }
+		orcFresh.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
+		snap1, restore1 := logging.CaptureForTesting(t)
+		err := orcFresh.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, true)
+		info1, _ := snap1()
+		restore1()
+		if err != nil {
+			t.Fatalf("resolveClusterAddons(dry-run fresh) err = %v", err)
+		}
+		k8stest.AssertAddonSummaryLines(t, info1,
+			"JobSet: "+k8s.DefaultJobSetVersion+" (would install)",
+			"Kueue: "+k8s.DefaultKueueVersion+" (would install)",
+		)
+		// Pathways and multi-slice Tier-3 checks must remain enabled when GKE dry-run would auto-install JobSet.
+		if err := orcFresh.validateGKETier3Flags(&orchestrator.JobDefinition{IsPathwaysJob: true, NumSlices: 2}, true); err != nil {
+			t.Fatalf("validateGKETier3Flags(fresh GKE dry-run) err = %v", err)
+		}
+
+		orcOutdated := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orcOutdated.client.IsInteractiveFunc = func() bool { return true }
+		kc := testHealthyAddonsKubeClient("default")
+		kc.Objects["deployments"] = []unstructured.Unstructured{
+			testJobSetDeploymentObject("jobset-controller-manager", "v0.12.0"),
+			testKueueDeploymentObject("v0.13.4", 1, 1),
+		}
+		orcOutdated.client.KubeClient = kc
+		snap2, restore2 := logging.CaptureForTesting(t)
+		err = orcOutdated.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, true)
+		info2, _ := snap2()
+		restore2()
+		if err != nil {
+			t.Fatalf("resolveClusterAddons(dry-run outdated) err = %v", err)
+		}
+		k8stest.AssertAddonSummaryLines(t, info2,
+			"JobSet: v0.12.0 (installed)",
+			"Kueue: v0.13.4 -> "+k8s.DefaultKueueVersion+" (would upgrade)",
+		)
+	})
+
+	t.Run("dry_run_dynamic_slicing_suppresses_kueue_mutation_intent", func(t *testing.T) {
+		orcMissing := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orcMissing.client.IsInteractiveFunc = func() bool { return true }
+		orcMissing.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
+		orcMissing.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
+		snap1, restore1 := logging.CaptureForTesting(t)
+		err := orcMissing.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-ds"}, true)
+		info1, _ := snap1()
+		restore1()
+		if err != nil {
+			t.Fatalf("resolveClusterAddons(ds missing) err = %v", err)
+		}
+		k8stest.AssertAddonSummaryLines(t, info1,
+			"JobSet: "+k8s.DefaultJobSetVersion+" (would install)",
+			"Kueue: not installed; continuing without Kueue",
+		)
+		if !orcMissing.client.JobSetEnabled() || orcMissing.client.KueueEnabled() {
+			t.Errorf("ds missing dry-run enabled = (JobSet=%v, Kueue=%v), want (true, false)",
+				orcMissing.client.JobSetEnabled(), orcMissing.client.KueueEnabled())
+		}
+
+		orcOutdated := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orcOutdated.client.IsInteractiveFunc = func() bool { return true }
+		orcOutdated.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
+		kc := testHealthyAddonsKubeClient("default")
+		kc.Objects["deployments"] = []unstructured.Unstructured{
+			testJobSetDeploymentObject("jobset-controller-manager", "v0.12.0"),
+			testKueueDeploymentObject("v0.13.4", 1, 1),
+		}
+		orcOutdated.client.KubeClient = kc
+		snap2, restore2 := logging.CaptureForTesting(t)
+		err = orcOutdated.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-ds"}, true)
+		info2, _ := snap2()
+		restore2()
+		if err != nil {
+			t.Fatalf("resolveClusterAddons(ds outdated) err = %v", err)
+		}
+		k8stest.AssertAddonSummaryLines(t, info2, "JobSet: v0.12.0 (installed)", "Kueue: v0.13.4 (installed)")
+	})
+
+	t.Run("submitJob_fresh_gke_dry_run_previews_jobset_and_logs_would_install", func(t *testing.T) {
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe": {
+				{ExitCode: 0, Stdout: `{"locations":["us-central1-a"],"nodePools":[{"name":"gpu-pool","initialNodeCount":1,"config":{"machineType":"g2-standard-48","accelerators":[{"acceleratorCount":4,"acceleratorType":"nvidia-l4"}]}}]}`},
+			},
+			"gcloud container clusters get-credentials":            {{ExitCode: 0}},
+			"gcloud compute machine-types describe g2-standard-48": {{ExitCode: 0, Stdout: `{"guestCpus": 48, "memoryMb": 192000, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.client.IsInteractiveFunc = func() bool { return false }
+		orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
+		outPath := filepath.Join(t.TempDir(), "out.yaml")
+
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		err := orc.SubmitJob(orchestrator.JobDefinition{
+			WorkloadName:    "fresh-dry-run",
+			ClusterName:     "gke-clus",
+			ClusterLocation: "us-central1-a",
+			ProjectID:       "test-proj",
+			GKENamespace:    "default",
+			ComputeType:     "g2-standard-48",
+			ImageName:       "gcr.io/test-proj/app:v1",
+			CommandToRun:    "echo hi",
+			KueueQueueName:  "my-queue",
+			DryRunManifest:  outPath,
+		})
+		if err != nil {
+			t.Fatalf("SubmitJob(fresh GKE dry-run) err = %v", err)
 		}
 		infoOut, _ := snap()
-		assertGKEAddonSummary(t, infoOut, "", "")
+		k8stest.AssertAddonSummaryLines(t, infoOut,
+			"JobSet: "+k8s.DefaultJobSetVersion+" (would install)",
+			"Kueue: "+k8s.DefaultKueueVersion+" (would install)",
+		)
+		content, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("failed to read %s: %v", outPath, err)
+		}
+		manifest := string(content)
+		if !strings.Contains(manifest, "kind: JobSet") || !strings.Contains(manifest, "kueue.x-k8s.io/queue-name: my-queue") {
+			t.Errorf("fresh GKE dry-run manifest missing queued JobSet:\n%s", manifest)
+		}
 	})
 }

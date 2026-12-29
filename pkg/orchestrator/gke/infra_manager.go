@@ -63,9 +63,14 @@ func (g *GKEOrchestrator) resolveClusterAddons(job *orchestrator.JobDefinition, 
 	if g.client.Addons.Resolved {
 		return nil
 	}
+	dynamicSlicing := false
+	if dryRun {
+		dynamicSlicing, _ = g.checkDynamicSlicingViaGKE()
+	}
 	policy := k8s.AddonPolicy{
 		AutoInstallNonInteractive: true,
 		UpgradeOutdatedKueue:      true,
+		BlockKueueMutation:        dynamicSlicing,
 	}
 	decision, err := g.client.PlanClusterAddons(job, dryRun, policy)
 	if err != nil {

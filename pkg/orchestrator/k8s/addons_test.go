@@ -2465,39 +2465,6 @@ func testJobSetDeploymentObject(name, image string, depLabels, podLabels map[str
 	}}
 }
 
-func countPrefixedLines(logOutput, prefix string) []string {
-	var matched []string
-	for _, line := range strings.Split(logOutput, "\n") {
-		if idx := strings.Index(line, ": "); idx >= 0 {
-			msg := line[idx+2:]
-			if strings.HasPrefix(msg, prefix) {
-				matched = append(matched, msg)
-			}
-		}
-	}
-	return matched
-}
-
-func assertAddonSummaryLines(t *testing.T, infoOut, wantJobSet, wantKueue string) {
-	t.Helper()
-	jsLines := countPrefixedLines(infoOut, "JobSet: ")
-	kueueLines := countPrefixedLines(infoOut, "Kueue: ")
-	if wantJobSet == "" {
-		if len(jsLines) != 0 {
-			t.Errorf("expected 0 JobSet summary lines, got %v", jsLines)
-		}
-	} else if !slices.Equal(jsLines, []string{wantJobSet}) {
-		t.Errorf("JobSet summary lines = %v, want [%q]\nfull info:\n%s", jsLines, wantJobSet, infoOut)
-	}
-	if wantKueue == "" {
-		if len(kueueLines) != 0 {
-			t.Errorf("expected 0 Kueue summary lines, got %v", kueueLines)
-		}
-	} else if !slices.Equal(kueueLines, []string{wantKueue}) {
-		t.Errorf("Kueue summary lines = %v, want [%q]\nfull info:\n%s", kueueLines, wantKueue, infoOut)
-	}
-}
-
 func TestProbeDeployment(t *testing.T) {
 	t.Parallel()
 	transportErr := errors.New("connection reset")
@@ -2688,6 +2655,36 @@ func TestExtractControllerVersion(t *testing.T) {
 			wantErr: "no controller image matched",
 		},
 		{
+			name: "no_hint_multi_container_does_not_pick_sidecar",
+			hint: "",
+			dep: &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+				{Name: "istio-proxy", Image: "docker.io/istio/proxyv2:1.22.0"},
+				{Name: "controller", Image: "registry.example.com/ctrl:v1.2.3"},
+			}}}}},
+			wantErr: "no controller image matched",
+		},
+		{
+			name: "mirrored_repo_prefix_does_not_pick_sidecar_and_uses_label",
+			hint: "kueue",
+			dep: &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{appVersionLabel: "v0.13.4"}},
+				Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+					{Name: "kube-rbac-proxy", Image: "us-docker.pkg.dev/p/kueue-mirror/kube-rbac-proxy:v0.18.0"},
+					{Name: "controller", Image: "us-docker.pkg.dev/p/kueue-mirror/controller:v0.13.4"},
+				}}}},
+			},
+			want: "v0.13.4",
+		},
+		{
+			name: "mirrored_repo_prefix_without_label_errors_instead_of_picking_sidecar",
+			hint: "kueue",
+			dep: &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+				{Name: "kube-rbac-proxy", Image: "us-docker.pkg.dev/p/kueue-mirror/kube-rbac-proxy:v0.18.0"},
+				{Name: "controller", Image: "us-docker.pkg.dev/p/kueue-mirror/controller:v0.13.4"},
+			}}}}},
+			wantErr: "no controller image matched",
+		},
+		{
 			name: "single_container_unmatched_still_extracts_tag",
 			hint: "jobset",
 			dep: &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
@@ -2841,18 +2838,35 @@ func TestClassifyJobSetRaw_SkipsDeploymentProbeWhenCRDMissing(t *testing.T) {
 }
 
 type summaryScenario struct {
-	name        string
-	kc          *k8stest.MockKubeClient
-	policy      AddonPolicy
-	dryRun      bool
-	interactive bool
-	airGapped   bool
-	disableJS   bool
-	disableK    bool
-	scheme      LabelScheme
-	computeType string
-	wantJobSet  string
-	wantKueue   string
+	name                 string
+	kc                   *k8stest.MockKubeClient
+	policy               AddonPolicy
+	dryRun               bool
+	interactive          bool
+	airGapped            bool
+	disableJS            bool
+	disableK             bool
+	scheme               LabelScheme
+	computeType          string
+	wantJobSet           string
+	wantKueue            string
+	checkEnabled         bool
+	wantJobSetEnabled    bool
+	wantKueueEnabled     bool
+	forbidDryRunFallback bool
+}
+
+func assertSummaryScenarioExtras(t *testing.T, c *Client, infoOut string, tc summaryScenario) {
+	t.Helper()
+	if tc.checkEnabled {
+		if c.JobSetEnabled() != tc.wantJobSetEnabled || c.KueueEnabled() != tc.wantKueueEnabled {
+			t.Errorf("enabled = (JobSet=%v, Kueue=%v), want (JobSet=%v, Kueue=%v)",
+				c.JobSetEnabled(), c.KueueEnabled(), tc.wantJobSetEnabled, tc.wantKueueEnabled)
+		}
+	}
+	if tc.forbidDryRunFallback && strings.Contains(infoOut, "continuing with installed Kubernetes APIs") {
+		t.Errorf("unexpected dry-run fallback message in info logs:\n%s", infoOut)
+	}
 }
 
 func runAddonSummaryScenario(t *testing.T, tc summaryScenario) {
@@ -2894,7 +2908,8 @@ func runAddonSummaryScenario(t *testing.T, tc summaryScenario) {
 		t.Errorf("dry-run triggered %d GitHub connectivity probes, want 0", probeCalls)
 	}
 	infoOut, _ := snap()
-	assertAddonSummaryLines(t, infoOut, tc.wantJobSet, tc.wantKueue)
+	k8stest.AssertAddonSummaryLines(t, infoOut, tc.wantJobSet, tc.wantKueue)
+	assertSummaryScenarioExtras(t, c, infoOut, tc)
 }
 
 func testInstalledAddonsKC(jsDepName, jsImg, kueueVer string) *k8stest.MockKubeClient {
@@ -2979,6 +2994,29 @@ func TestResolveClusterAddons_SummaryLogsMatrix(t *testing.T) {
 			wantKueue:  "Kueue: v0.16.1 (installed)",
 		},
 		{
+			name: "crd_403_preserves_readable_deployment_version",
+			kc: &k8stest.MockKubeClient{
+				Namespace: "default",
+				Objects: map[string][]unstructured.Unstructured{
+					"services": {testServiceObject(jobSetNamespace, jobSetWebhookServiceName)},
+					"endpointslices": {
+						testEndpointSliceObject(jobSetNamespace, jobSetWebhookServiceName, true, "10.0.0.1"),
+						testEndpointSliceObject(kueueNamespace, kueueWebhookService, true, "10.0.0.2"),
+					},
+					"deployments": {
+						testJobSetDeploymentObject(jobSetControllerManagerName, "registry.k8s.io/jobset/jobset:v0.12.0", nil, nil),
+						testKueueDeploymentObject("v0.16.1", 1, 1),
+					},
+				},
+				GetErrs: map[string]error{
+					"customresourcedefinitions": apierrors.NewForbidden(CRDGVR.GroupResource(), "crd", errors.New("denied")),
+				},
+				FilterLabels: true,
+			},
+			wantJobSet: "JobSet: v0.12.0 (installed)",
+			wantKueue:  "Kueue: v0.16.1 (installed)",
+		},
+		{
 			name: "installed_version_unknown_on_403",
 			kc: &k8stest.MockKubeClient{
 				Namespace: "default",
@@ -3034,37 +3072,126 @@ func TestResolveClusterAddons_SummaryLogsMatrix(t *testing.T) {
 			wantKueue:  "Kueue: not installed; continuing without Kueue",
 		},
 		{
-			name:       "dryrun_gke_noninteractive_would_install",
-			kc:         &k8stest.MockKubeClient{Namespace: "default"},
-			policy:     gkePolicy,
-			dryRun:     true,
-			wantJobSet: "JobSet: " + DefaultJobSetVersion + " (would install)",
-			wantKueue:  "Kueue: " + DefaultKueueVersion + " (would install)",
+			name:                 "dryrun_gke_noninteractive_would_install",
+			kc:                   &k8stest.MockKubeClient{Namespace: "default"},
+			policy:               gkePolicy,
+			dryRun:               true,
+			wantJobSet:           "JobSet: " + DefaultJobSetVersion + " (would install)",
+			wantKueue:            "Kueue: " + DefaultKueueVersion + " (would install)",
+			checkEnabled:         true,
+			wantJobSetEnabled:    true,
+			wantKueueEnabled:     true,
+			forbidDryRunFallback: true,
 		},
 		{
-			name:       "dryrun_gke_outdated_kueue_would_upgrade",
+			name:        "dryrun_gke_interactive_outdated_kueue_would_upgrade",
+			kc:          testInstalledAddonsKC(jobSetControllerManagerName, "registry.k8s.io/jobset/jobset:v0.12.0", "v0.13.4"),
+			policy:      gkePolicy,
+			dryRun:      true,
+			interactive: true,
+			wantJobSet:  "JobSet: v0.12.0 (installed)",
+			wantKueue:   "Kueue: v0.13.4 -> " + DefaultKueueVersion + " (would upgrade)",
+		},
+		{
+			name:       "dryrun_gke_noninteractive_outdated_kueue_keeps_installed",
 			kc:         testInstalledAddonsKC(jobSetControllerManagerName, "registry.k8s.io/jobset/jobset:v0.12.0", "v0.13.4"),
 			policy:     gkePolicy,
 			dryRun:     true,
 			wantJobSet: "JobSet: v0.12.0 (installed)",
-			wantKueue:  "Kueue: v0.13.4 -> " + DefaultKueueVersion + " (would upgrade)",
-		},
-		{
-			name:       "dryrun_gke_airgapped_keeps_outdated_and_skips_would_install",
-			kc:         &k8stest.MockKubeClient{Namespace: "default", Objects: map[string][]unstructured.Unstructured{"customresourcedefinitions": {testCRDObject(KueueCRDName)}, "deployments": {testKueueDeploymentObject("v0.13.4", 1, 1)}}},
-			policy:     gkePolicy,
-			dryRun:     true,
-			airGapped:  true,
-			wantJobSet: "JobSet: not installed; continuing without JobSet",
 			wantKueue:  "Kueue: v0.13.4 (installed)",
 		},
 		{
-			name:        "dryrun_k8s_interactive_would_install",
-			kc:          &k8stest.MockKubeClient{Namespace: "default"},
+			name: "dryrun_gke_digest_pinned_outdated_kueue_label_would_upgrade",
+			kc: &k8stest.MockKubeClient{
+				Namespace: "default",
+				Objects: map[string][]unstructured.Unstructured{
+					"customresourcedefinitions": {testCRDObject(jobSetCRDName), testCRDObject(KueueCRDName)},
+					"services":                  {testServiceObject(jobSetNamespace, jobSetWebhookServiceName)},
+					"endpointslices": {
+						testEndpointSliceObject(jobSetNamespace, jobSetWebhookServiceName, true, "10.0.0.1"),
+						testEndpointSliceObject(kueueNamespace, kueueWebhookService, true, "10.0.0.2"),
+					},
+					"deployments": {
+						testJobSetDeploymentObject(jobSetControllerManagerName, "registry.k8s.io/jobset/jobset:v0.12.0", nil, nil),
+						{Object: map[string]any{
+							"apiVersion": "apps/v1",
+							"kind":       "Deployment",
+							"metadata": map[string]any{
+								"name":      kueueControllerDeployment,
+								"namespace": kueueNamespace,
+								"labels":    map[string]any{appVersionLabel: "v0.13.4"},
+							},
+							"spec": map[string]any{
+								"template": map[string]any{
+									"spec": map[string]any{
+										"containers": []any{map[string]any{
+											"name":  "manager",
+											"image": "registry.k8s.io/kueue/kueue@sha256:2222",
+										}},
+									},
+								},
+							},
+						}},
+					},
+				},
+				FilterLabels: true,
+			},
+			policy:      gkePolicy,
 			dryRun:      true,
 			interactive: true,
-			wantJobSet:  "JobSet: " + DefaultJobSetVersion + " (would install)",
-			wantKueue:   "Kueue: " + DefaultKueueVersion + " (would install)",
+			wantJobSet:  "JobSet: v0.12.0 (installed)",
+			wantKueue:   "Kueue: v0.13.4 -> " + DefaultKueueVersion + " (would upgrade)",
+		},
+		{
+			name: "dryrun_gke_dynamic_slicing_blocks_kueue_would_install",
+			kc:   &k8stest.MockKubeClient{Namespace: "default"},
+			policy: AddonPolicy{
+				AutoInstallNonInteractive: true,
+				UpgradeOutdatedKueue:      true,
+				BlockKueueMutation:        true,
+			},
+			dryRun:            true,
+			wantJobSet:        "JobSet: " + DefaultJobSetVersion + " (would install)",
+			wantKueue:         "Kueue: not installed; continuing without Kueue",
+			checkEnabled:      true,
+			wantJobSetEnabled: true,
+			wantKueueEnabled:  false,
+		},
+		{
+			name: "dryrun_gke_dynamic_slicing_blocks_kueue_would_upgrade",
+			kc:   testInstalledAddonsKC(jobSetControllerManagerName, "registry.k8s.io/jobset/jobset:v0.12.0", "v0.13.4"),
+			policy: AddonPolicy{
+				AutoInstallNonInteractive: true,
+				UpgradeOutdatedKueue:      true,
+				BlockKueueMutation:        true,
+			},
+			dryRun:      true,
+			interactive: true,
+			wantJobSet:  "JobSet: v0.12.0 (installed)",
+			wantKueue:   "Kueue: v0.13.4 (installed)",
+		},
+		{
+			name:              "dryrun_gke_airgapped_keeps_outdated_and_skips_would_install",
+			kc:                &k8stest.MockKubeClient{Namespace: "default", Objects: map[string][]unstructured.Unstructured{"customresourcedefinitions": {testCRDObject(KueueCRDName)}, "deployments": {testKueueDeploymentObject("v0.13.4", 1, 1)}}},
+			policy:            gkePolicy,
+			dryRun:            true,
+			airGapped:         true,
+			wantJobSet:        "JobSet: not installed; continuing without JobSet",
+			wantKueue:         "Kueue: v0.13.4 (installed)",
+			checkEnabled:      true,
+			wantJobSetEnabled: false,
+			wantKueueEnabled:  true,
+		},
+		{
+			name:              "dryrun_k8s_interactive_would_install",
+			kc:                &k8stest.MockKubeClient{Namespace: "default"},
+			dryRun:            true,
+			interactive:       true,
+			wantJobSet:        "JobSet: " + DefaultJobSetVersion + " (would install)",
+			wantKueue:         "Kueue: " + DefaultKueueVersion + " (would install)",
+			checkEnabled:      true,
+			wantJobSetEnabled: false,
+			wantKueueEnabled:  false,
 		},
 		{
 			name:       "dryrun_k8s_noninteractive_continues_without",
@@ -3104,7 +3231,9 @@ func TestResolveClusterAddons_SummaryLogsInstallNowIdempotencyAndErrors(t *testi
 	t.Setenv(shell.AirGappedEnvVar, "")
 
 	t.Run("interactive_install_emits_installed_now_and_is_idempotent", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
 		origInterval := jobSetWebhookPollInterval
 		jobSetWebhookPollInterval = 0
 		t.Cleanup(func() { jobSetWebhookPollInterval = origInterval })
@@ -3144,7 +3273,7 @@ func TestResolveClusterAddons_SummaryLogsInstallNowIdempotencyAndErrors(t *testi
 		}
 		c.EmitAddonSummary()
 		infoOut, _ := snap()
-		assertAddonSummaryLines(t, infoOut,
+		k8stest.AssertAddonSummaryLines(t, infoOut,
 			"JobSet: "+DefaultJobSetVersion+" (installed now)",
 			"Kueue: "+DefaultKueueVersion+" (installed now)",
 		)
@@ -3159,11 +3288,10 @@ func TestResolveClusterAddons_SummaryLogsInstallNowIdempotencyAndErrors(t *testi
 
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
-		if err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err == nil {
-			t.Fatal("expected cancel error, got nil")
-		}
+		err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{})
+		k8stest.AssertErrContains(t, err, "canceled by user")
 		infoOut, _ := snap()
-		assertAddonSummaryLines(t, infoOut, "", "")
+		k8stest.AssertAddonSummaryLines(t, infoOut, "", "")
 	})
 
 	t.Run("reset_submission_state_allows_fresh_summary_emission", func(t *testing.T) {
@@ -3179,12 +3307,95 @@ func TestResolveClusterAddons_SummaryLogsInstallNowIdempotencyAndErrors(t *testi
 			t.Fatalf("second resolveClusterAddons() err = %v", err)
 		}
 		infoOut, _ := snap()
-		if got := len(countPrefixedLines(infoOut, "JobSet: ")); got != 2 {
+		if got := len(k8stest.PrefixedLogLines(infoOut, "JobSet: ")); got != 2 {
 			t.Errorf("JobSet summary lines across 2 submissions = %d, want 2", got)
 		}
-		if got := len(countPrefixedLines(infoOut, "Kueue: ")); got != 2 {
+		if got := len(k8stest.PrefixedLogLines(infoOut, "Kueue: ")); got != 2 {
 			t.Errorf("Kueue summary lines across 2 submissions = %d, want 2", got)
 		}
+	})
+}
+
+func TestResolveClusterAddons_UpgradeAndMidFlightErrors(t *testing.T) {
+	t.Setenv(DisableJobSetEnvVar, "")
+	t.Setenv(DisableKueueEnvVar, "")
+	t.Setenv(shell.AirGappedEnvVar, "")
+	const mockBody = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mock-manifest\n"
+
+	t.Run("interactive_upgrade_kueue_emits_upgraded", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		origPromptNo := shell.PromptYesNoDefaultNo
+		t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
+		shell.PromptYesNoDefaultNo = func(string) bool { return true }
+
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"kubectl auth can-i":     slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "yes\n"}}, 12),
+			"kubectl delete":         slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 8),
+			"kubectl apply":          slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 4),
+			"kubectl rollout status": slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 2),
+		})
+		c := newMockedTestClient(mockExec)
+		c.KubeContext = "k8s-ctx"
+		c.KubeClient = testInstalledAddonsKC(jobSetControllerManagerName, "registry.k8s.io/jobset/jobset:v0.12.0", "v0.13.4")
+		c.IsInteractiveFunc = func() bool { return true }
+		c.Connectivity = &ConnectivityChecker{Getenv: func(string) string { return "" }, Probe: func(context.Context) bool { return true }}
+		c.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(string) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(mockBody))}, nil
+		}}
+		pinTestManifestBody(c, mockBody, DefaultKueueManifestURL)
+
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		if err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{UpgradeOutdatedKueue: true}); err != nil {
+			t.Fatalf("resolveClusterAddons(upgrade) err = %v", err)
+		}
+		infoOut, _ := snap()
+		k8stest.AssertAddonSummaryLines(t, infoOut,
+			"JobSet: v0.12.0 (installed)",
+			"Kueue: v0.13.4 -> "+DefaultKueueVersion+" (upgraded)",
+		)
+	})
+
+	t.Run("mid_flight_install_failure_leaves_unresolved_and_emits_no_summary", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"kubectl auth can-i":     slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "yes\n"}}, 12),
+			"kubectl apply":          slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 4),
+			"kubectl rollout status": slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 2),
+			"kubectl delete -f":      slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 2),
+		})
+		c := newMockedTestClient(mockExec)
+		c.KubeContext = "k8s-ctx"
+		c.KubeClient = &k8stest.MockKubeClient{
+			Namespace:    "default",
+			Objects:      map[string][]unstructured.Unstructured{"endpointslices": {testEndpointSliceObject(kueueNamespace, kueueWebhookService, true, "10.0.0.3")}},
+			FilterLabels: true,
+		}
+		c.IsInteractiveFunc = func() bool { return true }
+		c.PromptLineFunc = func(string) (string, bool) { return "1", true }
+		c.Connectivity = &ConnectivityChecker{Getenv: func(string) string { return "" }, Probe: func(context.Context) bool { return true }}
+		c.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(u string) (*http.Response, error) {
+			if u == DefaultKueueManifestURL {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(mockBody))}, nil
+			}
+			return nil, errors.New("simulated jobset download failure")
+		}}
+		pinTestManifestBody(c, mockBody, DefaultKueueManifestURL)
+
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{})
+		k8stest.AssertErrContains(t, err, "simulated jobset download failure")
+		if c.Addons.Resolved {
+			t.Errorf("c.Addons.Resolved = true after mid-flight install failure, want false")
+		}
+		infoOut, _ := snap()
+		k8stest.AssertAddonSummaryLines(t, infoOut, "", "")
 	})
 }
 
@@ -3195,5 +3406,10 @@ func TestFormatAddonSummaryLine_Fallbacks(t *testing.T) {
 	}
 	if got := formatAddonSummaryLine("Kueue", DisableKueueEnvVar, AddonStatus{Outcome: AddonOutcomeUpgraded, Version: "v0.15.2"}); got != "Kueue: v0.15.2 (upgraded)" {
 		t.Errorf("upgraded without prevVersion = %q", got)
+	}
+	plan := AddonPlan{Kueue: AddonStatus{Outcome: AddonOutcomeWouldUpgrade, PrevVersion: "v0.13.4", Version: "v0.15.2"}}
+	plan.MarkKueueUpgraded("v0.16.0")
+	if plan.Kueue.PrevVersion != "v0.13.4" || plan.Kueue.Version != "v0.16.0" || plan.Kueue.Outcome != AddonOutcomeUpgraded {
+		t.Errorf("MarkKueueUpgraded preserved wrong status: %+v", plan.Kueue)
 	}
 }

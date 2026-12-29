@@ -15,6 +15,7 @@
 package k8s
 
 import (
+	"cmp"
 	"context"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
@@ -503,6 +504,9 @@ type AddonPolicy struct {
 	// custom resources, and deployment before installing the target version) when an outdated
 	// Kueue deployment is detected.
 	UpgradeOutdatedKueue bool
+	// BlockKueueMutation suppresses dry-run Kueue install/upgrade intent on clusters where
+	// automatic Kueue mutations are blocked (for example, GKE Dynamic-Slicing clusters).
+	BlockKueueMutation bool
 }
 
 // AddonDecision is the resolved add-on plan and planned mutations returned by PlanClusterAddons.
@@ -852,10 +856,11 @@ func (p *AddonPlan) MarkKueueInstalled(version string) {
 
 // MarkKueueUpgraded records that an existing Kueue deployment was upgraded during the current submission.
 func (p *AddonPlan) MarkKueueUpgraded(targetVersion string) {
+	prev := cmp.Or(p.Kueue.PrevVersion, p.Kueue.Version)
 	p.KueueEnabled = true
 	p.Kueue = AddonStatus{
 		Outcome:     AddonOutcomeUpgraded,
-		PrevVersion: p.Kueue.Version,
+		PrevVersion: prev,
 		Version:     targetVersion,
 	}
 }
