@@ -1973,13 +1973,16 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 			Message:        "Waiting for slice partition",
 		})
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                                                     {{ExitCode: 0, Stdout: "{}"}},
 			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=wait-job -o jsonpath=":                         {{ExitCode: 0, Stdout: "wait-job-0\tPending\tFalse\tUnschedulable\t0/2 nodes match\n"}},
 			"kubectl get events -n ml --field-selector=involvedObject.kind=Pod":                                      {{ExitCode: 0, Stdout: ""}},
 			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout:                                     {{ExitCode: 0, Stdout: sliceJSON}},
 			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + KubectlReadTimeout: {{ExitCode: 0, Stdout: eventsJSON}},
 		})
 		orc := newMockedTestClient(mockExec)
+		orc.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
+		}
 		orc.KubeContext = "tpu-slice-ctx"
 		orc.EnableTPUSliceProbe = true
 
@@ -1994,12 +1997,15 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 	t.Run("trailing_tabs_pending_pod_and_terminal_failed_pod", func(t *testing.T) {
 		pendingSliceJSON := `{"items":[{"metadata":{"name":"mix-job-main-job-0","labels":{"tpu.google.com/owner-name":"mix-job"}},"spec":{"type":"tpu7x","topology":"2x2x2"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"NotCreated"}]}}]}`
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                                                     {{ExitCode: 0, Stdout: "{}"}},
 			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=mix-job -o jsonpath=":                          {{ExitCode: 0, Stdout: "mix-job-0\tRunning\tTrue\t\t\nmix-job-1\tPending\t\t\t\n"}},
 			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout:                                     {{ExitCode: 0, Stdout: pendingSliceJSON}},
 			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + KubectlReadTimeout: {{ExitCode: 0, Stdout: `{"items":[]}`}},
 		})
 		orc := newMockedTestClient(mockExec)
+		orc.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
+		}
 		orc.KubeContext = "tpu-slice-ctx"
 		orc.EnableTPUSliceProbe = true
 
@@ -2007,33 +2013,10 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 			t.Errorf("mixed Running + Pending(empty PodScheduled) must surface pending slice diagnostics, got %q", msg)
 		}
 
-		// Terminal Failed pod with unset PodScheduled must NOT query slices or emit bogus waiting diagnostics.
-		failExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=fail-job -o jsonpath=": {{ExitCode: 0, Stdout: "fail-job-0\tFailed\t\t\t\n"}},
-		})
-		failOrc := newMockedTestClient(failExec)
-		failOrc.KubeContext = "tpu-slice-ctx"
-		failOrc.EnableTPUSliceProbe = true
-		if msg := failOrc.checkUnscheduledPods("ml", "fail-job", false); msg != "" {
-			t.Errorf("checkUnscheduledPods(Failed pod with unset PodScheduled) = %q, want empty", msg)
-		}
-		if len(failExec.Calls) != 1 {
-			t.Errorf("terminal Failed pod must issue 0 slice queries, got %v", failExec.Calls)
-		}
-
-		// Scheduled pod pulling an image (Pending + PodScheduled=True) must NOT query slices or emit unscheduled warnings.
-		pullExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=pull-job -o jsonpath=": {{ExitCode: 0, Stdout: "pull-job-0\tPending\tTrue\t\t\n"}},
-		})
-		pullOrc := newMockedTestClient(pullExec)
-		pullOrc.KubeContext = "tpu-slice-ctx"
-		pullOrc.EnableTPUSliceProbe = true
-		if msg := pullOrc.checkUnscheduledPods("ml", "pull-job", false); msg != "" {
-			t.Errorf("checkUnscheduledPods(Pending + PodScheduled=True) = %q, want empty", msg)
-		}
-		if len(pullExec.Calls) != 1 {
-			t.Errorf("scheduled image-pulling pod must issue 0 slice queries, got %v", pullExec.Calls)
-		}
+		// Terminal Failed pod with unset PodScheduled and scheduled image-pulling pod (Pending + PodScheduled=True)
+		// must NOT query slices or emit bogus waiting diagnostics.
+		assertPodSkipsTPUSliceQuery(t, "fail-job", "fail-job-0\tFailed\t\t\t\n", "Failed pod with unset PodScheduled")
+		assertPodSkipsTPUSliceQuery(t, "pull-job", "pull-job-0\tPending\tTrue\t\t\n", "Pending + PodScheduled=True")
 	})
 
 	t.Run("wait_for_job_pods_logs_and_times_out_with_pending_slice_diagnostics", func(t *testing.T) {
@@ -2047,7 +2030,6 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=pending-job": emptyPods,
 			"kubectl get jobsets.jobset.x-k8s.io pending-job -n ml":                jobSetPolls,
-			"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                   {{ExitCode: 0, Stdout: "{}"}},
 			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout: {
 				{ExitCode: 0, Stdout: sliceJSON},
 				{ExitCode: 0, Stdout: sliceJSON},
@@ -2060,7 +2042,12 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		readLogs, restore := logging.CaptureForTesting(t)
 		defer restore()
 
+		kc := &k8stest.MockKubeClient{
+			Namespace: "default",
+			APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
+		}
 		orc := newMockedTestClient(mockExec)
+		orc.KubeClient = kc
 		orc.KubeContext = "tpu-slice-ctx"
 		orc.EnableTPUSliceProbe = true
 		orc.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
@@ -2075,7 +2062,31 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		if !strings.Contains(infoLogs+errLogs, "Waiting for job 'pending-job' TPU slice(s) to become ready") {
 			t.Errorf("expected initial pending-slice wait log, got:\n%s\n%s", infoLogs, errLogs)
 		}
+		if len(kc.APIGroupCalls) != 1 || kc.APIGroupCalls[0] != TPUSliceAPIGroupVersion {
+			t.Errorf("APIGroupCalls = %v, want [%s]", kc.APIGroupCalls, TPUSliceAPIGroupVersion)
+		}
 	})
+}
+
+func assertPodSkipsTPUSliceQuery(t *testing.T, jobName, podLine, label string) {
+	t.Helper()
+	exec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=" + jobName + " -o jsonpath=": {{ExitCode: 0, Stdout: podLine}},
+	})
+	kc := &k8stest.MockKubeClient{
+		Namespace: "default",
+		APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
+	}
+	orc := newMockedTestClient(exec)
+	orc.KubeClient = kc
+	orc.KubeContext = "tpu-slice-ctx"
+	orc.EnableTPUSliceProbe = true
+	if msg := orc.checkUnscheduledPods("ml", jobName, false); msg != "" {
+		t.Errorf("checkUnscheduledPods(%s) = %q, want empty", label, msg)
+	}
+	if len(exec.Calls) != 1 || len(kc.APIGroupCalls) != 0 {
+		t.Errorf("%s must issue 0 slice queries, got exec=%v api=%v", label, exec.Calls, kc.APIGroupCalls)
+	}
 }
 
 func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {

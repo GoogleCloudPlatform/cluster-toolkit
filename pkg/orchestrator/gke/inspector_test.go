@@ -43,7 +43,6 @@ func defaultMockResponses(clusterName, location, project string) map[string][]sh
 		"kubectl get configmap":                                           {{ExitCode: 0, Stdout: "configmap-data"}},
 		"kubectl get nodes -o wide":                                       {{ExitCode: 0, Stdout: "nodes-list"}},
 		"kubectl get nodes -o json":                                       {{ExitCode: 0, Stdout: `{"items": [{"metadata":{"name":"node-1","labels":{"cloud.google.com/gke-nodepool":"pool-1"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`}},
-		"kubectl get --raw /apis/kueue.x-k8s.io":                          {{ExitCode: 0, Stdout: "{}"}},
 		"kubectl describe ClusterQueue":                                   {{ExitCode: 0, Stdout: "clusterqueue-details"}},
 		"kubectl describe LocalQueue":                                     {{ExitCode: 0, Stdout: "localqueue-details"}},
 		"kubectl describe ResourceFlavor":                                 {{ExitCode: 0, Stdout: "resourceflavor-details"}},
@@ -78,6 +77,10 @@ func TestInspectCluster_Success(t *testing.T) {
 	orc.client.KubeClient = &k8stest.MockKubeClient{
 		Namespace: "custom-namespace",
 		Workloads: []string{"jobset-test-workload-abcde"},
+		APIGroups: map[string]bool{
+			"kueue.x-k8s.io":  true,
+			"jobset.x-k8s.io": true,
+		},
 	}
 
 	opts := orchestrator.InspectOptions{
@@ -552,7 +555,14 @@ func TestInspectCluster_ReportStartsWithSPSSummary(t *testing.T) {
 		Stdout: spsJobSetJSON(spsRMContainer, "worker", spsWorkerContainer, spsRunningStatus)}}
 	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(responses))
 	orc.projectID = "p"
-	orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default", Workloads: []string{"jobset-sps-v6e-abcde"}}
+	orc.client.KubeClient = &k8stest.MockKubeClient{
+		Namespace: "default",
+		Workloads: []string{"jobset-sps-v6e-abcde"},
+		APIGroups: map[string]bool{
+			"kueue.x-k8s.io":  true,
+			"jobset.x-k8s.io": true,
+		},
+	}
 	reportPath := filepath.Join(t.TempDir(), "report.log")
 	if err := orc.InspectCluster(orchestrator.InspectOptions{ProjectID: "p", ClusterName: "c", ClusterLocation: "us-central1-a",
 		WorkloadName: "sps-v6e", OutputPath: reportPath}); err != nil {

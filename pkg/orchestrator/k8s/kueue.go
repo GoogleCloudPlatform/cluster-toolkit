@@ -764,7 +764,11 @@ func (c *Client) InstallKueue(targetVersion string) error {
 
 func (c *Client) checkKueuePermissions(action, version string) error {
 	logging.Info("Verifying cluster permissions for Kueue installation...")
-	if missing := c.missingPermissions(addonInstallPermissionChecks); len(missing) > 0 {
+	missing, err := c.missingPermissions(addonInstallPermissionChecks)
+	if err != nil {
+		return fmt.Errorf("failed to verify RBAC permissions to %s Kueue: %w", action, err)
+	}
+	if len(missing) > 0 {
 		return fmt.Errorf("unable to %s Kueue to version %s: missing required RBAC permissions: [%s]. Please contact your cluster administrator, or set %s=1 to submit without Kueue", action, version, strings.Join(missing, ", "), DisableKueueEnvVar)
 	}
 	return nil

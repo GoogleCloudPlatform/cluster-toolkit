@@ -102,12 +102,12 @@ var errEndpointsUnreadable = errors.New("endpoints could not be read")
 
 // addonInstallPermissionChecks are the cluster-scoped RBAC permissions required to install JobSet or Kueue.
 var addonInstallPermissionChecks = []permissionCheck{
-	{"create", "namespaces"},
-	{"create", "customresourcedefinitions.apiextensions.k8s.io"},
-	{"create", "clusterroles.rbac.authorization.k8s.io"},
-	{"create", "clusterrolebindings.rbac.authorization.k8s.io"},
-	{"create", "mutatingwebhookconfigurations.admissionregistration.k8s.io"},
-	{"create", "validatingwebhookconfigurations.admissionregistration.k8s.io"},
+	{verb: "create", gr: schema.GroupResource{Resource: "namespaces"}},
+	{verb: "create", gr: schema.GroupResource{Group: "apiextensions.k8s.io", Resource: "customresourcedefinitions"}},
+	{verb: "create", gr: schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "clusterroles"}},
+	{verb: "create", gr: schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "clusterrolebindings"}},
+	{verb: "create", gr: schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "mutatingwebhookconfigurations"}},
+	{verb: "create", gr: schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingwebhookconfigurations"}},
 }
 
 // jobSetObjectsWithSelectors are the controller Deployments and Services in jobset-system whose
@@ -124,7 +124,11 @@ var jobSetObjectsWithSelectors = []struct {
 }
 
 func (c *Client) checkJobSetInstallPermissions() error {
-	if missing := c.missingPermissions(addonInstallPermissionChecks); len(missing) > 0 {
+	missing, err := c.missingPermissions(addonInstallPermissionChecks)
+	if err != nil {
+		return fmt.Errorf("failed to verify RBAC permissions to install JobSet: %w", err)
+	}
+	if len(missing) > 0 {
 		return fmt.Errorf("JobSet is not installed, and your account cannot install it: missing RBAC permissions [%s]. gcluster made no changes. "+
 			"Ask your cluster administrator to install JobSet (for example with jobset.install: true in the kubectl-apply module) or to run this command once, "+
 			"or set %s=1 to submit single-slice, non-Pathways workloads using a standalone batch/v1 Indexed Job", strings.Join(missing, ", "), DisableJobSetEnvVar)
@@ -461,18 +465,25 @@ func waitingContainerProblem(kind string, statuses []corev1.ContainerStatus) str
 	return ""
 }
 
-// missingPermissions returns the checks that `kubectl auth can-i` denies, formatted as 'verb resource'.
-// The checked resources are cluster-scoped, so the checks ask about all namespaces: otherwise a
-// RoleBinding in the current namespace would wrongly count as permission to create them.
-func (c *Client) missingPermissions(checks []permissionCheck) []string {
+// missingPermissions returns the cluster-scoped checks denied by SelfSubjectAccessReview,
+// formatted as 'verb resource'. Namespace is empty so namespaced RoleBindings do not count.
+// Client initialization and API/evaluation errors fail fast instead of being reported as denied.
+func (c *Client) missingPermissions(checks []permissionCheck) ([]string, error) {
+	kc, err := c.RequireKubeClient()
+	if err != nil {
+		return nil, err
+	}
 	var missing []string
 	for _, chk := range checks {
-		res := c.Kubectl("auth", "can-i", chk.verb, chk.resource, "--all-namespaces", KubectlReadTimeout)
-		if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) != "yes" {
-			missing = append(missing, fmt.Sprintf("'%s %s'", chk.verb, chk.resource))
+		allowed, err := kc.CheckAccess(context.Background(), chk.verb, chk.gr.Group, chk.gr.Resource, "")
+		if err != nil {
+			return nil, fmt.Errorf("failed to check permission '%s %s': %w", chk.verb, chk.gr.String(), err)
+		}
+		if !allowed {
+			missing = append(missing, fmt.Sprintf("'%s %s'", chk.verb, chk.gr.String()))
 		}
 	}
-	return missing
+	return missing, nil
 }
 
 func validateManifestDownloadURL(u *url.URL) error {
@@ -1173,7 +1184,7 @@ func (c *Client) VerifyDeferredKueueWebhook(decision AddonDecision, dryRun bool)
 // PreflightAddonMutations verifies cluster-scoped RBAC and JobSet safety preconditions before mutating add-ons.
 func (c *Client) PreflightAddonMutations(decision AddonDecision) error {
 	// JobSet and Kueue share addonInstallPermissionChecks, so checking once covers both add-ons
-	// without running duplicate kubectl auth can-i subprocesses.
+	// without running duplicate SelfSubjectAccessReview checks.
 	if decision.InstallKueue || decision.UpgradeKueue {
 		verb := "install"
 		if decision.UpgradeKueue {
