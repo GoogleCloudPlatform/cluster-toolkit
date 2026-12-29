@@ -12,8 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from datetime import datetime
+import json
+import time
 from typing import Any, Dict, List, Optional
 from unittest import mock
+
+import pytest
 
 from common import SOME_TS, TstCfg, TstNodeset
 import slurmsync
@@ -1073,3 +1078,60 @@ def test_slurmsync_allocated_power_down_unbacked_instance(mocker):
         assert isinstance(
             slurmsync.get_node_action("testcl-ns-0"), slurmsync.NodeActionUnchanged
         )
+
+
+@pytest.fixture
+def utc_controller(monkeypatch):
+    """Run with the controller's local time set to UTC, as scontrol sees it."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _maintenance_lookup(window_start: str) -> mock.MagicMock:
+    lkp = mock.MagicMock()
+    lkp.scontrol = "scontrol"
+    inst = mock.MagicMock()
+    inst.resource_status.upcoming_maintenance.window_start_time = (
+        util.parse_gcp_timestamp(window_start)
+    )
+    lkp.instances.return_value = {"testcl-ns-0": inst}
+    nodeset = TstNodeset()
+    nodeset.enable_maintenance_reservation = True  # type: ignore[attr-defined]
+    lkp.node_nodeset.return_value = nodeset
+    return lkp
+
+
+def _sync_maintenance(lkp, reservations) -> List[str]:
+    with mock.patch.object(util, "run") as mock_run:
+        mock_run.return_value.stdout = json.dumps({"reservations": reservations})
+        slurmsync.sync_maintenance_reservation(lkp)
+    return [c.args[0] for c in mock_run.call_args_list]
+
+
+def test_sync_maintenance_reservation_uses_controller_local_time(utc_controller):
+    lkp = _maintenance_lookup("2026-12-30T02:00:00-08:00")
+
+    cmds = _sync_maintenance(lkp, [])
+
+    assert any("starttime=2026-12-30T10:00:00 " in cmd for cmd in cmds), cmds
+
+
+def test_sync_maintenance_reservation_keeps_matching_reservation(utc_controller):
+    lkp = _maintenance_lookup("2026-12-30T02:00:00-08:00")
+    reservation = {
+        "name": "testcl-ns-0_maintenance",
+        "node_list": "testcl-ns-0",
+        "node_count": 1,
+        "start_time": {
+            "number": int(
+                datetime.fromisoformat("2026-12-30T10:00:00+00:00").timestamp()
+            )
+        },
+    }
+
+    cmds = _sync_maintenance(lkp, [reservation])
+
+    assert cmds == ["scontrol show reservation --json"]

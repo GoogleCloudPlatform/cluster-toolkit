@@ -22,7 +22,7 @@ import re
 import sys
 import shlex
 import subprocess
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from itertools import chain
 from pathlib import Path
 from dataclasses import dataclass
@@ -752,7 +752,8 @@ def delete_reservation(lkp: util.Lookup, reservation_name: str) -> None:
 
 def create_reservation(lkp: util.Lookup, reservation_name: str, node: str, start_time: datetime) -> None:
     # Format time to be compatible with slurm reservation.
-    formatted_start_time = start_time.strftime('%Y-%m-%dT%H:%M:%S')
+    # scontrol reads the time as local time and the format has no UTC offset.
+    formatted_start_time = start_time.astimezone().strftime('%Y-%m-%dT%H:%M:%S')
     
     util.run(f"{lkp.scontrol} create reservation user=slurm starttime={formatted_start_time} duration=180 nodes={node} reservationname={reservation_name} flags=maint,ignore_jobs")
 
@@ -776,7 +777,7 @@ def get_slurm_reservation_maintenance(lkp: util.Lookup) -> Dict[str, datetime]:
         if name != f"{nodes}_maintenance":
           continue
 
-        reservation_map[name] = datetime.fromtimestamp(time_epoch)
+        reservation_map[name] = datetime.fromtimestamp(time_epoch, tz=timezone.utc)
 
     return reservation_map
 

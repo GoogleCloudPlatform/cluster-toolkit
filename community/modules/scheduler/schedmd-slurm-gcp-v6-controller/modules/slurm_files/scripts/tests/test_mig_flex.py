@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from datetime import datetime, timezone
+import time
 from unittest import mock
 
 import pytest
@@ -63,3 +65,47 @@ def test_resume_flex_chunk_target_shape_is_any_single_zone(shape):
         mig_flex.resume_flex_chunk(["m22-flex-0"], None, lkp)
 
     assert _insert_body(lkp)["distributionPolicy"]["targetShape"] == "ANY_SINGLE_ZONE"
+
+
+@pytest.fixture
+def utc_controller(monkeypatch):
+    """Run with the controller's local time set to UTC, as scontrol sees it."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_create_slurm_reservation_uses_controller_local_time(utc_controller):
+    boot_time = util.parse_gcp_timestamp("2026-12-30T02:00:00-08:00")
+    lkp = mock.MagicMock()
+    lkp.scontrol = "scontrol"
+
+    with mock.patch.object(util, "run") as mock_run:
+        mig_flex._create_slurm_reservation("m22-flex-0", boot_time, 3600, lkp)
+
+    assert "starttime=2026-12-30T11:00:00 " in mock_run.call_args.args[0]
+
+
+def test_resume_flex_chunk_reserves_from_now_without_instance(utc_controller):
+    nodeset = TstNodeset(
+        nodeset_name="flex",
+        zone_policy_allow=["us-central1-a"],
+        dws_flex=util.NSDict(
+            {"enabled": True, "max_run_duration": 3600, "use_job_duration": True}
+        ),
+    )
+    lkp = _lkp(nodeset)
+    lkp.scontrol = "scontrol"
+    lkp.instance.return_value = None
+    now = datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc)
+
+    with mock.patch.object(util, "wait_for_operation", return_value={}), mock.patch.object(
+        util, "log_api_request"
+    ), mock.patch.object(util, "now", return_value=now), mock.patch.object(
+        util, "run"
+    ) as mock_run:
+        mig_flex.resume_flex_chunk(["m22-flex-0"], None, lkp)
+
+    assert "starttime=2026-12-30T11:00:00 " in mock_run.call_args.args[0]

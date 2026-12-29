@@ -52,7 +52,8 @@ def _create_slurm_reservation(node_name: str, boot_time: datetime, run_duration:
     Create a Slurm reservation starting at EOL - buffer time.
     """
     eol = boot_time + timedelta(seconds=run_duration)
-    start_str = eol.strftime("%Y-%m-%dT%H:%M:%S")
+    # scontrol reads the time as local time and the format has no UTC offset.
+    start_str = eol.astimezone().strftime("%Y-%m-%dT%H:%M:%S")
     reservation_name = f"dws-eol-{node_name}"
     log.debug(f"creating slurm reservation for {node_name}")
     try:
@@ -147,8 +148,8 @@ def resume_flex_chunk(nodes: List[str], job_id: Optional[int], lkp: util.Lookup,
             log.debug("creating with creation_timestamp")
             boot_time = instance.creation_timestamp  # Already a datetime object
           else:
-            boot_time = datetime.utcnow()
-            log.debug("creating with utcnow time: {boot_time}")
+            boot_time = util.now()
+            log.debug(f"creating with utcnow time: {boot_time}")
           _create_slurm_reservation(node_name, boot_time, run_duration, lkp)
 
   assert "error" not in res, f"{res}"
