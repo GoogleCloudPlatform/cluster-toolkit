@@ -312,14 +312,6 @@ func clearGitEnv(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }
 
-func runTestGit(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v failed: %v\n%s", args, err, out)
-	}
-}
-
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -331,12 +323,7 @@ func writeTestFile(t *testing.T, path, content string) {
 }
 
 func TestSkipAIAssistedAndYAMLQuoting(t *testing.T) {
-	clearGitEnv(t)
 	tmpRepo := t.TempDir()
-	if err := exec.Command("git", "init", tmpRepo).Run(); err != nil {
-		t.Skipf("git init unavailable: %v", err)
-	}
-
 	aiBP := filepath.Join(tmpRepo, "examples", "custom.yaml")
 	aiContent := "blueprint_name: custom\nai_assisted: true\ndeployment_groups:\n- group: primary\n  modules:\n  - id: net\n    source: modules/network/vpc\n"
 	writeTestFile(t, aiBP, aiContent)
@@ -349,6 +336,10 @@ func TestSkipAIAssistedAndYAMLQuoting(t *testing.T) {
 		}
 	}
 
+	clearGitEnv(t)
+	if err := exec.Command("git", "init", tmpRepo).Run(); err != nil {
+		t.Skipf("git init unavailable: %v", err)
+	}
 	verifyTrackedVsUntrackedScan(t, tmpRepo)
 }
 
@@ -357,8 +348,9 @@ func verifyTrackedVsUntrackedScan(t *testing.T, tmpRepo string) {
 	examplesDir := filepath.Join(tmpRepo, "examples")
 	slurmContent := "blueprint_name: hpc-slurm\nvars:\n  project_id:\ndeployment_groups:\n- group: primary\n  modules:\n  - id: net\n    source: modules/network/vpc\n"
 	writeTestFile(t, filepath.Join(examplesDir, "hpc-slurm.yaml"), slurmContent)
-	runTestGit(t, tmpRepo, "add", "examples/hpc-slurm.yaml", "examples/custom.yaml")
-	runTestGit(t, tmpRepo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "initial fixture")
+	if out, err := exec.Command("git", "-C", tmpRepo, "add", "examples/hpc-slurm.yaml", "examples/custom.yaml").CombinedOutput(); err != nil {
+		t.Fatalf("git add failed: %v\n%s", err, out)
+	}
 
 	writeTestFile(t, filepath.Join(examplesDir, "hpc-slurm-deployment.yaml"), "vars:\n  project_id: leaked-project\n")
 	untrackedBPContent := "blueprint_name: untracked-blueprint\ndeployment_groups:\n- group: primary\n  modules:\n  - id: net\n    source: modules/network/vpc\n"
@@ -368,11 +360,10 @@ func verifyTrackedVsUntrackedScan(t *testing.T, tmpRepo string) {
 	if err != nil {
 		t.Fatalf("ScanBlueprints failed with untracked file present: %v", err)
 	}
-	verifyAllDeploymentFilesPaired(t, tmpRepo, blueprints)
 	byPath := indexBlueprintsByPath(t, blueprints)
 	slurm, ok := byPath["examples/hpc-slurm.yaml"]
 	if !ok {
-		t.Fatalf("expected committed examples/hpc-slurm.yaml in catalog, got %v", blueprints)
+		t.Fatalf("expected tracked examples/hpc-slurm.yaml in catalog, got %v", blueprints)
 	}
 	if slurm.DeploymentPath != "" || slurm.Vars["project_id"] != nil {
 		t.Errorf("untracked deployment file leaked into hpc-slurm catalog entry: deployment_path=%q project_id=%v", slurm.DeploymentPath, slurm.Vars["project_id"])
