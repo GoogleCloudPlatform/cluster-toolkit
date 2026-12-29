@@ -296,27 +296,20 @@ func verifyMultiBlueprintDescriptions(t *testing.T, byPath map[string]BlueprintE
 
 func clearGitEnv(t *testing.T) {
 	t.Helper()
-	repoLocalVars := []string{
-		"GIT_DIR",
-		"GIT_WORK_TREE",
-		"GIT_INDEX_FILE",
-		"GIT_OBJECT_DIRECTORY",
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES",
-		"GIT_COMMON_DIR",
-		"GIT_CONFIG_PARAMETERS",
-		"GIT_CONFIG_COUNT",
-		"GIT_QUARANTINE_PATH",
-	}
-	for _, k := range repoLocalVars {
+	for _, kv := range os.Environ() {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || !strings.HasPrefix(k, "GIT_") {
+			continue
+		}
+		switch k {
+		case "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM":
+			continue
+		}
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
-	for _, kv := range os.Environ() {
-		if k, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "GIT_") {
-			t.Setenv(k, "")
-			_ = os.Unsetenv(k)
-		}
-	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }
 
 func runTestGit(t *testing.T, dir string, args ...string) {
