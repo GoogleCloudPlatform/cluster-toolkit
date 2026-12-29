@@ -215,6 +215,17 @@ class TestValidateCloudDocs(unittest.TestCase):
         for leaf in ("set", "show", "unset"):
             self.assertNotIn(leaf, job_cmds)
 
+    def test_extract_cli_subcommands_exclusions_match_windows_separators(self):
+        # On Windows, os.path.normpath returns backslashes ("cmd\\job"); the
+        # exclusion lookup must still match the forward-slash keys.
+        with mock.patch.object(
+            vcd.os.path, "normpath", side_effect=lambda p: p.replace("/", "\\")
+        ):
+            job_cmds = vcd.extract_cli_subcommands("cmd/job")
+        self.assertIn("config", job_cmds)
+        for leaf in ("set", "show", "unset"):
+            self.assertNotIn(leaf, job_cmds)
+
     def test_check_github_blob_links_detects_deleted_files(self):
         slug = "/cluster-toolkit/docs/setup/cluster-blueprint-catalog"
         html = (
