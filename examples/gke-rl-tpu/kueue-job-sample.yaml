@@ -1,0 +1,97 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: rl-trainer-sample
+  labels:
+    kueue.x-k8s.io/queue-name: user-queue
+spec:
+  replicatedJobs:
+  - name: trainer
+    replicas: 1
+    template:
+      spec:
+        parallelism: 1
+        completions: 1
+        backoffLimit: 0
+        template:
+          spec:
+            nodeSelector:
+              rl-role: trainer # Runs on trainer-pool and uses trainer-flavor quota.
+              cloud.google.com/gke-tpu-accelerator: tpu7x
+              cloud.google.com/gke-tpu-topology: 2x2x1 # Must match trainer_tpu_topology.
+            resourceClaims:
+            - name: netdev
+              resourceClaimTemplateName: default-netdev
+            containers:
+            - name: tpu-job
+              image: ubuntu:22.04
+              command:
+              - bash
+              - -c
+              - |
+                echo "Running the trainer on $(hostname)"
+                sleep 60
+                echo "Job complete."
+              resources:
+                requests:
+                  google.com/tpu: "4" # Chips per node
+                limits:
+                  google.com/tpu: "4"
+                claims:
+                - name: netdev
+---
+apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: rl-rollout-sample
+  labels:
+    kueue.x-k8s.io/queue-name: user-queue
+spec:
+  replicatedJobs:
+  - name: rollout
+    replicas: 1
+    template:
+      spec:
+        parallelism: 1
+        completions: 1
+        backoffLimit: 0
+        template:
+          spec:
+            nodeSelector:
+              rl-role: rollout # Runs on rollout-pool-* and uses rollout-flavor quota.
+              cloud.google.com/gke-tpu-accelerator: tpu7x
+              cloud.google.com/gke-tpu-topology: 2x2x1 # Must match rollout_tpu_topology.
+            resourceClaims:
+            - name: netdev
+              resourceClaimTemplateName: default-netdev
+            containers:
+            - name: tpu-job
+              image: ubuntu:22.04
+              command:
+              - bash
+              - -c
+              - |
+                echo "Running the rollout on $(hostname)"
+                sleep 60
+                echo "Job complete."
+              resources:
+                requests:
+                  google.com/tpu: "4" # Chips per node
+                limits:
+                  google.com/tpu: "4"
+                claims:
+                - name: netdev

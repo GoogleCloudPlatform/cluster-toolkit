@@ -24,9 +24,6 @@ import (
 	"time"
 )
 
-// NFSCanICmd is the kubectl permission check gcluster runs before creating an NFS gateway PersistentVolume.
-const NFSCanICmd = "kubectl auth can-i create persistentvolumes --all-namespaces --request-timeout=10s"
-
 // MockExecutor answers commands from canned responses keyed by command prefix and records every call.
 type MockExecutor struct {
 	mu          sync.Mutex

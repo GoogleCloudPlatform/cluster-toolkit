@@ -15,6 +15,7 @@
 package gke
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -253,9 +254,6 @@ func TestCheckAndInstallKueue_ReinstallNeeded_LowVersion(t *testing.T) {
 			if strings.Contains(fullCmd, "kubectl delete crd") {
 				deleteCalled = true
 			}
-			if strings.Contains(fullCmd, "auth can-i") {
-				return shell.CommandResult{ExitCode: 0, Stdout: "yes"}
-			}
 			return shell.CommandResult{ExitCode: 0}
 		},
 	}
@@ -326,18 +324,7 @@ func TestRenderClusterQueue_NAP(t *testing.T) {
 }
 
 func TestCheckAndInstallKueue_PermissionDenied(t *testing.T) {
-	mock := &k8stest.FuncExecutor{
-		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
-			fullCmd := name + " " + strings.Join(args, " ")
-			if strings.Contains(fullCmd, "auth can-i") {
-				if strings.Contains(fullCmd, "clusterroles") {
-					return shell.CommandResult{ExitCode: 0, Stdout: "no"}
-				}
-				return shell.CommandResult{ExitCode: 0, Stdout: "yes"}
-			}
-			return shell.CommandResult{ExitCode: 0}
-		},
-	}
+	mock := k8stest.NewMockExecutor(nil)
 
 	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = mock
@@ -345,6 +332,12 @@ func TestCheckAndInstallKueue_PermissionDenied(t *testing.T) {
 			Objects: map[string][]unstructured.Unstructured{
 				"customresourcedefinitions": {testCRDObject("clusterqueues.kueue.x-k8s.io")},
 				"deployments":               {testKueueDeploymentObject("v0.12.0", 1, 1)},
+			},
+			CheckAccessFunc: func(_ context.Context, _, group, resource, _ string) (bool, error) {
+				if group == "rbac.authorization.k8s.io" && resource == "clusterroles" {
+					return false, nil
+				}
+				return true, nil
 			},
 		}
 	})
@@ -357,6 +350,9 @@ func TestCheckAndInstallKueue_PermissionDenied(t *testing.T) {
 	expectedErr := "unable to re-install Kueue to version"
 	if !strings.Contains(err.Error(), expectedErr) {
 		t.Errorf("expected error containing %q, got: %v", expectedErr, err)
+	}
+	if len(mock.Calls) != 0 {
+		t.Errorf("expected 0 subprocess calls when CheckAccess denies install, got %v", mock.Calls)
 	}
 }
 
