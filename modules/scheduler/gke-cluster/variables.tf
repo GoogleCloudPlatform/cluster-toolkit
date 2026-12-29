@@ -415,39 +415,22 @@ variable "authorized_cidrs" {
   validation {
     condition = (
       var.authorized_cidrs != null &&
-      (
-        try(
-          var.authorized_cidrs == tostring(var.authorized_cidrs) &&
-          length([
-            for s in split(",", tostring(var.authorized_cidrs)) : trimspace(s)
-            if trimspace(s) != ""
-          ]) > 0 &&
-          alltrue([
-            for s in split(",", tostring(var.authorized_cidrs)) : cidrsubnet(trimspace(s), 0, 0) == trimspace(s)
-            if trimspace(s) != ""
-          ]),
-          false
-        ) ||
-        try(
-          alltrue([
-            for item in tolist(var.authorized_cidrs) : (
-              item != null &&
-              try(
-                item == tostring(item) &&
-                length([
-                  for s in split(",", tostring(item)) : trimspace(s)
-                  if trimspace(s) != ""
-                ]) > 0 &&
-                alltrue([
-                  for s in split(",", tostring(item)) : cidrsubnet(trimspace(s), 0, 0) == trimspace(s)
-                  if trimspace(s) != ""
-                ]),
-                false
-              )
-            )
-          ]),
-          false
-        )
+      try(
+        alltrue([
+          for item in try(tolist(var.authorized_cidrs), [var.authorized_cidrs]) : (
+            item != null &&
+            item == tostring(item) &&
+            length([
+              for s in split(",", tostring(item)) : trimspace(s)
+              if trimspace(s) != ""
+            ]) > 0 &&
+            alltrue([
+              for s in split(",", tostring(item)) : cidrsubnet(trimspace(s), 0, 0) == trimspace(s)
+              if trimspace(s) != ""
+            ])
+          )
+        ]),
+        false
       )
     )
     error_message = "Validation failed due to invalid CIDR IP address in 'authorized_cidrs'. All values must be a non-empty string (single or comma-separated CIDRs) or a list of non-empty valid CIDR strings (e.g. 1.2.3.4/32); [] is also allowed."
