@@ -903,7 +903,7 @@ def gcs_fetch_file(bucket, paths):
             results[path] = blob.download_as_text()
         except google.cloud.exceptions.NotFound as nf:
             logger.info(
-                "Attempt failed (Not Found) to download {path}", exc_info=nf
+                "Attempt failed (Not Found) to download %s", path, exc_info=nf
             )
     client.close()
     return results
