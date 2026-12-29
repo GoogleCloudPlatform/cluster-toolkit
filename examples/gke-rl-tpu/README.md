@@ -210,56 +210,13 @@ This adds:
 
 ### Create sandboxes
 
-The following example creates a template and a warm pool of two sandboxes, and then claims one. Create these resources in the `rl-sandboxes` namespace, and replace `SANDBOX_IMAGE` with an image that serves your tool or code runner on port `8000`:
+See [`sandbox-sample.yaml`](sandbox-sample.yaml) for a sample `SandboxTemplate`, `SandboxWarmPool` (two warm sandboxes), and `SandboxClaim` in `rl-sandboxes`. Replace `SANDBOX_IMAGE` with an image that serves your tool or code runner on port `8000`, and apply it:
 
-```yaml
-apiVersion: extensions.agents.x-k8s.io/v1beta1
-kind: SandboxTemplate
-metadata:
-  name: rl-sandbox
-  namespace: rl-sandboxes
-spec:
-  networkPolicyManagement: Unmanaged # Use the blueprint's network policies
-  podTemplate:
-    spec:
-      serviceAccountName: sandbox-runner
-      automountServiceAccountToken: false
-      nodeSelector:
-        workload: sandbox
-      tolerations:
-      - key: workload
-        operator: Equal
-        value: sandbox
-        effect: NoSchedule
-      containers:
-      - name: sandbox
-        image: SANDBOX_IMAGE
-        ports:
-        - containerPort: 8000
----
-apiVersion: extensions.agents.x-k8s.io/v1beta1
-kind: SandboxWarmPool
-metadata:
-  name: rl-sandbox-pool
-  namespace: rl-sandboxes
-spec:
-  replicas: 2
-  sandboxTemplateRef:
-    name: rl-sandbox
----
-apiVersion: extensions.agents.x-k8s.io/v1beta1
-kind: SandboxClaim
-metadata:
-  name: rollout-step-1
-  namespace: rl-sandboxes
-spec:
-  warmPoolRef:
-    name: rl-sandbox-pool
-  lifecycle:
-    shutdownPolicy: Delete
+```bash
+kubectl apply -f examples/gke-rl-tpu/sandbox-sample.yaml
 ```
 
-Keep `networkPolicyManagement: Unmanaged` and the `sandbox-runner` service account in your own templates. The node selector and toleration place sandboxes on `sandbox-np`.
+Keep `networkPolicyManagement: Unmanaged` and the `sandbox-runner` service account in your own templates. The `workload: sandbox` node selector and toleration place sandboxes on `sandbox-np`. If you changed `sandbox_namespace`, update `metadata.namespace` in the sample to match.
 
 ### Agent Sandbox settings
 

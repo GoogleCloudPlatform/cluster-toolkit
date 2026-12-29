@@ -1,0 +1,61 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Sample Agent Sandbox workload: creates a template, a warm pool of two
+# sandboxes, and claims one in rl-sandboxes. Replace SANDBOX_IMAGE with an
+# image that serves your tool or code runner on port 8000.
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: rl-sandbox
+  namespace: rl-sandboxes
+spec:
+  networkPolicyManagement: Unmanaged # Use the blueprint's network policies.
+  podTemplate:
+    spec:
+      serviceAccountName: sandbox-runner
+      automountServiceAccountToken: false
+      nodeSelector:
+        workload: sandbox
+      tolerations:
+      - key: workload
+        operator: Equal
+        value: sandbox
+        effect: NoSchedule
+      containers:
+      - name: sandbox
+        image: SANDBOX_IMAGE
+        ports:
+        - containerPort: 8000
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: rl-sandbox-pool
+  namespace: rl-sandboxes
+spec:
+  replicas: 2
+  sandboxTemplateRef:
+    name: rl-sandbox
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxClaim
+metadata:
+  name: rollout-step-1
+  namespace: rl-sandboxes
+spec:
+  warmPoolRef:
+    name: rl-sandbox-pool
+  lifecycle:
+    shutdownPolicy: Delete

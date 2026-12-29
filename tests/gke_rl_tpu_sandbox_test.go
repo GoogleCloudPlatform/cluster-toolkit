@@ -267,3 +267,41 @@ func TestGKERLTPUKueueIgnoresSandboxNamespace(t *testing.T) {
 		}
 	})
 }
+
+func TestGKERLTPUSandboxSample(t *testing.T) {
+	raw, err := os.ReadFile("../examples/gke-rl-tpu/sandbox-sample.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := map[string]map[string]any{}
+	for dec := yaml.NewDecoder(strings.NewReader(string(raw))); ; {
+		var m map[string]any
+		if err := dec.Decode(&m); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("invalid YAML: %v", err)
+		}
+		if len(m) == 0 {
+			continue
+		}
+		kind, meta := m["kind"].(string), m["metadata"].(map[string]any)
+		if meta["namespace"] != "rl-sandboxes" {
+			t.Errorf("%s namespace = %v, want rl-sandboxes", kind, meta["namespace"])
+		}
+		docs[kind] = m
+	}
+	tmplSpec := docs["SandboxTemplate"]["spec"].(map[string]any)
+	podSpec := tmplSpec["podTemplate"].(map[string]any)["spec"].(map[string]any)
+	checks := map[string]struct{ got, want any }{
+		"networkPolicyManagement": {tmplSpec["networkPolicyManagement"], "Unmanaged"},
+		"serviceAccountName":      {podSpec["serviceAccountName"], "sandbox-runner"},
+		"nodeSelector":            {podSpec["nodeSelector"], map[string]any{"workload": "sandbox"}},
+		"warmPool exists":         {docs["SandboxWarmPool"] != nil, true},
+		"claim exists":            {docs["SandboxClaim"] != nil, true},
+	}
+	for name, tc := range checks {
+		if !reflect.DeepEqual(tc.got, tc.want) {
+			t.Errorf("%s = %#v, want %#v", name, tc.got, tc.want)
+		}
+	}
+}
