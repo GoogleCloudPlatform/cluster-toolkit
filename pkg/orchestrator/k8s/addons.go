@@ -1326,11 +1326,11 @@ func formatAddonSummaryLine(name, disableEnvVar string, status AddonStatus) stri
 	}
 }
 
-func buildAddonPlan(jsProbe jobSetAddonProbe, kueueProbe kueueAddonProbe, actions addonActions, policy AddonPolicy) AddonPlan {
+func buildAddonPlan(jsProbe jobSetAddonProbe, kueueProbe kueueAddonProbe, actions addonActions) AddonPlan {
 	return AddonPlan{
 		Resolved:      true,
-		JobSetEnabled: jsProbe.state == addonStateInstalled || (policy.AutoInstallNonInteractive && actions.wouldInstallJobSet),
-		KueueEnabled:  kueueProbe.state == addonStateInstalled || (policy.AutoInstallNonInteractive && actions.wouldInstallKueue),
+		JobSetEnabled: jsProbe.state == addonStateInstalled || actions.wouldInstallJobSet,
+		KueueEnabled:  kueueProbe.state == addonStateInstalled || actions.wouldInstallKueue,
 		JobSet:        buildAddonStatus(jsProbe.state, jsProbe.currentVersion, DefaultJobSetVersion, actions.wouldInstallJobSet, false),
 		Kueue:         buildAddonStatus(kueueProbe.state, kueueProbe.currentVersion, DefaultKueueVersion, actions.wouldInstallKueue, actions.wouldUpgradeKueue),
 	}
@@ -1375,7 +1375,7 @@ func (c *Client) PlanClusterAddons(job *orchestrator.JobDefinition, dryRun bool,
 		return AddonDecision{}, err
 	}
 	return AddonDecision{
-		Plan:              buildAddonPlan(jsProbe, kueueProbe, actions, policy),
+		Plan:              buildAddonPlan(jsProbe, kueueProbe, actions),
 		InstallJobSet:     actions.installJobSet,
 		InstallKueue:      actions.installKueue,
 		UpgradeKueue:      actions.upgradeKueue,
@@ -1604,8 +1604,8 @@ func (c *Client) decideAddonActions(job *orchestrator.JobDefinition, jsProbe job
 
 func (c *Client) decideDryRunAddonActions(missingJobSet, missingKueue, outdatedKueue bool, policy AddonPolicy) addonActions {
 	actions := c.dryRunAddonIntent(missingJobSet, missingKueue, outdatedKueue, policy)
-	fallbackJS := missingJobSet && !(policy.AutoInstallNonInteractive && actions.wouldInstallJobSet)
-	fallbackKueue := missingKueue && !(policy.AutoInstallNonInteractive && actions.wouldInstallKueue)
+	fallbackJS := missingJobSet && !actions.wouldInstallJobSet
+	fallbackKueue := missingKueue && !actions.wouldInstallKueue
 	if fallbackJS || fallbackKueue {
 		logging.Info("Dry-run mode: %s not installed; continuing with installed Kubernetes APIs without modifying cluster add-ons.", formatMissingAddonsList(fallbackJS, fallbackKueue))
 	}
@@ -1616,10 +1616,9 @@ func (c *Client) dryRunAddonIntent(missingJobSet, missingKueue, outdatedKueue bo
 	if c.IsAirGapped() {
 		return addonActions{}
 	}
-	canInstall := c.IsInteractive() || policy.AutoInstallNonInteractive
 	return addonActions{
-		wouldInstallJobSet: missingJobSet && canInstall,
-		wouldInstallKueue:  missingKueue && canInstall && !policy.BlockKueueMutation,
+		wouldInstallJobSet: missingJobSet && policy.AutoInstallNonInteractive,
+		wouldInstallKueue:  missingKueue && policy.AutoInstallNonInteractive && !policy.BlockKueueMutation,
 		wouldUpgradeKueue:  outdatedKueue && c.IsInteractive() && !policy.BlockKueueMutation,
 	}
 }

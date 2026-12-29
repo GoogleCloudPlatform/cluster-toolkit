@@ -2260,13 +2260,82 @@ func TestResolveClusterAddons_GKEVersionSummaryLogs(t *testing.T) {
 	})
 }
 
-func TestResolveClusterAddons_GKEDryRunAndDynamicSlicing(t *testing.T) {
+func forbidDryRunPromptsAndNetwork(t *testing.T, orc *GKEOrchestrator) {
+	t.Helper()
+	orc.client.Connectivity = &k8s.ConnectivityChecker{
+		Getenv: os.Getenv,
+		Probe: func(context.Context) bool {
+			t.Fatal("dry-run must not probe GitHub connectivity")
+			return false
+		},
+	}
+	orc.client.PromptLineFunc = func(string) (string, bool) {
+		t.Fatal("dry-run must not prompt on stdin")
+		return "", false
+	}
+}
+
+func forbidDryRunShellPrompts(t *testing.T) {
+	t.Helper()
+	forbidPromptYesNo(t)
+	origPromptNo := shell.PromptYesNoDefaultNo
+	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
+	shell.PromptYesNoDefaultNo = func(string) bool {
+		t.Fatal("dry-run must not call PromptYesNoDefaultNo")
+		return false
+	}
+}
+
+func TestResolveClusterAddons_GKECancelAndMidFlightErrors(t *testing.T) {
 	t.Setenv(k8s.DisableJobSetEnvVar, "")
 	t.Setenv(k8s.DisableKueueEnvVar, "")
 	t.Setenv(shell.AirGappedEnvVar, "")
 
+	t.Run("interactive_cancel_emits_no_summary", func(t *testing.T) {
+		orcCancel, _ := makeInstallReadyAddonOrchestrator(t, testAddonMissing, testAddonMissing)
+		orcCancel.client.IsInteractiveFunc = func() bool { return true }
+		orcCancel.client.PromptLineFunc = func(string) (string, bool) { return "3", true }
+		orcCancel.client.Connectivity = &k8s.ConnectivityChecker{Getenv: func(string) string { return "" }, Probe: func(context.Context) bool { return true }}
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		err := orcCancel.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, false)
+		k8stest.AssertErrContains(t, err, "canceled by user")
+		infoOut, _ := snap()
+		k8stest.AssertAddonSummaryLines(t, infoOut, "", "")
+	})
+
+	t.Run("mid_flight_install_failure_leaves_unresolved_and_emits_no_summary", func(t *testing.T) {
+		orcMid, _ := makeInstallReadyAddonOrchestrator(t, testAddonMissing, testAddonMissing)
+		orcMid.client.IsInteractiveFunc = func() bool { return false }
+		orcMid.client.Connectivity = &k8s.ConnectivityChecker{Getenv: func(string) string { return "" }, Probe: func(context.Context) bool { return true }}
+		origGet := orcMid.client.HTTPClient.(*k8stest.MockHTTPClient).GetFunc
+		orcMid.client.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(u string) (*http.Response, error) {
+			if u == k8s.DefaultJobSetManifestURL {
+				return nil, errors.New("simulated jobset download failure")
+			}
+			return origGet(u)
+		}}
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		err := orcMid.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, false)
+		k8stest.AssertErrContains(t, err, "simulated jobset download failure")
+		if orcMid.client.Addons.Resolved {
+			t.Errorf("orcMid.client.Addons.Resolved = true after mid-flight install failure, want false")
+		}
+		infoOut, _ := snap()
+		k8stest.AssertAddonSummaryLines(t, infoOut, "", "")
+	})
+}
+
+func TestResolveClusterAddons_GKEDryRunAndDynamicSlicing(t *testing.T) {
+	t.Setenv(k8s.DisableJobSetEnvVar, "")
+	t.Setenv(k8s.DisableKueueEnvVar, "")
+	t.Setenv(shell.AirGappedEnvVar, "")
+	forbidDryRunShellPrompts(t)
+
 	t.Run("dry_run_would_install_and_interactive_would_upgrade", func(t *testing.T) {
 		orcFresh := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		forbidDryRunPromptsAndNetwork(t, orcFresh)
 		orcFresh.client.IsInteractiveFunc = func() bool { return false }
 		orcFresh.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
 		snap1, restore1 := logging.CaptureForTesting(t)
@@ -2286,6 +2355,7 @@ func TestResolveClusterAddons_GKEDryRunAndDynamicSlicing(t *testing.T) {
 		}
 
 		orcOutdated := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		forbidDryRunPromptsAndNetwork(t, orcOutdated)
 		orcOutdated.client.IsInteractiveFunc = func() bool { return true }
 		kc := testHealthyAddonsKubeClient("default")
 		kc.Objects["deployments"] = []unstructured.Unstructured{
@@ -2308,6 +2378,7 @@ func TestResolveClusterAddons_GKEDryRunAndDynamicSlicing(t *testing.T) {
 
 	t.Run("dry_run_dynamic_slicing_suppresses_kueue_mutation_intent", func(t *testing.T) {
 		orcMissing := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		forbidDryRunPromptsAndNetwork(t, orcMissing)
 		orcMissing.client.IsInteractiveFunc = func() bool { return true }
 		orcMissing.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
 		orcMissing.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
@@ -2328,6 +2399,7 @@ func TestResolveClusterAddons_GKEDryRunAndDynamicSlicing(t *testing.T) {
 		}
 
 		orcOutdated := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		forbidDryRunPromptsAndNetwork(t, orcOutdated)
 		orcOutdated.client.IsInteractiveFunc = func() bool { return true }
 		orcOutdated.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
 		kc := testHealthyAddonsKubeClient("default")
@@ -2345,49 +2417,83 @@ func TestResolveClusterAddons_GKEDryRunAndDynamicSlicing(t *testing.T) {
 		}
 		k8stest.AssertAddonSummaryLines(t, info2, "JobSet: v0.12.0 (installed)", "Kueue: v0.13.4 (installed)")
 	})
+}
 
-	t.Run("submitJob_fresh_gke_dry_run_previews_jobset_and_logs_would_install", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"gcloud container clusters describe": {
-				{ExitCode: 0, Stdout: `{"locations":["us-central1-a"],"nodePools":[{"name":"gpu-pool","initialNodeCount":1,"config":{"machineType":"g2-standard-48","accelerators":[{"acceleratorCount":4,"acceleratorType":"nvidia-l4"}]}}]}`},
-			},
-			"gcloud container clusters get-credentials":            {{ExitCode: 0}},
-			"gcloud compute machine-types describe g2-standard-48": {{ExitCode: 0, Stdout: `{"guestCpus": 48, "memoryMb": 192000, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		orc.client.IsInteractiveFunc = func() bool { return false }
-		orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
-		outPath := filepath.Join(t.TempDir(), "out.yaml")
+func runSubmitJobGKEDryRunCase(t *testing.T, clusterName, clusterJSON string) (infoOut, manifest string) {
+	t.Helper()
+	describeCmd := "gcloud container clusters describe " + clusterName + " --location us-central1-a --project test-proj --format=json"
+	getCredsCmd := "gcloud container clusters get-credentials " + clusterName + " --location us-central1-a --project test-proj"
+	const describeMTCmd = "gcloud compute machine-types describe g2-standard-48 --zone=us-central1-a --format=json"
 
-		snap, restore := logging.CaptureForTesting(t)
-		defer restore()
-		err := orc.SubmitJob(orchestrator.JobDefinition{
-			WorkloadName:    "fresh-dry-run",
-			ClusterName:     "gke-clus",
-			ClusterLocation: "us-central1-a",
-			ProjectID:       "test-proj",
-			GKENamespace:    "default",
-			ComputeType:     "g2-standard-48",
-			ImageName:       "gcr.io/test-proj/app:v1",
-			CommandToRun:    "echo hi",
-			KueueQueueName:  "my-queue",
-			DryRunManifest:  outPath,
-		})
-		if err != nil {
-			t.Fatalf("SubmitJob(fresh GKE dry-run) err = %v", err)
-		}
-		infoOut, _ := snap()
+	exec := k8stest.NewExactExecutor(map[string][]shell.CommandResult{
+		describeCmd:   {{ExitCode: 0, Stdout: clusterJSON}},
+		getCredsCmd:   {{ExitCode: 0}},
+		describeMTCmd: {{ExitCode: 0, Stdout: `{"guestCpus": 48, "memoryMb": 192000, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`}},
+	})
+	orc := newTestGKEOrchestrator(exec)
+	forbidDryRunPromptsAndNetwork(t, orc)
+	orc.client.IsInteractiveFunc = func() bool { return false }
+	orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
+	outPath := filepath.Join(t.TempDir(), "out.yaml")
+
+	if _, err := orc.Initialize(clusterName, "us-central1-a", "test-proj"); err != nil {
+		t.Fatalf("Initialize(%s) err = %v", clusterName, err)
+	}
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+	err := orc.SubmitJob(orchestrator.JobDefinition{
+		WorkloadName:    "dry-run-job",
+		ClusterName:     clusterName,
+		ClusterLocation: "us-central1-a",
+		ProjectID:       "test-proj",
+		GKENamespace:    "default",
+		ComputeType:     "g2-standard-48",
+		ImageName:       "gcr.io/test-proj/app:v1",
+		CommandToRun:    "echo hi",
+		KueueQueueName:  "my-queue",
+		DryRunManifest:  outPath,
+	})
+	if err != nil {
+		t.Fatalf("SubmitJob(%s dry-run) err = %v", clusterName, err)
+	}
+	if wantCalls := []string{describeCmd, getCredsCmd, describeMTCmd}; !slices.Equal(exec.Calls, wantCalls) {
+		t.Errorf("exec.Calls = %v, want %v", exec.Calls, wantCalls)
+	}
+	infoOut, _ = snap()
+	content, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", outPath, err)
+	}
+	return infoOut, string(content)
+}
+
+func TestSubmitJob_GKEDryRunSummaryAndDynamicSlicing(t *testing.T) {
+	t.Setenv(k8s.DisableJobSetEnvVar, "")
+	t.Setenv(k8s.DisableKueueEnvVar, "")
+	t.Setenv(shell.AirGappedEnvVar, "")
+	forbidDryRunShellPrompts(t)
+
+	t.Run("fresh_gke_previews_queued_jobset_and_logs_would_install", func(t *testing.T) {
+		clusterJSON := `{"locations":["us-central1-a"],"nodePools":[{"name":"gpu-pool","initialNodeCount":1,"config":{"machineType":"g2-standard-48","accelerators":[{"acceleratorCount":4,"acceleratorType":"nvidia-l4"}]}}]}`
+		infoOut, manifest := runSubmitJobGKEDryRunCase(t, "gke-clus", clusterJSON)
 		k8stest.AssertAddonSummaryLines(t, infoOut,
 			"JobSet: "+k8s.DefaultJobSetVersion+" (would install)",
 			"Kueue: "+k8s.DefaultKueueVersion+" (would install)",
 		)
-		content, err := os.ReadFile(outPath)
-		if err != nil {
-			t.Fatalf("failed to read %s: %v", outPath, err)
-		}
-		manifest := string(content)
 		if !strings.Contains(manifest, "kind: JobSet") || !strings.Contains(manifest, "kueue.x-k8s.io/queue-name: my-queue") {
 			t.Errorf("fresh GKE dry-run manifest missing queued JobSet:\n%s", manifest)
+		}
+	})
+
+	t.Run("dynamic_slicing_adapts_manifest_without_kueue", func(t *testing.T) {
+		clusterJSON := `{"locations":["us-central1-a"],"addonsConfig":{"sliceControllerConfig":{"enabled":true}},"nodePools":[{"name":"gpu-pool","initialNodeCount":1,"config":{"machineType":"g2-standard-48","accelerators":[{"acceleratorCount":4,"acceleratorType":"nvidia-l4"}]}}]}`
+		infoOut, manifest := runSubmitJobGKEDryRunCase(t, "gke-ds", clusterJSON)
+		k8stest.AssertAddonSummaryLines(t, infoOut,
+			"JobSet: "+k8s.DefaultJobSetVersion+" (would install)",
+			"Kueue: not installed; continuing without Kueue",
+		)
+		if !strings.Contains(manifest, "kind: JobSet") || strings.Contains(manifest, "kueue.x-k8s.io/queue-name") {
+			t.Errorf("Dynamic-Slicing dry-run manifest should render unqueued JobSet:\n%s", manifest)
 		}
 	})
 }
