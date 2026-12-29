@@ -64,7 +64,8 @@ func extractCIDRValue(val cty.Value, objectKey string, allowNull bool, path conf
 }
 
 func validateSingleCIDR(str string, rule modulereader.ValidationRule, path config.Path) error {
-	if _, _, err := net.ParseCIDR(str); err != nil {
+	ip, ipNet, err := net.ParseCIDR(str)
+	if err != nil || !ip.Equal(ipNet.IP) {
 		msg := rule.ErrorMessage
 		if msg == "" {
 			msg = fmt.Sprintf("invalid CIDR address: %s", str)
@@ -148,9 +149,13 @@ func (c *CIDRValidator) Validate(
 			if !val.IsKnown() {
 				continue
 			}
-			cidrVal, err := extractCIDRValue(val, objectKey, allowNull, t.Path)
-			if err != nil {
-				return err
+			cidrVal := val
+			if objectKey != "" {
+				var err error
+				cidrVal, err = extractCIDRValue(val, objectKey, allowNull, t.Path)
+				if err != nil {
+					return err
+				}
 			}
 			if err := validateCIDRValue(cidrVal, rule, allowNull, splitComma, t.Path); err != nil {
 				return err

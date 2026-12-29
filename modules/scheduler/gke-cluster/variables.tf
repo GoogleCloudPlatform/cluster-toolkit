@@ -422,8 +422,8 @@ variable "authorized_cidrs" {
             for s in split(",", tostring(var.authorized_cidrs)) : trimspace(s)
             if trimspace(s) != ""
           ]) > 0 &&
-          can([
-            for s in split(",", tostring(var.authorized_cidrs)) : cidrhost(trimspace(s), 0)
+          alltrue([
+            for s in split(",", tostring(var.authorized_cidrs)) : cidrsubnet(trimspace(s), 0, 0) == trimspace(s)
             if trimspace(s) != ""
           ]),
           false
@@ -438,8 +438,8 @@ variable "authorized_cidrs" {
                   for s in split(",", tostring(item)) : trimspace(s)
                   if trimspace(s) != ""
                 ]) > 0 &&
-                can([
-                  for s in split(",", tostring(item)) : cidrhost(trimspace(s), 0)
+                alltrue([
+                  for s in split(",", tostring(item)) : cidrsubnet(trimspace(s), 0, 0) == trimspace(s)
                   if trimspace(s) != ""
                 ]),
                 false

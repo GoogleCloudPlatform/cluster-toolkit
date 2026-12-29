@@ -34,6 +34,7 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/sourcereader"
 	"hpc-toolkit/pkg/telemetry"
+	"hpc-toolkit/pkg/validators"
 
 	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/go-git/go-git/v5"
@@ -623,14 +624,35 @@ func TestExpandOrDie_AuthorizedCIDRListAndCSV(t *testing.T) {
 			if err != nil {
 				t.Fatalf("failed to read expanded blueprint: %v", err)
 			}
-			if !bytes.Contains(raw, []byte("authorized_cidrs:")) {
-				t.Fatalf("expected expanded blueprint to contain authorized_cidrs wiring, got:\n%s", raw)
+			if !bytes.Contains(raw, []byte("authorized_cidrs: ((var.authorized_cidr))")) {
+				t.Fatalf("expected expanded blueprint to wire authorized_cidrs to var.authorized_cidr, got:\n%s", raw)
 			}
 			if !bytes.Contains(raw, []byte(tc.wantText)) {
 				t.Fatalf("expected expanded blueprint to contain %s, got:\n%s", tc.wantText, raw)
 			}
 		})
 	}
+
+	t.Run("invalid_csv_rejected_by_metadata_validator", func(t *testing.T) {
+		depPath := filepath.Join(t.TempDir(), "deployment.yaml")
+		depYAML := "vars:\n" +
+			"  project_id: invalid-project\n" +
+			"  deployment_name: test-invalid\n" +
+			"  authorized_cidr: \"10.0.0.0/8, not-a-cidr\"\n"
+		if err := os.WriteFile(depPath, []byte(depYAML), 0644); err != nil {
+			t.Fatalf("failed to write deployment file: %v", err)
+		}
+		expandFlags.validationLevel = "WARNING"
+		expandFlags.cliVariables = nil
+		expandFlags.validatorsToSkip = skipCloud
+		expandFlags.deploymentFile = depPath
+
+		bp, _ := expandOrDie(expandCmd, "examples/hpc-gke.yaml")
+		err := validators.Execute(bp)
+		if err == nil || !bytes.Contains([]byte(err.Error()), []byte("authorized_cidrs")) {
+			t.Fatalf("expected authorized_cidrs CIDR validation error, got: %v", err)
+		}
+	})
 }
 
 func setupIsolatedExecuteTest(t *testing.T) (string, func()) {

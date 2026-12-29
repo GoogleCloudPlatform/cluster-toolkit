@@ -316,7 +316,7 @@ ghpc:
 ```
 
 ### CIDR Validator
-The `cidr` validator ensures that input variables are valid IP CIDR blocks. It validates strings, lists of strings, or specific fields within objects and maps when `object_key` is set. Supports optional `allow_null` (defaults to `false`) and `optional` (defaults to `true`) flags.
+The `cidr` validator ensures that input variables are valid IP CIDR blocks. It validates strings, lists of strings, or specific fields within objects and maps when `object_key` is set. Supports optional `allow_null` (defaults to `false`), `split_comma` (defaults to `false`; when `true`, splits comma-separated CIDR strings and validates each non-empty trimmed entry), and `optional` (defaults to `true`) flags.
 
 **Example definition in `metadata.yaml`:**
 
