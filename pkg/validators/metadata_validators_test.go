@@ -2683,7 +2683,19 @@ func TestCIDRValidator_MultiCIDREdgeCases(t *testing.T) {
 			name:       "rejects_unmasked_ipv4_cidr",
 			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
 			val:        cty.StringVal("203.0.113.42/24"),
-			wantErrSub: "authorized_cidrs must contain valid CIDR blocks.",
+			wantErrSub: `use "203.0.113.0/24"`,
+		},
+		{
+			name:       "rejects_noncanonical_ipv6_cidr",
+			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
+			val:        cty.StringVal("2001:DB8:0:0::/32"),
+			wantErrSub: `use "2001:db8::/32"`,
+		},
+		{
+			name:       "rejects_leading_zero_prefix_cidr",
+			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
+			val:        cty.StringVal("10.0.0.0/08"),
+			wantErrSub: `use "10.0.0.0/8"`,
 		},
 	}
 	for _, tc := range cases {

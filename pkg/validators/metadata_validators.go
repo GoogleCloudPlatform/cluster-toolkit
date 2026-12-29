@@ -64,13 +64,20 @@ func extractCIDRValue(val cty.Value, objectKey string, allowNull bool, path conf
 }
 
 func validateSingleCIDR(str string, rule modulereader.ValidationRule, path config.Path) error {
-	ip, ipNet, err := net.ParseCIDR(str)
-	if err != nil || !ip.Equal(ipNet.IP) {
+	_, ipNet, err := net.ParseCIDR(str)
+	if err != nil {
 		msg := rule.ErrorMessage
 		if msg == "" {
 			msg = fmt.Sprintf("invalid CIDR address: %s", str)
 		}
 		return config.BpError{Err: fmt.Errorf("%s", msg), Path: path}
+	}
+	if canonical := ipNet.String(); str != canonical {
+		detail := fmt.Sprintf("CIDR %q must be in canonical network form (use %q)", str, canonical)
+		if rule.ErrorMessage != "" {
+			detail = fmt.Sprintf("%s: %s", rule.ErrorMessage, detail)
+		}
+		return config.BpError{Err: fmt.Errorf("%s", detail), Path: path}
 	}
 	return nil
 }
