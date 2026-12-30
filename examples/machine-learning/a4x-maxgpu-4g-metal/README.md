@@ -104,11 +104,13 @@ To re-deploy only the `cluster` group while keeping `cluster-env` (networking an
 
 **Note:** GCS buckets created for Terraform state are not deleted by the `./gcluster destroy` command and must be deleted manually.
 
-**Upgrading from an earlier 4-group deployment:** Earlier versions of this blueprint included the `image-env` and `image` deployment groups. Because those groups were removed, redeploying in place with `-w` fails on the removed `image-env` group, and passing `--force` directly orphans `a4x-max-slurm-image-net`, `slurm-build-script` state, and the custom Packer image. Before redeploying with `-w --force`, destroy the removed groups, manually delete the previously built Packer VM image listed in the printed `packer-manifest.json` (`gcluster destroy` does not delete Packer-built images), and remove any obsolete image-build or NCCL plugin variable overrides from your deployment file:
+**Upgrading from an earlier 4-group deployment:** Earlier versions of this blueprint included the `image-env` and `image` deployment groups. Because those groups were removed, redeploying in place with `-w` fails on the removed `image-env` group, and passing `--force` directly orphans `a4x-max-slurm-image-net`, `slurm-build-script` state, and the custom Packer image. Before redeploying with `-w --force`, destroy the removed groups, note the previously built Packer VM image listed in the printed `packer-manifest.json` (`gcluster destroy` does not delete Packer-built images), and remove any obsolete image-build or NCCL plugin variable overrides from your deployment file:
 
 ```bash
 ./gcluster destroy <DEPLOYMENT_FOLDER> --only image,image-env
 ```
+
+Manually delete that old Packer VM image only **after** `./gcluster deploy -w --force` succeeds; deleting it beforehand breaks dynamic scale-up and rollback if the redeploy fails partway.
 
 Selective deployment and teardown for this blueprint (`cluster-env` and `cluster` groups) are documented centrally. See [examples/machine-learning/README.md](../README.md) for full details.
 
