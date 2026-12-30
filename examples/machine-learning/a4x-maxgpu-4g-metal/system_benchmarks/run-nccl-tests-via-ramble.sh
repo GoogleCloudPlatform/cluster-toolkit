@@ -49,6 +49,27 @@ EOF
 
 read -t 30 -rp "To continue, hit [enter]. To cancel, type [Ctrl-c]. Will auto-continue in 30s" || true
 
+# Auto-detect the compute node's primary (default-route) IPv4 NIC unless
+# PRIMARY_NIC is set, before creating TEST_DIR or installing prerequisites so
+# failures exit early without leaving an orphaned workspace. This script
+# typically runs on the login node, whose NIC name differs from bare-metal
+# compute nodes (e.g., enP6s6f0 vs. eth0). Use --exclusive so the node's
+# imex_prolog does not interrupt another job.
+if [ -z "${PRIMARY_NIC}" ]; then
+	echo "Detecting primary IPv4 NIC on a compute node..."
+	if ! PRIMARY_NIC=$(srun -N 1 --ntasks=1 --exclusive --time=00:02:00 \
+		bash -c "ip -o -4 route show to default | awk '{for (i = 1; i < NF; i++) if (\$i == \"dev\") {print \$(i + 1); exit}}'"); then
+		echo "ERROR: Failed to detect primary IPv4 NIC on a compute node. Set PRIMARY_NIC and re-run (e.g., PRIMARY_NIC=enP6s6f0 bash \"$0\")." >&2
+		exit 1
+	fi
+	PRIMARY_NIC=$(printf '%s\n' "${PRIMARY_NIC}" | tail -n 1 | tr -d '[:space:]')
+	if [ -z "${PRIMARY_NIC}" ]; then
+		echo "ERROR: Could not determine primary IPv4 NIC from compute node default route. Set PRIMARY_NIC and re-run (e.g., PRIMARY_NIC=enP6s6f0 bash \"$0\")." >&2
+		exit 1
+	fi
+fi
+echo "Using compute primary NIC: ${PRIMARY_NIC}"
+
 mkdir -p "${TEST_DIR}"
 
 # Install prerequisites
@@ -99,25 +120,6 @@ pip install -q -r "${SOFTWARE_INSTALL}"/ramble/requirements.txt
 
 # Create a new workspace for this work
 ramble workspace create -a -d "${TEST_DIR}"
-
-# Auto-detect the compute node's primary (default-route) IPv4 NIC unless
-# PRIMARY_NIC is set. This script typically runs on the login node, whose NIC
-# name differs from bare-metal compute nodes (e.g., enP6s6f0 vs. eth0).
-# Use --exclusive so the node's imex_prolog does not interrupt another job.
-if [ -z "${PRIMARY_NIC}" ]; then
-	echo "Detecting primary IPv4 NIC on a compute node..."
-	if ! PRIMARY_NIC=$(srun -N 1 --ntasks=1 --exclusive --time=00:02:00 \
-		bash -c "ip -o -4 route show to default | awk '{for (i = 1; i < NF; i++) if (\$i == \"dev\") {print \$(i + 1); exit}}'"); then
-		echo "ERROR: Failed to detect primary IPv4 NIC on a compute node. Set PRIMARY_NIC and re-run." >&2
-		exit 1
-	fi
-	PRIMARY_NIC=$(printf '%s\n' "${PRIMARY_NIC}" | tail -n 1 | tr -d '[:space:]')
-	if [ -z "${PRIMARY_NIC}" ]; then
-		echo "ERROR: Could not determine primary IPv4 NIC from compute node default route. Set PRIMARY_NIC and re-run." >&2
-		exit 1
-	fi
-fi
-echo "Using compute primary NIC: ${PRIMARY_NIC}"
 
 # Populate ramble.yaml
 cat <<EOF >"${TEST_DIR}"/configs/ramble.yaml
