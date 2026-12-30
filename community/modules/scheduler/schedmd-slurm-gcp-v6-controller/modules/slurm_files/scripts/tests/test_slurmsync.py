@@ -1081,12 +1081,15 @@ def test_slurmsync_allocated_power_down_unbacked_instance(mocker):
 
 
 @pytest.fixture
-def utc_controller(monkeypatch):
-    """Run with the controller's local time set to UTC, as scontrol sees it."""
-    monkeypatch.setenv("TZ", "UTC")
-    time.tzset()
-    yield
-    monkeypatch.undo()
+def local_tz_controller(monkeypatch):
+    """Run with controller local time UTC-05:00, as scontrol sees it.
+
+    It differs from both UTC and the -08:00 offset of the GCE timestamps.
+    """
+    with monkeypatch.context() as m:
+        m.setenv("TZ", "EST5")
+        time.tzset()
+        yield
     time.tzset()
 
 
@@ -1111,15 +1114,15 @@ def _sync_maintenance(lkp, reservations) -> List[str]:
     return [c.args[0] for c in mock_run.call_args_list]
 
 
-def test_sync_maintenance_reservation_uses_controller_local_time(utc_controller):
+def test_sync_maintenance_reservation_uses_controller_local_time(local_tz_controller):
     lkp = _maintenance_lookup("2026-12-30T02:00:00-08:00")
 
     cmds = _sync_maintenance(lkp, [])
 
-    assert any("starttime=2026-12-30T10:00:00 " in cmd for cmd in cmds), cmds
+    assert any("starttime=2026-12-30T05:00:00 " in cmd for cmd in cmds), cmds
 
 
-def test_sync_maintenance_reservation_keeps_matching_reservation(utc_controller):
+def test_sync_maintenance_reservation_keeps_matching_reservation(local_tz_controller):
     lkp = _maintenance_lookup("2026-12-30T02:00:00-08:00")
     reservation = {
         "name": "testcl-ns-0_maintenance",
