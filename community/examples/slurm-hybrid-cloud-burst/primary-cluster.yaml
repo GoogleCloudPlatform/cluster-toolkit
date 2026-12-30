@@ -164,7 +164,7 @@ deployment_groups:
           #!/bin/bash
           set -euo pipefail
           SLURM_ROOT=/opt/apps/adm/slurm
-          SLURM_GCP_TOOLS=https://raw.githubusercontent.com/GoogleCloudPlatform/slurm-gcp/6.13.4/tools/prologs-epilogs
+          SLURM_GCP_TOOLS=https://raw.githubusercontent.com/GoogleCloudPlatform/slurm-gcp/6.13.5/tools/prologs-epilogs
           CURL_OPTS=(-fsS --connect-timeout 10 --max-time 30 --retry 3)
           PARTITION_NAME=$(h4d_partition.partitions[0].partition_name)
           mkdir -m 0755 -p "${SLURM_ROOT}/scripts"
