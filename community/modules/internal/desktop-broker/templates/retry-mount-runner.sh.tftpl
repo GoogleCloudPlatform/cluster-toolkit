@@ -35,7 +35,7 @@ if tokens:
 ${runner_args_b64}
 EOF_GHPC_RUNNER_ARGS
 )
-if [ -n "$!" ]; then
+if [ -n "$${!:-}" ]; then
   wait "$!"
 fi
 if [ "$${#runner_args[@]}" -gt 0 ]; then

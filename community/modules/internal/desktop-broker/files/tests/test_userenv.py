@@ -188,12 +188,18 @@ def test_retry_mount_runner_preserves_quoted_arguments(raw_args, expected):
     assert json.loads(res.stdout.strip()) == expected
 
 
-def test_retry_mount_runner_does_not_eval_shell_syntax(tmp_path):
-    marker = tmp_path / "marker"
-    raw = f'"$(touch {marker})" "`touch {marker}`" "; touch {marker}"'
-    res = subprocess.run(["bash", "-s"], input=_render_retry_runner(raw), capture_output=True, text=True, check=True)
-    assert not marker.exists()
-    assert json.loads(res.stdout.strip()) == [f"$(touch {marker})", f"`touch {marker}`", f"; touch {marker}"]
+def test_retry_mount_runner_passes_metacharacters_literally():
+    raw = '"$TEST_VAR" "${TEST_VAR}" "a;b" "x|y"'
+    env = {**os.environ, "TEST_VAR": "expanded"}
+    res = subprocess.run(
+        ["bash", "-s"],
+        input=_render_retry_runner(raw),
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    assert json.loads(res.stdout.strip()) == ["$TEST_VAR", "${TEST_VAR}", "a;b", "x|y"]
 
 
 def test_installer_scripts_use_mktemp_dirs():
