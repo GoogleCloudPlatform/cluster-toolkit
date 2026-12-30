@@ -32,6 +32,6 @@ Because it is initialized at the root level, all subcommands automatically inher
 
 ## Environment Variables
 
-* `GHPC_TEST_DATA`: Set to a truthy value (for example `true` or `1`; any non-empty value other than `0`, `false`, `off`, `no`, or `disable`) to mark telemetry events as test data (`CLUSTER_TOOLKIT_IS_TEST_DATA=true`), including commands without a GCP project ID such as `gcluster explain`. Used by automated evaluation and validation harnesses.
+* `GHPC_TEST_DATA`: Set to a truthy value (for example `true` or `1`; any non-empty value other than `0`, `false`, `off`, `no`, or `disable`) to mark telemetry events as test data (`CLUSTER_TOOLKIT_IS_TEST_DATA=true`), including commands without a GCP project ID such as `gcluster explain`. Used by automated evaluation and validation harnesses. Falsy values don't clear test data for known test projects.
 * `GHPC_AI_ASSISTED`: Overrides automatic AI coding agent environment detection (`0`, `false`, `off`, `no`, or `disable` turns it off; any other non-empty value turns it on). It does not clear `ai_assisted: true` set in a blueprint or deployment file.
-* `GCLUSTER_AIR_GAPPED`: Set to `true` (or `1`, `yes`, `on`) to run without network calls, which also skips telemetry collection and uploads. To opt out of telemetry only, run `gcluster telemetry off`.
+* `GCLUSTER_AIR_GAPPED`: Set to `true` (or `1`, `yes`, `on`) in disconnected environments to skip optional external calls: API server version probes, GitHub manifest downloads, the Terraform state bucket check, and telemetry. Terraform, GCP, and kubectl calls still run. To opt out of telemetry only, run `gcluster telemetry off`.
