@@ -2589,7 +2589,7 @@ func TestCIDRValidator_SplitCommaAndCanonical(t *testing.T) {
 			setting:    "master_authorized_networks",
 			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
 			val:        netVal(cty.StringVal("10.0.0.0/8, bad-cidr")),
-			wantErrSub: "invalid CIDR address: bad-cidr",
+			wantErrSub: "canonical CIDRs: invalid CIDR address: bad-cidr",
 		},
 		{
 			name:       "object_key_csv_rejects_blank_csv",
@@ -2610,7 +2610,7 @@ func TestCIDRValidator_SplitCommaAndCanonical(t *testing.T) {
 			setting:    "master_authorized_networks",
 			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": false},
 			val:        netVal(cty.StringVal("10.0.0.0/8, 192.168.1.0/24")),
-			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
+			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs: invalid CIDR address",
 		},
 		{
 			name:       "invalid_non_bool_split_comma",

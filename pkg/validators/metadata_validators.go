@@ -68,14 +68,14 @@ func validateSingleCIDR(str string, rule modulereader.ValidationRule, path confi
 	if err != nil {
 		detail := err.Error()
 		if rule.ErrorMessage != "" {
-			detail = fmt.Sprintf("%s: %s", rule.ErrorMessage, detail)
+			detail = fmt.Sprintf("%s: %s", strings.TrimSuffix(rule.ErrorMessage, "."), detail)
 		}
 		return config.BpError{Err: fmt.Errorf("%s", detail), Path: path}
 	}
 	if canonical := ipNet.String(); str != canonical {
 		detail := fmt.Sprintf("CIDR %q must be in canonical network form (use %q)", str, canonical)
 		if rule.ErrorMessage != "" {
-			detail = fmt.Sprintf("%s: %s", rule.ErrorMessage, detail)
+			detail = fmt.Sprintf("%s: %s", strings.TrimSuffix(rule.ErrorMessage, "."), detail)
 		}
 		return config.BpError{Err: fmt.Errorf("%s", detail), Path: path}
 	}
