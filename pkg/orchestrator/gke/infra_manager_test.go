@@ -2496,4 +2496,45 @@ func TestSubmitJob_GKEDryRunSummaryAndDynamicSlicing(t *testing.T) {
 			t.Errorf("Dynamic-Slicing dry-run manifest should render unqueued JobSet:\n%s", manifest)
 		}
 	})
+
+	t.Run("partial_addon_fails_fast_without_summary_or_manifest", func(t *testing.T) {
+		clusterJSON := `{"locations":["us-central1-a"],"nodePools":[{"name":"gpu-pool","initialNodeCount":1,"config":{"machineType":"g2-standard-48","accelerators":[{"acceleratorCount":4,"acceleratorType":"nvidia-l4"}]}}]}`
+		describeCmd := "gcloud container clusters describe gke-partial --location us-central1-a --project test-proj --format=json"
+		getCredsCmd := "gcloud container clusters get-credentials gke-partial --location us-central1-a --project test-proj"
+		exec := k8stest.NewExactExecutor(map[string][]shell.CommandResult{
+			describeCmd: {{ExitCode: 0, Stdout: clusterJSON}},
+			getCredsCmd: {{ExitCode: 0}},
+		})
+		orc := newTestGKEOrchestrator(exec)
+		forbidDryRunPromptsAndNetwork(t, orc)
+		orc.client.IsInteractiveFunc = func() bool { return false }
+		orc.client.KubeClient = makeAddonMatrixKubeClient(testAddonInstalled, testAddonPartial)
+		outPath := filepath.Join(t.TempDir(), "out.yaml")
+
+		if _, err := orc.Initialize("gke-partial", "us-central1-a", "test-proj"); err != nil {
+			t.Fatalf("Initialize(gke-partial) err = %v", err)
+		}
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		err := orc.SubmitJob(orchestrator.JobDefinition{
+			WorkloadName:    "dry-run-job",
+			ClusterName:     "gke-partial",
+			ClusterLocation: "us-central1-a",
+			ProjectID:       "test-proj",
+			GKENamespace:    "default",
+			ComputeType:     "g2-standard-48",
+			ImageName:       "gcr.io/test-proj/app:v1",
+			CommandToRun:    "echo hi",
+			DryRunManifest:  outPath,
+		})
+		k8stest.AssertErrContains(t, err, "Kueue is only partly installed")
+		if wantCalls := []string{describeCmd, getCredsCmd}; !slices.Equal(exec.Calls, wantCalls) {
+			t.Errorf("exec.Calls = %v, want %v", exec.Calls, wantCalls)
+		}
+		infoOut, _ := snap()
+		k8stest.AssertAddonSummaryLines(t, infoOut, "", "")
+		if _, statErr := os.Stat(outPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("os.Stat(%s) err = %v, want ErrNotExist on partial add-on failure", outPath, statErr)
+		}
+	})
 }

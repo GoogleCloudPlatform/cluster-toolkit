@@ -2858,19 +2858,20 @@ type summaryScenario struct {
 	computeType          string
 	wantJobSet           string
 	wantKueue            string
-	checkEnabled         bool
-	wantJobSetEnabled    bool
-	wantKueueEnabled     bool
 	forbidDryRunFallback bool
+}
+
+func wantAddonEnabledFromSummary(wantLine string) bool {
+	return !strings.Contains(wantLine, "not installed;") && !strings.Contains(wantLine, "disabled by ")
 }
 
 func assertSummaryScenarioExtras(t *testing.T, c *Client, infoOut string, tc summaryScenario) {
 	t.Helper()
-	if tc.checkEnabled {
-		if c.JobSetEnabled() != tc.wantJobSetEnabled || c.KueueEnabled() != tc.wantKueueEnabled {
-			t.Errorf("enabled = (JobSet=%v, Kueue=%v), want (JobSet=%v, Kueue=%v)",
-				c.JobSetEnabled(), c.KueueEnabled(), tc.wantJobSetEnabled, tc.wantKueueEnabled)
-		}
+	wantJS := wantAddonEnabledFromSummary(tc.wantJobSet)
+	wantK := wantAddonEnabledFromSummary(tc.wantKueue)
+	if c.JobSetEnabled() != wantJS || c.KueueEnabled() != wantK {
+		t.Errorf("enabled = (JobSet=%v, Kueue=%v), want (JobSet=%v, Kueue=%v)",
+			c.JobSetEnabled(), c.KueueEnabled(), wantJS, wantK)
 	}
 	if tc.forbidDryRunFallback && strings.Contains(infoOut, "continuing with installed Kubernetes APIs") {
 		t.Errorf("unexpected dry-run fallback message in info logs:\n%s", infoOut)
@@ -3093,9 +3094,6 @@ func TestResolveClusterAddons_SummaryLogsMatrix(t *testing.T) {
 			dryRun:               true,
 			wantJobSet:           "JobSet: " + DefaultJobSetVersion + " (would install)",
 			wantKueue:            "Kueue: " + DefaultKueueVersion + " (would install)",
-			checkEnabled:         true,
-			wantJobSetEnabled:    true,
-			wantKueueEnabled:     true,
 			forbidDryRunFallback: true,
 		},
 		{
@@ -3165,12 +3163,9 @@ func TestResolveClusterAddons_SummaryLogsMatrix(t *testing.T) {
 				UpgradeOutdatedKueue:      true,
 				BlockKueueMutation:        true,
 			},
-			dryRun:            true,
-			wantJobSet:        "JobSet: " + DefaultJobSetVersion + " (would install)",
-			wantKueue:         "Kueue: not installed; continuing without Kueue",
-			checkEnabled:      true,
-			wantJobSetEnabled: true,
-			wantKueueEnabled:  false,
+			dryRun:     true,
+			wantJobSet: "JobSet: " + DefaultJobSetVersion + " (would install)",
+			wantKueue:  "Kueue: not installed; continuing without Kueue",
 		},
 		{
 			name: "dryrun_gke_dynamic_slicing_blocks_kueue_would_upgrade",
@@ -3186,27 +3181,21 @@ func TestResolveClusterAddons_SummaryLogsMatrix(t *testing.T) {
 			wantKueue:   "Kueue: v0.13.4 (installed)",
 		},
 		{
-			name:              "dryrun_gke_airgapped_keeps_outdated_and_skips_would_install",
-			kc:                &k8stest.MockKubeClient{Namespace: "default", Objects: map[string][]unstructured.Unstructured{"customresourcedefinitions": {testCRDObject(KueueCRDName)}, "deployments": {testKueueDeploymentObject("v0.13.4", 1, 1)}}},
-			policy:            gkePolicy,
-			dryRun:            true,
-			airGapped:         true,
-			wantJobSet:        "JobSet: not installed; continuing without JobSet",
-			wantKueue:         "Kueue: v0.13.4 (installed)",
-			checkEnabled:      true,
-			wantJobSetEnabled: false,
-			wantKueueEnabled:  true,
+			name:       "dryrun_gke_airgapped_keeps_outdated_and_skips_would_install",
+			kc:         &k8stest.MockKubeClient{Namespace: "default", Objects: map[string][]unstructured.Unstructured{"customresourcedefinitions": {testCRDObject(KueueCRDName)}, "deployments": {testKueueDeploymentObject("v0.13.4", 1, 1)}}},
+			policy:     gkePolicy,
+			dryRun:     true,
+			airGapped:  true,
+			wantJobSet: "JobSet: not installed; continuing without JobSet",
+			wantKueue:  "Kueue: v0.13.4 (installed)",
 		},
 		{
-			name:              "dryrun_k8s_interactive_continues_without",
-			kc:                &k8stest.MockKubeClient{Namespace: "default"},
-			dryRun:            true,
-			interactive:       true,
-			wantJobSet:        "JobSet: not installed; continuing without JobSet",
-			wantKueue:         "Kueue: not installed; continuing without Kueue",
-			checkEnabled:      true,
-			wantJobSetEnabled: false,
-			wantKueueEnabled:  false,
+			name:        "dryrun_k8s_interactive_continues_without",
+			kc:          &k8stest.MockKubeClient{Namespace: "default"},
+			dryRun:      true,
+			interactive: true,
+			wantJobSet:  "JobSet: not installed; continuing without JobSet",
+			wantKueue:   "Kueue: not installed; continuing without Kueue",
 		},
 		{
 			name:       "dryrun_k8s_noninteractive_continues_without",
@@ -3224,18 +3213,15 @@ func TestResolveClusterAddons_SummaryLogsMatrix(t *testing.T) {
 			wantKueue:   "Kueue: v0.13.4 (installed)",
 		},
 		{
-			name:              "dryrun_tpu_slice_bypasses_missing_kueue",
-			kc:                &k8stest.MockKubeClient{Namespace: "default"},
-			policy:            gkePolicy,
-			dryRun:            true,
-			interactive:       true,
-			scheme:            SchemeTPUSlice,
-			computeType:       "tpu7x",
-			wantJobSet:        "JobSet: " + DefaultJobSetVersion + " (would install)",
-			wantKueue:         "Kueue: not installed; continuing without Kueue",
-			checkEnabled:      true,
-			wantJobSetEnabled: true,
-			wantKueueEnabled:  false,
+			name:        "dryrun_tpu_slice_bypasses_missing_kueue",
+			kc:          &k8stest.MockKubeClient{Namespace: "default"},
+			policy:      gkePolicy,
+			dryRun:      true,
+			interactive: true,
+			scheme:      SchemeTPUSlice,
+			computeType: "tpu7x",
+			wantJobSet:  "JobSet: " + DefaultJobSetVersion + " (would install)",
+			wantKueue:   "Kueue: not installed; continuing without Kueue",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3258,9 +3244,9 @@ func TestResolveClusterAddons_SummaryLogsInstallNowIdempotencyAndErrors(t *testi
 		t.Cleanup(func() { jobSetWebhookPollInterval = origInterval })
 
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl apply":          slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 8),
-			"kubectl rollout status": slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 4),
-			"kubectl delete -f":      slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 4),
+			"kubectl apply -f ":       slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 3),
+			"kubectl rollout status ": slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 2),
+			"kubectl delete -f ":      {{ExitCode: 0}},
 		})
 		c := newMockedTestClient(mockExec)
 		c.KubeContext = "k8s-ctx"
@@ -3285,9 +3271,16 @@ func TestResolveClusterAddons_SummaryLogsInstallNowIdempotencyAndErrors(t *testi
 		if err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err != nil {
 			t.Fatalf("resolveClusterAddons() err = %v", err)
 		}
-		// Calling resolveClusterAddons and EmitAddonSummary again must not duplicate the 2 summary lines.
+		assertEveryKubectlCallPinned(t, mockExec, "k8s-ctx")
+		if len(mockExec.Calls) != 6 {
+			t.Fatalf("first resolveClusterAddons() kubectl calls = %d (%v), want 6", len(mockExec.Calls), mockExec.Calls)
+		}
+		// Calling resolveClusterAddons and EmitAddonSummary again must not duplicate the 2 summary lines or re-run kubectl.
 		if err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err != nil {
 			t.Fatalf("second resolveClusterAddons() err = %v", err)
+		}
+		if len(mockExec.Calls) != 6 {
+			t.Fatalf("second resolveClusterAddons() ran unexpected commands: %v", mockExec.Calls[6:])
 		}
 		c.EmitAddonSummary()
 		infoOut, _ := snap()
@@ -3349,9 +3342,12 @@ func TestResolveClusterAddons_UpgradeAndMidFlightErrors(t *testing.T) {
 		shell.PromptYesNoDefaultNo = func(string) bool { return true }
 
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl delete":         slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 8),
-			"kubectl apply":          slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 4),
-			"kubectl rollout status": slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 2),
+			"kubectl delete " + strings.Join(kueueCRDs, ","): {{ExitCode: 0}},
+			"kubectl delete crd ":                            {{ExitCode: 0}},
+			"kubectl delete deployment ":                     {{ExitCode: 0}},
+			"kubectl delete -f ":                             {{ExitCode: 0}},
+			"kubectl apply -f ":                              slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 2),
+			"kubectl rollout status ":                        {{ExitCode: 0}},
 		})
 		c := newMockedTestClient(mockExec)
 		c.KubeContext = "k8s-ctx"
@@ -3368,6 +3364,10 @@ func TestResolveClusterAddons_UpgradeAndMidFlightErrors(t *testing.T) {
 		if err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{UpgradeOutdatedKueue: true}); err != nil {
 			t.Fatalf("resolveClusterAddons(upgrade) err = %v", err)
 		}
+		assertEveryKubectlCallPinned(t, mockExec, "k8s-ctx")
+		if len(mockExec.Calls) != 7 {
+			t.Fatalf("resolveClusterAddons(upgrade) kubectl calls = %d (%v), want 7", len(mockExec.Calls), mockExec.Calls)
+		}
 		infoOut, _ := snap()
 		k8stest.AssertAddonSummaryLines(t, infoOut,
 			"JobSet: v0.12.0 (installed)",
@@ -3381,9 +3381,9 @@ func TestResolveClusterAddons_UpgradeAndMidFlightErrors(t *testing.T) {
 		t.Setenv("USERPROFILE", home)
 
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl apply":          slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 4),
-			"kubectl rollout status": slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 2),
-			"kubectl delete -f":      slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 2),
+			"kubectl apply -f ":       slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 2),
+			"kubectl rollout status ": {{ExitCode: 0}},
+			"kubectl delete -f ":      {{ExitCode: 0}},
 		})
 		c := newMockedTestClient(mockExec)
 		c.KubeContext = "k8s-ctx"
@@ -3407,6 +3407,10 @@ func TestResolveClusterAddons_UpgradeAndMidFlightErrors(t *testing.T) {
 		defer restore()
 		err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{})
 		k8stest.AssertErrContains(t, err, "simulated jobset download failure")
+		assertEveryKubectlCallPinned(t, mockExec, "k8s-ctx")
+		if len(mockExec.Calls) != 4 {
+			t.Fatalf("mid-flight install kubectl calls = %d (%v), want 4", len(mockExec.Calls), mockExec.Calls)
+		}
 		if c.Addons.Resolved {
 			t.Errorf("c.Addons.Resolved = true after mid-flight install failure, want false")
 		}
