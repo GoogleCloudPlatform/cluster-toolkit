@@ -5963,7 +5963,7 @@ blueprints:
     region: us-central1
     slurm_gid: 620
     slurm_uid: 620
-    slurm_version: 26.05.4
+    slurm_version: 26.05.7
     slurmd_port: 6818
     source_image_family: aci-cpu-rocky-linux-9-slurm-2605-amd64
     source_image_project: advanced-compute-images
