@@ -265,11 +265,13 @@ def sacct_line(job_id, **overrides):
     return "|".join(job[f] for f in SACCT_FIELDS)
 
 
-def json_job(job_id, name, comment="", wckey="", submit=SUBMIT, wckey_flags=()):
+def json_job(
+    job_id, name, comment="", wckey="", submit=SUBMIT, wckey_flags=(), admin_comment=""
+):
     return {
         "job_id": job_id,
         "name": name,
-        "comment": {"job": comment, "administrator": ""},
+        "comment": {"job": comment, "administrator": admin_comment},
         "wckey": {"wckey": wckey, "flags": list(wckey_flags)},
         "time": {"submission": epoch(submit)},
     }
@@ -278,13 +280,18 @@ def json_job(job_id, name, comment="", wckey="", submit=SUBMIT, wckey_flags=()):
 @pytest.fixture
 def sacct(tmp_path, monkeypatch):
     """Fakes both sacct calls. Set .lines and .json (a list, or an exception)."""
-    fake = SimpleNamespace(lines=[], json=[], json_calls=0, env=None)
+    fake = SimpleNamespace(
+        lines=[], json=[], json_calls=0, env=None, cmd=None, json_cmd=None, json_kwargs=None
+    )
 
     def run(cmd, **kwargs):
         if "--json" not in cmd:
+            fake.cmd = cmd
             fake.env = kwargs.get("env")
-            return SimpleNamespace(stdout="\n".join(fake.lines) + "\n")
+            return SimpleNamespace(stdout="".join(f"{line}\n" for line in fake.lines))
         fake.json_calls += 1
+        fake.json_cmd = cmd
+        fake.json_kwargs = kwargs
         if isinstance(fake.json, Exception):
             raise fake.json
         return SimpleNamespace(stdout=json.dumps({"jobs": fake.json}))
@@ -314,14 +321,18 @@ def test_free_text_fields_are_read_from_json_only():
 
 def test_text_comes_from_json(sacct):
     sacct.lines = [sacct_line(1), sacct_line(2)]
-    sacct.json = [json_job(1, "a|b\nc", comment="x|y", wckey="w|k"), json_job(2, "")]
+    sacct.json = [
+        json_job(1, "a|b\nc", comment="x|y", wckey="w|k", admin_comment="adm|z"),
+        json_job(2, ""),
+    ]
     rows = load_jobs()
     assert [r["job_id_raw"] for r in rows] == [1, 2]
-    assert (rows[0]["job_name"], rows[0]["comment"], rows[0]["wckey"]) == (
-        "a|b\nc",
-        "x|y",
-        "w|k",
-    )
+    assert (
+        rows[0]["job_name"],
+        rows[0]["comment"],
+        rows[0]["admin_comment"],
+        rows[0]["wckey"],
+    ) == ("a|b\nc", "x|y", "adm|z", "w|k")
     assert rows[1]["job_name"] == ""
     assert rows[0]["user"] == "alice" and rows[0]["uid"] == 1001
 
@@ -346,14 +357,27 @@ def test_job_without_start_time_is_loaded(sacct, no_time):
 
 @pytest.mark.parametrize(
     "bad_json",
-    [RuntimeError("sacct failed"), {"not": "a list"}, [{"job_id": 1, "name": 7}]],
+    [
+        RuntimeError("sacct failed"),
+        {"not": "a list"},
+        [{"job_id": 1}],
+        [
+            {
+                "job_id": 1,
+                "name": 7,
+                "comment": {"job": None, "administrator": None},
+                "wckey": None,
+                "time": {"submission": epoch(SUBMIT)},
+            }
+        ],
+    ],
 )
 def test_json_problem_still_loads_rows(sacct, bad_json):
     sacct.lines = [sacct_line(1)]
     sacct.json = bad_json
     rows = load_jobs()
     assert [r["job_id_raw"] for r in rows] == [1]
-    assert "job_name" not in rows[0]
+    assert not {"job_name", "comment", "admin_comment", "wckey"} & rows[0].keys()
 
 
 def test_json_is_retried(sacct):
@@ -431,3 +455,33 @@ def test_json_limit_counts_the_whole_window(sacct, monkeypatch):
     assert [r["job_id_raw"] for r in load_jobs()] == [2] and sacct.json_calls == 0
     monkeypatch.setattr(load_bq, "JSON_MAX_JOBS", 2)
     assert [r.get("job_name") for r in load_jobs()] == ["ok"] and sacct.json_calls == 1
+
+
+def test_both_sacct_calls_use_the_same_filters(sacct):
+    sacct.lines = [sacct_line(1)]
+    sacct.json = [json_job(1, "ok")]
+    load_jobs()
+    filters, _, output_flags = sacct.cmd.partition(" --format=")
+    assert output_flags.endswith(" --parsable2 --noheader")
+    assert sacct.json_cmd == f"{filters} --json"
+    assert {"--start", "--end", "-X", "-D", "--allusers", "--duplicates"} <= set(
+        filters.split()
+    )
+    assert sacct.json_kwargs["timeout"] == load_bq.JSON_TIMEOUT
+    assert sacct.json_kwargs["encoding"] == "utf-8"
+    assert sacct.json_kwargs["errors"] == "replace"
+
+
+def test_text_not_loaded_is_a_warning_over_the_limit_and_an_error_on_failure(
+    sacct, monkeypatch
+):
+    log = Mock()
+    monkeypatch.setattr(util, "log", log)
+    sacct.lines = [sacct_line(1), sacct_line(2)]
+    monkeypatch.setattr(load_bq, "JSON_MAX_JOBS", 1)
+    load_jobs()
+    assert log.warning.call_count == 1 and not log.error.called
+    monkeypatch.setattr(load_bq, "JSON_MAX_JOBS", 2)
+    sacct.json = RuntimeError("sacct failed")
+    load_jobs()
+    assert log.error.call_count == 1

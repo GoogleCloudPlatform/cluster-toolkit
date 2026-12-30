@@ -218,7 +218,12 @@ def fetch_job_text(sacct_filters: str) -> Optional[Dict[JobTextKey, Dict[str, st
     """Best-effort: returns {job_text_key: free-text fields}, or None if unavailable."""
     for attempt in range(1, JSON_ATTEMPTS + 1):
         try:
-            out = run(f"{SACCT} {sacct_filters} --json", timeout=JSON_TIMEOUT).stdout
+            out = run(
+                f"{SACCT} {sacct_filters} --json",
+                timeout=JSON_TIMEOUT,
+                encoding="utf-8",
+                errors="replace",
+            ).stdout
             jobs = json.loads(out)["jobs"]
             if not isinstance(jobs, list):
                 raise ValueError("unexpected sacct --json output")
@@ -313,9 +318,11 @@ def load_slurm_jobs(start, end):
     fetch_text = new_jobs and len(text) <= JSON_MAX_JOBS
     job_text = fetch_job_text(filters) if fetch_text else None
     if new_jobs and job_text is None:
-        util.log.error(
-            f"job name, comment and wckey not loaded for {len(new_jobs)} jobs"
-        )
+        not_loaded = f"job name, comment and wckey not loaded for {len(new_jobs)} jobs"
+        if fetch_text:
+            util.log.error(f"{not_loaded}: sacct --json failed")
+        else:
+            util.log.warning(f"{not_loaded}: more than {JSON_MAX_JOBS} jobs")
     job_rows = []
     for job in new_jobs:
         key = job_text_key(job["job_id_raw"], job["submit_time"])
