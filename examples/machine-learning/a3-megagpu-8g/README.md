@@ -17,7 +17,7 @@ gcloud services enable \
   servicenetworking.googleapis.com \
   lustre.googleapis.com \
   storage.googleapis.com \
-  --project=<PROJECT_ID> # logging & monitoring used by Ops Agent (enable_ops_agent: true)
+  --project=<PROJECT_ID> # logging & monitoring used by Ops Agent
 ```
 
 ### 2. Build the `gcluster` Binary
@@ -79,11 +79,13 @@ To tear down the cluster when finished:
 ./gcluster destroy <DEPLOYMENT_NAME>
 ```
 
-**Upgrading from an earlier 4-group deployment:** Earlier versions of this blueprint included the `build_script` and `slurm-build` deployment groups. Because those groups were removed, redeploying in place with `-w` fails, and passing `--force` directly orphans their resources. Before redeploying with `-w --force`, destroy the removed groups, manually delete the previously built Packer VM image listed in the printed `packer-manifest.json` (`gcluster destroy` does not delete Packer-built images), and remove the obsolete variables (`final_image_family`, `image_build_machine_type`, `base_image`, `build_slurm_from_git_ref`, `enable_ops_agent`, `enable_nvidia_dcgm`, and `enable_nvidia_persistenced`) from your deployment file:
+**Upgrading from an earlier 4-group deployment:** Earlier versions of this blueprint included the `build_script` and `slurm-build` deployment groups. Because those groups were removed, redeploying in place with `-w` fails, and passing `--force` directly orphans their resources. Before redeploying with `-w --force`, destroy the removed groups, note the previously built Packer VM image listed in the printed `packer-manifest.json` (`gcluster destroy` does not delete Packer-built images), and remove the obsolete variables (`final_image_family`, `image_build_machine_type`, `base_image`, `build_slurm_from_git_ref`, `enable_ops_agent`, `enable_nvidia_dcgm`, and `enable_nvidia_persistenced`) from your deployment file:
 
 ```bash
 ./gcluster destroy <DEPLOYMENT_NAME> --only slurm-build,build_script
 ```
+
+Manually delete that old Packer VM image only **after** `./gcluster deploy -w --force` succeeds; deleting it beforehand breaks dynamic or Spot scale-up and rollback if the redeploy fails partway.
 
 ## Managed Lustre & GCSFuse with Local SSD Cache
 

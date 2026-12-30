@@ -24,12 +24,15 @@ set -eo pipefail
 
 # Auto-discover GPUDirect-TCPXO NIC names on this A3 Mega compute node
 # (handles both enp6s0 and Ubuntu 24.04 enp6s0f0 naming) in a subshell so
-# LD_LIBRARY_PATH is not altered for the build commands below.
-read -r NCCL_FASTRAK_CTRL_DEV NCCL_FASTRAK_IFNAME NCCL_SOCKET_IFNAME < <(
+# LD_LIBRARY_PATH is not altered for the build commands below. Disable
+# errexit/pipefail inside the subshell and use a non-whitespace delimiter so
+# non-zero probes or empty fields still reach the exact :? check below.
+IFS='|' read -r NCCL_FASTRAK_CTRL_DEV NCCL_FASTRAK_IFNAME NCCL_SOCKET_IFNAME < <(
+	set +eo pipefail
 	# shellcheck source=/dev/null
 	NCCL_LIB_DIR="/var/lib/tcpxo/lib64" source /var/lib/tcpxo/lib64/nccl-env-profile.sh >/dev/null
-	printf '%s %s %s\n' "${NCCL_FASTRAK_CTRL_DEV}" "${NCCL_FASTRAK_IFNAME}" "${NCCL_SOCKET_IFNAME}"
-)
+	printf '%s|%s|%s\n' "${NCCL_FASTRAK_CTRL_DEV}" "${NCCL_FASTRAK_IFNAME}" "${NCCL_SOCKET_IFNAME}"
+) || true
 : "${NCCL_FASTRAK_CTRL_DEV:?Failed to detect NCCL_FASTRAK_CTRL_DEV from nccl-env-profile.sh}"
 : "${NCCL_FASTRAK_IFNAME:?Failed to detect NCCL_FASTRAK_IFNAME from nccl-env-profile.sh}"
 : "${NCCL_SOCKET_IFNAME:?Failed to detect NCCL_SOCKET_IFNAME from nccl-env-profile.sh}"
