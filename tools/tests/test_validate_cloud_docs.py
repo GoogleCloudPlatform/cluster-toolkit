@@ -195,11 +195,16 @@ class TestValidateCloudDocs(unittest.TestCase):
         self.assertTrue(any("'deploy'" in e for e in dt_errs))
         self.assertTrue(any("documented CLI subcommand 'obsolete-removed-cmd'" in e for e in dt_errs))
 
-    def test_check_cli_reference_page_excludes_unpublished_init(self):
-        # init is temporarily excluded from live Cloud Docs drift checks until
-        # /cluster-toolkit/docs/reference/gcluster publishes it,
-        # while PR impact checks still flag cmd/init.go.
-        self.assertNotIn("init", vcd.extract_cli_subcommands("cmd"))
+    def test_check_cli_reference_page_requires_init(self):
+        # init is documented on /cluster-toolkit/docs/reference/gcluster, so
+        # live drift checks require it and PR impact checks flag cmd/init.go.
+        self.assertIn("init", vcd.extract_cli_subcommands("cmd"))
+        slug = "/cluster-toolkit/docs/reference/gcluster"
+        html_without_init = (
+            "<article><dl><dt><a href='#'><code>create</code></a></dt></dl></article>"
+        )
+        errs = vcd.check_cli_reference_page(slug, "cmd", html_without_init)
+        self.assertTrue(any("'init'" in e for e in errs))
         impacts = vcd.match_pr_cloud_docs_impacts(["cmd/init.go"])
         self.assertEqual(len(impacts), 1)
         self.assertIn(
