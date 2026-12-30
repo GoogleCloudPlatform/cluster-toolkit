@@ -1082,12 +1082,9 @@ def test_slurmsync_allocated_power_down_unbacked_instance(mocker):
 
 @pytest.fixture
 def local_tz_controller(monkeypatch):
-    """Run with controller local time UTC-05:00, as scontrol sees it.
-
-    It differs from both UTC and the -08:00 offset of the GCE timestamps.
-    """
+    """Run on a controller whose local time has DST (US Pacific)."""
     with monkeypatch.context() as m:
-        m.setenv("TZ", "EST5")
+        m.setenv("TZ", "PST8PDT,M3.2.0,M11.1.0")
         time.tzset()
         yield
     time.tzset()
@@ -1107,19 +1104,22 @@ def _maintenance_lookup(window_start: str) -> mock.MagicMock:
     return lkp
 
 
-def _sync_maintenance(lkp, reservations) -> List[str]:
+def _sync_maintenance(lkp, reservations) -> List[Any]:
     with mock.patch.object(util, "run") as mock_run:
         mock_run.return_value.stdout = json.dumps({"reservations": reservations})
         slurmsync.sync_maintenance_reservation(lkp)
-    return [c.args[0] for c in mock_run.call_args_list]
+    return mock_run.call_args_list
 
 
-def test_sync_maintenance_reservation_uses_controller_local_time(local_tz_controller):
-    lkp = _maintenance_lookup("2026-12-30T02:00:00-08:00")
+def test_sync_maintenance_reservation_uses_utc(local_tz_controller):
+    # 01:30 local, which happens twice when DST ends
+    lkp = _maintenance_lookup("2026-11-01T09:30:00+00:00")
 
-    cmds = _sync_maintenance(lkp, [])
+    calls = _sync_maintenance(lkp, [])
 
-    assert any("starttime=2026-12-30T05:00:00 " in cmd for cmd in cmds), cmds
+    create = next(c for c in calls if " create reservation " in c.args[0])
+    assert "starttime=2026-11-01T09:30:00 " in create.args[0]
+    assert create.kwargs["env"]["TZ"] == "UTC"
 
 
 def test_sync_maintenance_reservation_keeps_matching_reservation(local_tz_controller):
@@ -1135,6 +1135,6 @@ def test_sync_maintenance_reservation_keeps_matching_reservation(local_tz_contro
         },
     }
 
-    cmds = _sync_maintenance(lkp, [reservation])
+    calls = _sync_maintenance(lkp, [reservation])
 
-    assert cmds == ["scontrol show reservation --json"]
+    assert [c.args[0] for c in calls] == ["scontrol show reservation --json"]

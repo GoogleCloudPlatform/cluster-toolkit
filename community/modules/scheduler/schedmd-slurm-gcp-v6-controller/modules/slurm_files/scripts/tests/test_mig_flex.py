@@ -69,18 +69,15 @@ def test_resume_flex_chunk_target_shape_is_any_single_zone(shape):
 
 @pytest.fixture
 def local_tz_controller(monkeypatch):
-    """Run with controller local time UTC-05:00, as scontrol sees it.
-
-    It differs from both UTC and the -08:00 offset of the GCE timestamps.
-    """
+    """Run on a controller whose local time has DST (US Pacific)."""
     with monkeypatch.context() as m:
-        m.setenv("TZ", "EST5")
+        m.setenv("TZ", "PST8PDT,M3.2.0,M11.1.0")
         time.tzset()
         yield
     time.tzset()
 
 
-def test_create_slurm_reservation_uses_controller_local_time(local_tz_controller):
+def test_create_slurm_reservation_uses_utc(local_tz_controller):
     boot_time = util.parse_gcp_timestamp("2026-12-30T02:00:00-08:00")
     lkp = mock.MagicMock()
     lkp.scontrol = "scontrol"
@@ -88,7 +85,8 @@ def test_create_slurm_reservation_uses_controller_local_time(local_tz_controller
     with mock.patch.object(util, "run") as mock_run:
         mig_flex._create_slurm_reservation("m22-flex-0", boot_time, 3600, lkp)
 
-    assert "starttime=2026-12-30T06:00:00 " in mock_run.call_args.args[0]
+    assert "starttime=2026-12-30T11:00:00 " in mock_run.call_args.args[0]
+    assert mock_run.call_args.kwargs["env"]["TZ"] == "UTC"
 
 
 def test_resume_flex_chunk_reserves_from_now_without_instance(local_tz_controller):
@@ -111,4 +109,5 @@ def test_resume_flex_chunk_reserves_from_now_without_instance(local_tz_controlle
     ) as mock_run:
         mig_flex.resume_flex_chunk(["m22-flex-0"], None, lkp)
 
-    assert "starttime=2026-12-30T06:00:00 " in mock_run.call_args.args[0]
+    assert "starttime=2026-12-30T11:00:00 " in mock_run.call_args.args[0]
+    assert mock_run.call_args.kwargs["env"]["TZ"] == "UTC"

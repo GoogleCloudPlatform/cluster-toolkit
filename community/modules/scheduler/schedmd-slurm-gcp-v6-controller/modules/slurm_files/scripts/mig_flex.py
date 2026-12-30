@@ -14,10 +14,11 @@
 
 from typing import Any, List, Optional, Tuple
 
+import os
 import util
 import uuid
 from util import NSDict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 import logging
 from time import sleep
@@ -52,12 +53,12 @@ def _create_slurm_reservation(node_name: str, boot_time: datetime, run_duration:
     Create a Slurm reservation starting at EOL - buffer time.
     """
     eol = boot_time + timedelta(seconds=run_duration)
-    # scontrol reads the time as local time and the format has no UTC offset.
-    start_str = eol.astimezone().strftime("%Y-%m-%dT%H:%M:%S")
+    # The format has no UTC offset and local time repeats when DST ends, so use UTC.
+    start_str = eol.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     reservation_name = f"dws-eol-{node_name}"
     log.debug(f"creating slurm reservation for {node_name}")
     try:
-        util.run(f"{lkp.scontrol} create reservation user=slurm starttime={start_str} duration={DWS_EOL_RESERVATION_DURATION} nodes={node_name} reservationname={reservation_name} flags=maint,ignore_jobs")
+        util.run(f"{lkp.scontrol} create reservation user=slurm starttime={start_str} duration={DWS_EOL_RESERVATION_DURATION} nodes={node_name} reservationname={reservation_name} flags=maint,ignore_jobs", env={**os.environ, "TZ": "UTC"})
     except Exception as e:
         log.error(f"Failed to create reservation for {node_name}: {e}")
 
