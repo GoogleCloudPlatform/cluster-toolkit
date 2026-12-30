@@ -234,7 +234,7 @@ To change these settings, uncomment them in `gke-rl-tpu-deployment.yaml`:
 
 > **Note:** Match disk types to the machine family (`hyperdisk-balanced` for N4 and C4; `pd-balanced` or `pd-ssd` for N2, N2D, and E2). Make sure that your regional CPU quota covers both sandbox node pools.
 
-Setting `enable_agent_sandbox` back to `false` and redeploying removes the Agent Sandbox resource types, along with every sandbox, claim, template, and warm pool in the cluster. It also deletes the `rl-sandboxes` namespace and everything in it. Delete any active `SandboxClaim`, `SandboxWarmPool`, and `Sandbox` resources first so finalizers don't delay uninstall.
+Setting `enable_agent_sandbox` back to `false` and redeploying removes the Agent Sandbox resource types, along with every sandbox, claim, template, and warm pool in the cluster. It also deletes the `rl-sandboxes` namespace and everything in it.
 
 ## Clean up
 
