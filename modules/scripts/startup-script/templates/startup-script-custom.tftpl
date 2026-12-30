@@ -26,7 +26,11 @@ stdlib::runner() {
     destpath=$tmpdir
   fi
 
-  stdlib::get_from_bucket -u "gs://${bucket}/$object" -d "$destpath" -f "$filename"
+  if ! stdlib::get_from_bucket -u "gs://${bucket}/$object" -d "$destpath" -f "$filename"; then
+    stdlib::error "=== download of $object failed, exiting ==="
+    stdlib::announce_runners_end "1"
+    exit 1
+  fi
 
   stdlib::info "=== start executing runner: $object ==="
   case "$1" in

@@ -27,8 +27,10 @@ also listens on TCP. There the caller is named by a signed IAP assertion
 instead; see iap.py.
 """
 
+import os
 import pwd
 import socket
+import stat
 import struct
 
 from .errors import BrokerError
@@ -44,9 +46,8 @@ def on_unix_socket(transport):
     return getattr(connection, "family", None) == socket.AF_UNIX
 
 
-def peer_uid(transport):
-    """The uid of the process at the other end of a unix-socket connection."""
-    connection = transport.get_extra_info("socket") if transport else None
+def socket_peer_uid(connection):
+    """The uid of the process at the other end of a unix socket."""
     try:
         _, uid, _ = _UCRED.unpack(
             connection.getsockopt(
@@ -58,6 +59,20 @@ def peer_uid(transport):
         # socket alike: either way there is no identity to go on.
         raise BrokerError(403, "Could not identify the connecting user.") from err
     return uid
+
+
+def peer_uid(transport):
+    """The uid of the process at the other end of a unix-socket connection."""
+    connection = transport.get_extra_info("socket") if transport else None
+    return socket_peer_uid(connection)
+
+
+def require_unix_socket(path):
+    """Verify path is a unix socket entry itself, without following symlinks."""
+    if not stat.S_ISSOCK(os.lstat(path).st_mode):
+        raise BrokerError(
+            403, "The desktop socket does not belong to this user."
+        )
 
 
 def resolve(uid):

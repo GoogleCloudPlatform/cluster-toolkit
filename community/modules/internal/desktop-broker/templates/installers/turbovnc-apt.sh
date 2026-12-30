@@ -35,14 +35,20 @@
 install_turbovnc() {
 	local version=3.3.1
 	local sha256=5d99050312360a07c28aca484b944816aa32e9fe07912e3ed50e6bfda45f80ad
-	local deb="/tmp/turbovnc_${version}_amd64.deb"
+	local tmpdir deb rc=0
+	tmpdir="$(mktemp -d)" || return 1
+	deb="${tmpdir}/turbovnc_${version}_amd64.deb"
 
-	curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$deb" \
-		"https://github.com/TurboVNC/turbovnc/releases/download/${version}/turbovnc_${version}_amd64.deb"
-	echo "${sha256}  ${deb}" | sha256sum -c - >/dev/null
-	# apt-get, not dpkg -i, so the package's own dependencies are resolved.
-	apt-get install -y "$deb"
-	rm -f "$deb"
+	(
+		chmod 0755 "$tmpdir" &&
+			curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$deb" \
+				"https://github.com/TurboVNC/turbovnc/releases/download/${version}/turbovnc_${version}_amd64.deb" &&
+			echo "${sha256}  ${deb}" | sha256sum -c - >/dev/null &&
+			# apt-get, not dpkg -i, so the package's own dependencies are resolved.
+			apt-get install -y "$deb"
+	) || rc=$?
+	rm -rf "$tmpdir"
+	return "$rc"
 }
 
 apt-get install -y curl

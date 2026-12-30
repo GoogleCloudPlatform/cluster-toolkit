@@ -22,6 +22,7 @@ import stat
 import time
 from pathlib import Path
 
+from .. import identity
 from ..errors import BrokerError
 from ..oslogin import ProfileNotFound
 
@@ -114,17 +115,32 @@ class SessionManager:
     # -- readiness ---------------------------------------------------------
 
     def _endpoint_ready(self, session):
-        return self._socket_ready(session.get("vnc_socket"))
+        expected_uid = session.get("uid")
+        if (
+            not isinstance(expected_uid, int)
+            or isinstance(expected_uid, bool)
+            or expected_uid <= 0
+        ):
+            return False
+        return self._socket_ready(
+            session.get("vnc_socket"), expected_uid=expected_uid
+        )
 
-    def _socket_ready(self, socket_path):
+    def _socket_ready(self, socket_path, expected_uid=None):
         if not socket_path:
+            return False
+        try:
+            identity.require_unix_socket(socket_path)
+        except (OSError, BrokerError):
             return False
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         connection.settimeout(0.5)
         try:
             connection.connect(str(socket_path))
+            if expected_uid is not None:
+                return identity.socket_peer_uid(connection) == expected_uid
             return True
-        except OSError:
+        except (OSError, BrokerError):
             return False
         finally:
             connection.close()

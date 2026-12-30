@@ -47,7 +47,7 @@ stdlib::get_from_bucket() {
 		fname=${url##*/}
 		stdlib::debug "Computed filename='${fname}' given URL."
 	fi
-	[[ -d ${dir} ]] || mkdir "${dir}"
+	[[ -d ${dir} ]] || mkdir -p "${dir}" || return 1
 	local attempt=0
 	local max_retries=7
 	# store gcs command as array and then split when called by stdlib::cmd
@@ -59,10 +59,11 @@ stdlib::get_from_bucket() {
 			sleep $wait
 		fi
 		if stdlib::cmd "${gcs_command[@]}" "${url}" "${dir}/${fname}"; then
-			break
+			return 0
 		else
 			stdlib::error "${gcs_command[*]} reported non-zero exit code fetching ${url}."
 			((attempt++))
 		fi
 	done
+	return 1
 }
