@@ -112,7 +112,7 @@ func validateCommaSeparatedCIDRs(str string, rule modulereader.ValidationRule, a
 }
 
 func validateCIDRValue(cidrVal cty.Value, rule modulereader.ValidationRule, allowNull bool, splitComma bool, path config.Path) error {
-	if cidrVal == cty.NilVal {
+	if cidrVal == cty.NilVal || !cidrVal.IsKnown() {
 		return nil
 	}
 	if cidrVal.IsNull() {
@@ -120,9 +120,6 @@ func validateCIDRValue(cidrVal cty.Value, rule modulereader.ValidationRule, allo
 	}
 	if cidrVal.Type() != cty.String {
 		return config.BpError{Err: fmt.Errorf("CIDR block must be a string, got %s", cidrVal.Type().FriendlyName()), Path: path}
-	}
-	if !cidrVal.IsKnown() {
-		return nil
 	}
 	str := cidrVal.AsString()
 	if !splitComma {

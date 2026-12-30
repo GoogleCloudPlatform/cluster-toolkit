@@ -185,38 +185,34 @@ locals {
   ) : try(trimspace(var.region), "")
   high_scale_checkpointing_minimum_version = "1.32.4-gke.1415000"
 
-  # Unify null, single CIDR, comma-separated CIDRs, and list inputs before
-  # unpacking into master_authorized_networks_config.
-  authorized_cidr_inputs = try(
-    [for item in tolist(var.authorized_cidrs) : tostring(item) if item != null],
-    var.authorized_cidrs == null ? [] : [tostring(var.authorized_cidrs)]
-  )
-
-  normalized_authorized_cidrs = distinct(flatten([
-    for item in local.authorized_cidr_inputs : [
-      for cidr in split(",", item) : trimspace(cidr)
-      if trimspace(cidr) != ""
+  # Expand comma-separated CIDRs inside master_authorized_networks[*].cidr_block.
+  # Single-CIDR entries keep their exact display_name to avoid Day-2 diffs;
+  # multi-CIDR entries get -0, -1, ... suffixes. Duplicate CIDRs keep the
+  # first entry's display_name.
+  expanded_master_authorized_networks = flatten([
+    for net in coalesce(var.master_authorized_networks, []) : [
+      for idx, cidr in distinct([
+        for c in split(",", net.cidr_block) : trimspace(c)
+        if trimspace(c) != ""
+        ]) : {
+        cidr_block = cidr
+        display_name = length(distinct([
+          for c in split(",", net.cidr_block) : trimspace(c)
+          if trimspace(c) != ""
+        ])) == 1 ? net.display_name : "${net.display_name}-${idx}"
+      }
     ]
-  ]))
+  ])
 
-  existing_authorized_cidr_blocks = toset(
-    var.master_authorized_networks == null ? [] : [for n in var.master_authorized_networks : n.cidr_block]
-  )
+  master_authorized_network_first_index = {
+    for cidr in distinct([for n in local.expanded_master_authorized_networks : n.cidr_block]) :
+    cidr => index([for n in local.expanded_master_authorized_networks : n.cidr_block], cidr)
+  }
 
-  generated_authorized_networks = [
-    for idx, cidr in [
-      for c in local.normalized_authorized_cidrs : c
-      if !contains(local.existing_authorized_cidr_blocks, c)
-      ] : {
-      cidr_block   = cidr
-      display_name = "authorized-cidr-${idx}"
-    }
+  master_authorized_networks = [
+    for idx, n in local.expanded_master_authorized_networks : n
+    if local.master_authorized_network_first_index[n.cidr_block] == idx
   ]
-
-  master_authorized_networks = concat(
-    var.master_authorized_networks == null ? [] : var.master_authorized_networks,
-    local.generated_authorized_networks
-  )
 }
 
 

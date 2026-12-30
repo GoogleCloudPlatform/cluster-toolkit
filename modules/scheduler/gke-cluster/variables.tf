@@ -392,7 +392,7 @@ variable "gcp_public_cidrs_access_enabled" {
 }
 
 variable "master_authorized_networks" {
-  description = "External network that can access Kubernetes master through HTTPS. Must be specified in CIDR notation."
+  description = "External network(s) that can access Kubernetes master through HTTPS. Each `cidr_block` accepts a single canonical CIDR or a comma-separated list of canonical CIDRs (e.g. `1.2.3.4/32, 10.20.0.0/16`)."
   type = list(object({
     cidr_block   = string
     display_name = string
@@ -400,40 +400,23 @@ variable "master_authorized_networks" {
   default = []
 
   validation {
-    condition     = var.master_authorized_networks == null ? true : can([for net in var.master_authorized_networks : cidrhost(net.cidr_block, 0)])
-    error_message = "Validation failed due to invalid CIDR IP address in 'master_authorized_networks.cidr_block'. All values must be in CIDR format (e.g. 1.2.3.4/32)."
-  }
-
-
-}
-
-variable "authorized_cidrs" {
-  description = "CIDR block(s) allowed to access the Kubernetes master through HTTPS. Accepts a single CIDR string, a comma-separated string of CIDRs, or a list of CIDR strings (including `[]`). Combined with `master_authorized_networks`."
-  type        = any
-  default     = []
-
-  validation {
-    condition = (
-      var.authorized_cidrs != null &&
-      try(
-        alltrue([
-          for item in try(tolist(var.authorized_cidrs), [var.authorized_cidrs]) : (
-            item != null &&
-            item == tostring(item) &&
-            length([
-              for s in split(",", tostring(item)) : trimspace(s)
-              if trimspace(s) != ""
-            ]) > 0 &&
-            alltrue([
-              for s in split(",", tostring(item)) : cidrsubnet(trimspace(s), 0, 0) == trimspace(s)
-              if trimspace(s) != ""
-            ])
-          )
-        ]),
-        false
+    condition = var.master_authorized_networks == null ? true : alltrue([
+      for net in var.master_authorized_networks : (
+        net.cidr_block != null &&
+        try(
+          length([
+            for c in split(",", net.cidr_block) : trimspace(c)
+            if trimspace(c) != ""
+          ]) > 0 &&
+          alltrue([
+            for c in split(",", net.cidr_block) : cidrsubnet(trimspace(c), 0, 0) == trimspace(c)
+            if trimspace(c) != ""
+          ]),
+          false
+        )
       )
-    )
-    error_message = "Validation failed due to invalid CIDR IP address in 'authorized_cidrs'. All values must be a non-empty string (single or comma-separated CIDRs) or a list of non-empty valid CIDR strings (e.g. 1.2.3.4/32); [] is also allowed."
+    ])
+    error_message = "Validation failed due to invalid CIDR IP address in 'master_authorized_networks.cidr_block'. Each entry must be a non-empty canonical CIDR or comma-separated list of canonical CIDRs (e.g. 1.2.3.4/32 or 1.2.3.4/32, 10.20.0.0/16)."
   }
 }
 

@@ -34,7 +34,6 @@ vars:
   # Cidr block containing the IP of the machine calling terraform.
   # To allow all (IAM restrictions still enforced), use 0.0.0.0/0
   # To allow only your IP address, use <YOUR-IP-ADDRESS>/32
-  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:
 
   gcp_public_cidrs_access_enabled: false
@@ -119,7 +118,9 @@ deployment_groups:
       configure_workload_identity_sa: true
       enable_gcsfuse_csi: true
       enable_parallelstore_csi: false
-      authorized_cidrs: $(vars.authorized_cidr)  # Allows your machine run kubectl command. It's required for the multi-network setup.
+      master_authorized_networks:
+      - cidr_block: $(vars.authorized_cidr)  # Allows your machine run kubectl command. It's required for the multi-network setup.
+        display_name: "kubectl-access-network"
       k8s_network_names:
         gvnic_prefix: vpc
         gvnic_start_index: 1

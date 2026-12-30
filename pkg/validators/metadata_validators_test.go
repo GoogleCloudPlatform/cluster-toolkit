@@ -2552,156 +2552,118 @@ func TestCIDRValidator(t *testing.T) {
 			t.Fatal("expected invalid CIDR master_ipv4_cidr_block to fail, got nil")
 		}
 	})
-
-	t.Run("multi_cidr_split_comma_and_list", func(t *testing.T) {
-		csvRule := modulereader.ValidationRule{
-			Validator:    "cidr",
-			ErrorMessage: "authorized_cidrs must contain valid CIDR blocks.",
-			Inputs: map[string]interface{}{
-				"vars":        []interface{}{"authorized_cidrs"},
-				"split_comma": true,
-			},
-		}
-
-		bp := createBaseTestBlueprint()
-		bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{
-			"authorized_cidrs": cty.StringVal("10.0.0.0/8, 192.168.1.0/24"),
-		})
-		if err := validator.Validate(bp, bp.Groups[0].Modules[0], csvRule, bp.Groups[0], 0); err != nil {
-			t.Fatalf("expected valid comma-separated CIDRs to pass, got: %v", err)
-		}
-
-		bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{
-			"authorized_cidrs": cty.TupleVal([]cty.Value{
-				cty.StringVal("10.0.0.0/8"),
-				cty.StringVal("192.168.1.0/24"),
-			}),
-		})
-		if err := validator.Validate(bp, bp.Groups[0].Modules[0], csvRule, bp.Groups[0], 0); err != nil {
-			t.Fatalf("expected valid list of CIDRs to pass, got: %v", err)
-		}
-
-		bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{
-			"authorized_cidrs": cty.StringVal("10.0.0.0/8, bad-cidr"),
-		})
-		if err := validator.Validate(bp, bp.Groups[0].Modules[0], csvRule, bp.Groups[0], 0); err == nil {
-			t.Fatal("expected invalid CIDR inside comma-separated string to fail, got nil")
-		}
-
-		bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{
-			"authorized_cidrs": cty.StringVal(" , "),
-		})
-		if err := validator.Validate(bp, bp.Groups[0].Modules[0], csvRule, bp.Groups[0], 0); err == nil {
-			t.Fatal("expected blank comma-separated string to fail when allow_null is false, got nil")
-		}
-	})
 }
 
-func TestCIDRValidator_MultiCIDREdgeCases(t *testing.T) {
+func TestCIDRValidator_SplitCommaAndCanonical(t *testing.T) {
 	validator := &CIDRValidator{}
 	ruleWith := func(inputs map[string]interface{}) modulereader.ValidationRule {
 		return modulereader.ValidationRule{
 			Validator:    "cidr",
-			ErrorMessage: "authorized_cidrs must contain valid CIDR blocks.",
+			ErrorMessage: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
 			Inputs:       inputs,
 		}
 	}
+	netVal := func(cidr cty.Value) cty.Value {
+		return cty.TupleVal([]cty.Value{
+			cty.ObjectVal(map[string]cty.Value{
+				"display_name": cty.StringVal("kubectl-access-network"),
+				"cidr_block":   cidr,
+			}),
+		})
+	}
 	cases := []struct {
 		name       string
+		setting    string
 		inputs     map[string]interface{}
 		val        cty.Value
 		wantErrSub string
 	}{
 		{
+			name:    "object_key_csv_with_spaces_and_trailing_comma",
+			setting: "master_authorized_networks",
+			inputs:  map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:     netVal(cty.StringVal(" 10.0.0.0/8 , 192.168.1.0/24 , ")),
+		},
+		{
+			name:       "object_key_csv_rejects_bad_entry",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.StringVal("10.0.0.0/8, bad-cidr")),
+			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
+		},
+		{
+			name:       "object_key_csv_rejects_blank_csv",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.StringVal(" , ")),
+			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
+		},
+		{
+			name:       "object_key_csv_rejects_null",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.NullVal(cty.String)),
+			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
+		},
+		{
 			name:       "split_comma_false_rejects_csv",
-			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": false},
-			val:        cty.StringVal("10.0.0.0/8, 192.168.1.0/24"),
-			wantErrSub: "authorized_cidrs must contain valid CIDR blocks.",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": false},
+			val:        netVal(cty.StringVal("10.0.0.0/8, 192.168.1.0/24")),
+			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
 		},
 		{
 			name:       "invalid_non_bool_split_comma",
-			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": "yes"},
-			val:        cty.StringVal("10.0.0.0/8"),
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": "yes"},
+			val:        netVal(cty.StringVal("10.0.0.0/8")),
 			wantErrSub: "split_comma",
 		},
 		{
-			name:   "split_comma_allow_null_accepts_blank_csv",
-			inputs: map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true, "allow_null": true},
-			val:    cty.StringVal(" , "),
+			name:    "split_comma_allow_null_accepts_blank_csv",
+			setting: "master_authorized_networks",
+			inputs:  map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true, "allow_null": true},
+			val:     netVal(cty.StringVal(" , ")),
 		},
 		{
-			name:   "split_comma_allow_null_accepts_null",
-			inputs: map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true, "allow_null": true},
-			val:    cty.NullVal(cty.String),
-		},
-		{
-			name:       "split_comma_disallow_null_rejects_null",
-			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:        cty.NullVal(cty.String),
-			wantErrSub: "authorized_cidrs must contain valid CIDR blocks.",
-		},
-		{
-			name:   "list_containing_csv_passes",
-			inputs: map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:    cty.TupleVal([]cty.Value{cty.StringVal("10.0.0.0/8, 192.168.1.0/24")}),
-		},
-		{
-			name:   "empty_tuple_passes",
-			inputs: map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:    cty.EmptyTupleVal,
-		},
-		{
-			name:   "empty_string_list_passes",
-			inputs: map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:    cty.ListValEmpty(cty.String),
-		},
-		{
-			name:       "list_with_empty_string_fails",
-			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:        cty.TupleVal([]cty.Value{cty.StringVal("10.0.0.0/8"), cty.StringVal("")}),
-			wantErrSub: "authorized_cidrs must contain valid CIDR blocks.",
-		},
-		{
-			name:       "list_with_null_fails",
-			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:        cty.TupleVal([]cty.Value{cty.NullVal(cty.String)}),
-			wantErrSub: "authorized_cidrs must contain valid CIDR blocks.",
-		},
-		{
-			name:       "rejects_boolean",
-			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:        cty.BoolVal(false),
-			wantErrSub: "must be a string",
-		},
-		{
-			name:       "rejects_object_map",
-			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:        cty.ObjectVal(map[string]cty.Value{"cidr_block": cty.StringVal("10.0.0.0/8")}),
-			wantErrSub: "must be a string",
+			name:    "unknown_nested_cidr_is_skipped",
+			setting: "master_authorized_networks",
+			inputs:  map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:     netVal(cty.UnknownVal(cty.DynamicPseudoType)),
 		},
 		{
 			name:       "rejects_unmasked_ipv4_cidr",
-			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:        cty.StringVal("203.0.113.42/24"),
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.StringVal("203.0.113.42/24")),
 			wantErrSub: `use "203.0.113.0/24"`,
 		},
 		{
 			name:       "rejects_noncanonical_ipv6_cidr",
-			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:        cty.StringVal("2001:DB8:0:0::/32"),
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.StringVal("2001:DB8:0:0::/32")),
 			wantErrSub: `use "2001:db8::/32"`,
 		},
 		{
 			name:       "rejects_leading_zero_prefix_cidr",
-			inputs:     map[string]interface{}{"vars": []interface{}{"authorized_cidrs"}, "split_comma": true},
-			val:        cty.StringVal("10.0.0.0/08"),
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.StringVal("10.0.0.0/08")),
 			wantErrSub: `use "10.0.0.0/8"`,
+		},
+		{
+			name:       "unkeyed_rule_rejects_object_with_type_error",
+			setting:    "cidr_input",
+			inputs:     map[string]interface{}{"vars": []interface{}{"cidr_input"}, "split_comma": true},
+			val:        cty.ObjectVal(map[string]cty.Value{"cidr_block": cty.StringVal("10.0.0.0/8")}),
+			wantErrSub: "must be a string",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			bp := createBaseTestBlueprint()
-			bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{"authorized_cidrs": tc.val})
+			bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{tc.setting: tc.val})
 			err := validator.Validate(bp, bp.Groups[0].Modules[0], ruleWith(tc.inputs), bp.Groups[0], 0)
 			if tc.wantErrSub != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErrSub) {
