@@ -43,6 +43,7 @@ install_turbovnc() {
 		chmod 0755 "$tmpdir" &&
 			curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$deb" \
 				"https://github.com/TurboVNC/turbovnc/releases/download/${version}/turbovnc_${version}_amd64.deb" &&
+			chmod 0644 "$deb" &&
 			echo "${sha256}  ${deb}" | sha256sum -c - >/dev/null &&
 			# apt-get, not dpkg -i, so the package's own dependencies are resolved.
 			apt-get install -y "$deb"

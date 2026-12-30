@@ -40,6 +40,7 @@ install_virtualgl() {
 			apt-get install -y curl &&
 			curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$deb" \
 				"https://github.com/VirtualGL/virtualgl/releases/download/${version}/virtualgl_${version}_amd64.deb" &&
+			chmod 0644 "$deb" &&
 			echo "${sha256}  ${deb}" | sha256sum -c - >/dev/null &&
 			# apt-get, not dpkg -i, so the package's own dependencies are resolved.
 			apt-get install -y "$deb"
