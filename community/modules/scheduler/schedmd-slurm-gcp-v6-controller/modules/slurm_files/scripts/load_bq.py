@@ -13,10 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Dict, Callable, Any, Optional, Tuple
+from typing import Dict, Callable, Any, List, Optional, Tuple
 import argparse
 import json
 import os
+import re
 import shelve
 import time
 import uuid
@@ -51,11 +52,11 @@ job_idx_cache_path = script.parent / "bq_job_idx_cache"
 
 SLURM_TIME_FORMAT = r"%Y-%m-%dT%H:%M:%S"
 
-# Limits for the `sacct --json` call that reads job name, comment and wckey.
+# Settings for the `sacct --json` calls that read job name, comment and wckey.
 JSON_ATTEMPTS = 3
 JSON_TIMEOUT = 120  # seconds, per attempt
 JSON_RETRY_DELAY = 5  # seconds
-JSON_MAX_JOBS = 10000
+JSON_BATCH_SIZE = 1000  # job IDs per call
 
 
 def make_datetime(time_string):
@@ -176,6 +177,13 @@ slurm_field_map = {
 # Free-text fields (JobName, Wckey, Comment, AdminComment) are not listed in
 # slurm_field_map; they are read from `sacct --json`, see job_text_fields.
 
+# new field name is the key for job_schema. Used to lookup the datatype when
+# creating the job rows
+job_schema = {field.name: field for field in schema_fields}
+# Order is important here, as that is how they are parsed from sacct output
+Job = namedtuple("Job", job_schema.keys()) # type: ignore 
+# ... see https://github.com/python/mypy/issues/848
+
 
 def job_text_fields(job: Any) -> Dict[str, str]:
     """Returns the free-text BigQuery fields of one `sacct --json` job."""
@@ -214,12 +222,20 @@ def job_text_key(job_id: Any, submit: Any) -> Optional[JobTextKey]:
         return None
 
 
-def fetch_job_text(sacct_filters: str) -> Optional[Dict[JobTextKey, Dict[str, str]]]:
-    """Best-effort: returns {job_text_key: free-text fields}, or None if unavailable."""
+def sacct_job_id(job: Dict[str, str]) -> str:
+    """Returns the ID that selects only this job in `sacct -j`."""
+    # The raw ID of an array's first task selects the whole array, "<array>_<task>" does not.
+    if re.fullmatch(r"\d+_\d+", job["job_id"]):
+        return job["job_id"]
+    return job["job_id_raw"]
+
+
+def sacct_json_jobs(sacct_args: str) -> Optional[List[Any]]:
+    """Returns the jobs of one `sacct --json` call, or None if it keeps failing."""
     for attempt in range(1, JSON_ATTEMPTS + 1):
         try:
             out = run(
-                f"{SACCT} {sacct_filters} --json",
+                f"{SACCT} {sacct_args} --json",
                 timeout=JSON_TIMEOUT,
                 encoding="utf-8",
                 errors="replace",
@@ -227,15 +243,7 @@ def fetch_job_text(sacct_filters: str) -> Optional[Dict[JobTextKey, Dict[str, st
             jobs = json.loads(out)["jobs"]
             if not isinstance(jobs, list):
                 raise ValueError("unexpected sacct --json output")
-            text: Dict[JobTextKey, Dict[str, str]] = {}
-            for job in jobs:
-                if not isinstance(job, dict) or not isinstance(job.get("time"), dict):
-                    continue
-                key = job_text_key(job.get("job_id"), job["time"].get("submission"))
-                if key is not None:
-                    # two records with the same key are ambiguous: use neither
-                    text[key] = {} if key in text else job_text_fields(job)
-            return text
+            return jobs
         except Exception as e:
             util.log.warning(
                 f"sacct --json attempt {attempt}/{JSON_ATTEMPTS} failed: {e!r}"
@@ -244,12 +252,27 @@ def fetch_job_text(sacct_filters: str) -> Optional[Dict[JobTextKey, Dict[str, st
                 time.sleep(JSON_RETRY_DELAY)
     return None
 
-# new field name is the key for job_schema. Used to lookup the datatype when
-# creating the job rows
-job_schema = {field.name: field for field in schema_fields}
-# Order is important here, as that is how they are parsed from sacct output
-Job = namedtuple("Job", job_schema.keys()) # type: ignore 
-# ... see https://github.com/python/mypy/issues/848
+
+def fetch_job_text(
+    sacct_filters: str, job_ids: List[str]
+) -> Dict[JobTextKey, Dict[str, str]]:
+    """Best-effort: returns {job_text_key: free-text fields} for the given job IDs."""
+    text: Dict[JobTextKey, Dict[str, str]] = {}
+    for i in range(0, len(job_ids), JSON_BATCH_SIZE):
+        batch = ",".join(job_ids[i : i + JSON_BATCH_SIZE])
+        jobs = sacct_json_jobs(f"{sacct_filters} -j {batch}")
+        if jobs is None:
+            util.log.error("sacct --json failed, not reading the remaining job text")
+            break
+        for job in jobs:
+            if not isinstance(job, dict) or not isinstance(job.get("time"), dict):
+                continue
+            key = job_text_key(job.get("job_id"), job["time"].get("submission"))
+            if key is not None:
+                fields = job_text_fields(job)
+                # two different records with the same key are ambiguous: use neither
+                text[key] = fields if text.get(key, fields) == fields else {}
+    return text
 
 client: Optional[bq.Client] = None
 dataset: Optional[bq.Dataset] = None
@@ -314,24 +337,29 @@ def load_slurm_jobs(start, end):
     with shelve.open(str(job_idx_cache_path), flag="r") as job_idx_cache:
         new_jobs = [j for j in jobs if str(j["job_db_uuid"]) not in job_idx_cache]
 
-    # the JSON call returns the whole window, so the limit applies to the window
-    fetch_text = new_jobs and len(text) <= JSON_MAX_JOBS
-    job_text = fetch_job_text(filters) if fetch_text else None
-    if new_jobs and job_text is None:
-        not_loaded = f"job name, comment and wckey not loaded for {len(new_jobs)} jobs"
-        if fetch_text:
-            util.log.error(f"{not_loaded}: sacct --json failed")
-        else:
-            util.log.warning(f"{not_loaded}: more than {JSON_MAX_JOBS} jobs")
+    job_text = fetch_job_text(filters, sorted({sacct_job_id(j) for j in new_jobs}))
     job_rows = []
+    no_text = 0
+    unreadable = len(text) - len(jobs)
     for job in new_jobs:
         key = job_text_key(job["job_id_raw"], job["submit_time"])
-        if job_text and key in job_text:
-            job.update(job_text[key])
+        fields = job_text.get(key) if key else None
+        if fields:
+            job.update(fields)
+        else:
+            no_text += 1
         try:
             job_rows.append(make_job_row(job))
         except (ValueError, KeyError, TypeError) as e:
+            unreadable += 1
             util.log.error(f"skipping job {job.get('job_id')!r}: {e!r}")
+    if no_text:
+        util.log.warning(
+            f"job name, comment and wckey not loaded for {no_text} of {len(new_jobs)} jobs"
+        )
+    if unreadable and not job_rows and len(new_jobs) == len(jobs):
+        # nothing in this window could be read: fail so that it is tried again
+        raise RuntimeError(f"none of the {unreadable} sacct lines could be loaded")
     return job_rows
 
 
