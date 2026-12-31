@@ -99,7 +99,7 @@ MOUNT_OPTIONS="${mount_options}"
 MOUNT_ARGS=(-t wekafs)
 if [[ -n "$MOUNT_OPTIONS" ]]; then
     # shellcheck disable=SC2034
-    IFS=' ' read -r -a MOUNT_OPTS_ARR <<< "$MOUNT_OPTIONS"
+    read -r -a MOUNT_OPTS_ARR <<< "$MOUNT_OPTIONS"
     MOUNT_ARGS+=("$${MOUNT_OPTS_ARR[@]}")
 fi
 

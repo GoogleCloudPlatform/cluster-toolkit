@@ -394,7 +394,7 @@ class WekaMountScriptTests(unittest.TestCase):
         }
         res = self._run_mount_script(
             self._meta("dpdk", mgmt=" 00 ", data="01, 02", opts="num_cores=4", extra=nic_meta),
-            mount_options="-o ro",
+            mount_options="-o\tro",
         )
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         argv = _read_argv_log(self.mount_log)[0]
