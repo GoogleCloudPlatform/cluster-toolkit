@@ -19,11 +19,13 @@ TEST_PREFIX=${1:-""}
 BUILD_FROM_SOURCE=${2:-"false"}
 
 if [ "${TEST_PREFIX}" == "daily-" ] && [ "${BUILD_FROM_SOURCE}" != "true" ]; then
+	set +x
 	if [ -z "${GCLUSTER_GCS_PATH}" ]; then
 		echo "Error: GCLUSTER_GCS_PATH environment variable is not set." >&2
 		exit 1
 	fi
 	gcloud storage cp "gs://${GCLUSTER_GCS_PATH}/latest/gcluster-bundle.zip" .
+	set -x
 	unzip -o gcluster-bundle.zip >/dev/null
 	unzip -l gcluster-bundle.zip | grep '.' | tail -n 1 | awk '{print "Extracted " $2 " " $3 " (Total size: " $1 " bytes)."}'
 	# Grant execution permissions to the binary
