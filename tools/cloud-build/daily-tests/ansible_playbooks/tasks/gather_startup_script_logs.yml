@@ -18,12 +18,22 @@
     that:
     - gcluster_stderr is defined
 
-# Searches the ghpc stderr for a command that gathers the serial logs from the
-# deployed VM, defaults to an empty string if the command is not found
+# Searches gcluster stderr for the serial port log command emitted by
+# wait-for-startup, stripping ANSI color sequences and RFC3339 timestamps
+# prefixed to stderr lines before matching across wrapped lines.
 - name: Get serial port command
   failed_when: false
   ansible.builtin.set_fact:
-    serial_port_cmd: '{{ gcluster_stderr | regex_findall("please run:\s+(.+?\s+--project\s+\S+)", "\\1") | first | default("") }}'
+    serial_port_cmd: >-
+      {{
+        gcluster_stderr
+        | regex_replace('\\x1b\\[[0-9;]*m', '')
+        | regex_replace('(?:^|\\s)\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})(?=\\s|$)', ' ')
+        | regex_replace('\\s+', ' ')
+        | regex_findall('please run:\\s+(gcloud compute instances get-serial-port-output\\s+[A-Za-z0-9._-]+(?:\\s+--(?:port|zone|project)(?:\\s+|=)[A-Za-z0-9._:-]+)+)')
+        | first
+        | default('')
+      }}
 
 - name: Print serial port command
   failed_when: false
