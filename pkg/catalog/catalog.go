@@ -547,6 +547,8 @@ var controlPlaneModuleSources = []string{
 var controlPlaneMachineTypeVars = map[string]bool{
 	"system_node_pool_machine_type":       true,
 	"pathways_cpu_node_pool_machine_type": true,
+	"sandbox_controller_machine_type":     true,
+	"sandbox_worker_machine_type":         true,
 	"login_machine_type":                  true,
 	"controller_machine_type":             true,
 	"image_build_machine_type":            true,
@@ -602,6 +604,9 @@ func extractMachineTypes(bp config.Blueprint, varsMap map[string]interface{}) []
 func resolveMachineTypeString(raw string, varsMap map[string]interface{}) string {
 	raw = strings.TrimSpace(raw)
 	if m := varRefRegex.FindStringSubmatch(raw); len(m) == 2 {
+		if controlPlaneMachineTypeVars[m[1]] {
+			return ""
+		}
 		if v, ok := varsMap[m[1]].(string); ok {
 			raw = strings.TrimSpace(v)
 		} else {

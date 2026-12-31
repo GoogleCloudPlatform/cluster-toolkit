@@ -9,6 +9,7 @@ This blueprint provisions:
 * A GKE cluster with [Pathways](https://docs.cloud.google.com/cluster-toolkit/docs/deploy/gke/pathways-overview) (Google's multi-host TPU runtime) enabled, a system node pool, and an autoscaled CPU node pool for orchestration and Pathways head pods.
 * Separate TPU node pools for trainer and rollout workers (one node pool per slice) so each role scales independently.
 * [Kueue](https://kueue.sigs.k8s.io/) and [JobSet](https://jobset.sigs.k8s.io/) pre-configured with queues, per-role admission quotas, and priority classes.
+* Optional [Agent Sandbox](https://agent-sandbox.sigs.k8s.io/docs/) support, which runs tool calls and model-generated code in separate CPU pods during agentic RL rollouts.
 
 ## Distributed RL architecture
 
@@ -161,6 +162,79 @@ Role-to-label mapping:
 With `gcluster job submit --pathways`, `pathways-head` targets `cpu-np` automatically while `--node-constraint` pins TPU workers to either `trainer-pool` or `rollout-pool-*`. When `rollout_tpu_topology` matches `trainer_tpu_topology`, both pools automatically share a placement policy so multi-host `gcluster job submit` works without `--placement-policy`.
 
 For all submission flags, Pathways options, and examples, see the [`gcluster job` guide](../../docs/gcluster_job_guide.md).
+
+## Optional: Agent Sandbox
+
+In agentic RL, the model learns by acting: it calls tools, or writes code that has to be run and scored. [Agent Sandbox](https://agent-sandbox.sigs.k8s.io/docs/) is an open source Kubernetes project that provides short-lived pods, called sandboxes, for that work. Running it in sandboxes keeps it off your TPU nodes and out of your trainer and rollout containers.
+
+Agent Sandbox adds four resource types to the cluster:
+
+* `Sandbox`: a single pod with a stable identity.
+* `SandboxTemplate`: the pod definition that sandboxes are created from.
+* `SandboxWarmPool`: a set of sandboxes that are started in advance, so rollouts don't wait for a pod to start.
+* `SandboxClaim`: a request for one sandbox from a warm pool.
+
+A typical rollout step works as follows:
+
+1. The rollout worker or orchestrator creates a `SandboxClaim`.
+2. The Agent Sandbox controller assigns a ready sandbox to the claim and starts a replacement in the warm pool.
+3. Your code sends the tool call or generated code to the sandbox and uses the result to compute the reward.
+4. Your code deletes the claim, which deletes the sandbox.
+
+The blueprint installs Agent Sandbox and the infrastructure for it. Your RL framework or application creates the templates, warm pools, and claims.
+
+### Enable Agent Sandbox
+
+Agent Sandbox is off by default. To turn it on:
+
+1. Enable the Container File System API, which the sandbox node pools need for image streaming:
+
+    ```bash
+    gcloud services enable containerfilesystem.googleapis.com --project=PROJECT_ID
+    ```
+
+2. Set `enable_agent_sandbox: true` in `gke-rl-tpu-deployment.yaml`, and then deploy the blueprint.
+
+This adds:
+
+* **Controller node pool (`sandbox-controller`):** one CPU node that runs the Agent Sandbox controller.
+* **Worker node pool (`sandbox-np`):** autoscaled CPU nodes that run the sandboxes. Kueue ignores the `rl-sandboxes` namespace, so sandboxes don't use Kueue quota.
+* **Agent Sandbox:** the controller and resource types, installed from the project's [release manifest](https://github.com/kubernetes-sigs/agent-sandbox/releases).
+* **Access rules:** the permissions and network policies in [`sandbox-rbac.yaml.tftpl`](sandbox-rbac.yaml.tftpl), created in the `rl-sandboxes` namespace, separate from your RL jobs:
+  * Only pods that use the `workload-identity-k8s-sa` service account can create and use sandboxes. It can also run commands in any pod in `rl-sandboxes`, but not in other namespaces.
+  * The `rl-sandboxes` namespace enforces the `baseline` Pod Security Standard. Sandboxes get their own service account, `sandbox-runner`, which has no permissions.
+  * Every pod in `rl-sandboxes` accepts traffic only on TCP port `8000`, from pods in `user_namespace` (and the cluster node subnet as best effort). It can reach the internet and cluster DNS, but not private IP addresses or the metadata server.
+  * Set `--service-account workload-identity-k8s-sa` on every `gcluster job submit` job that uses sandboxes. Without it, TPU jobs also run on the host network, where they might not reach a sandbox, because GKE Dataplane V2 [doesn't support network policy rules](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy) for host network pods.
+
+> **Important:** Sandboxes run on the standard container runtime and share the node's kernel. This blueprint doesn't enable a stronger isolation runtime such as [GKE Sandbox (gVisor)](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/sandbox-pods), so don't rely on it alone to contain untrusted code.
+
+### Create sandboxes
+
+See [`sandbox-sample.yaml`](sandbox-sample.yaml) for a sample `SandboxTemplate`, `SandboxWarmPool` (two warm sandboxes), and `SandboxClaim` in `rl-sandboxes`. Replace `SANDBOX_IMAGE` with an image that serves your tool or code runner on port `8000`, and apply it:
+
+```bash
+kubectl apply -f examples/gke-rl-tpu/sandbox-sample.yaml
+```
+
+Keep `networkPolicyManagement: Unmanaged` and the `sandbox-runner` service account in your own templates. The `workload: sandbox` node selector and toleration place sandboxes on `sandbox-np`. If you changed `sandbox_namespace`, update `metadata.namespace` in the sample to match.
+
+### Agent Sandbox settings
+
+To change these settings, uncomment them in `gke-rl-tpu-deployment.yaml`:
+
+* `sandbox_namespace`: the Kubernetes namespace created for sandboxes; must differ from `user_namespace` and reserved namespaces (`default`, `kube-system`, `kueue-system`, `agent-sandbox-system`). Changing it later deletes the old namespace and everything in it.
+* `agent_sandbox_version`: the Agent Sandbox release tag to install; must support `v1beta1` CRDs.
+* `sandbox_controller_machine_type`: the machine type for `sandbox-controller`.
+* `sandbox_controller_disk_type`: the boot disk type for `sandbox-controller`.
+* `sandbox_worker_machine_type`: the machine type for the autoscaled `sandbox-np` pool.
+* `sandbox_worker_disk_type`: the boot disk type for `sandbox-np`.
+* `sandbox_worker_disk_size_gb`: the boot disk size in GB for each `sandbox-np` node.
+* `sandbox_worker_min_nodes`: the minimum node count for the `sandbox-np` autoscaler.
+* `sandbox_worker_max_nodes`: the maximum node count for the `sandbox-np` autoscaler.
+
+> **Note:** Match disk types to the machine family (`hyperdisk-balanced` for N4 and C4; `pd-balanced` or `pd-ssd` for N2, N2D, and E2). Make sure that your regional CPU quota covers both sandbox node pools.
+
+Setting `enable_agent_sandbox` back to `false` and redeploying removes the Agent Sandbox resource types, along with every sandbox, claim, template, and warm pool in the cluster. It also deletes the `rl-sandboxes` namespace and everything in it.
 
 ## Clean up
 

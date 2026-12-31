@@ -1,0 +1,138 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${jsonencode(sandbox_namespace)}
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandbox-workload-client
+  namespace: ${jsonencode(sandbox_namespace)}
+rules:
+- apiGroups: ["agents.x-k8s.io"]
+  resources: ["sandboxes"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["extensions.agents.x-k8s.io"]
+  resources: ["sandboxclaims", "sandboxtemplates", "sandboxwarmpools"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: [""]
+  resources: ["pods", "pods/log", "services"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["pods/exec", "pods/portforward"]
+  verbs: ["create", "get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandbox-workload-binding
+  namespace: ${jsonencode(sandbox_namespace)}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sandbox-workload-client
+subjects:
+- kind: ServiceAccount
+  name: ${jsonencode(workload_identity_sa)}
+  namespace: ${jsonencode(workload_namespace)}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sandbox-runner
+  namespace: ${jsonencode(sandbox_namespace)}
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-allow-rl-ingress
+  namespace: ${jsonencode(sandbox_namespace)}
+spec:
+  podSelector: {} # Every pod in the sandbox namespace.
+  policyTypes:
+  - Ingress
+  ingress:
+  # namespaceSelector admits RL pods that use the pod network.
+  # ipBlock is best effort for hostNetwork: true pods, which use node IPs. GKE Dataplane V2
+  # doesn't support network policy rules for them.
+  - from:
+    - ipBlock:
+        cidr: ${jsonencode(node_cidr)}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ${jsonencode(workload_namespace)}
+    ports:
+    - protocol: TCP
+      port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-default-egress
+  namespace: ${jsonencode(sandbox_namespace)}
+spec:
+  podSelector: {} # Every pod in the sandbox namespace.
+  policyTypes:
+  - Egress
+  egress:
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 169.254.0.0/16
+    - ipBlock:
+        cidr: "::/0"
+        except:
+        - "fc00::/7"
+        - "fe80::/10"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-allow-dns
+  namespace: ${jsonencode(sandbox_namespace)}
+spec:
+  podSelector: {} # Every pod in the sandbox namespace.
+  policyTypes:
+  - Egress
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchExpressions:
+        - key: k8s-app
+          operator: In
+          values:
+          - kube-dns
+          - node-local-dns
+    - ipBlock:
+        cidr: 10.0.32.10/32
+    - ipBlock:
+        cidr: 169.254.20.10/32
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53

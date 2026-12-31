@@ -198,7 +198,7 @@ func validateSettingsInModules(blueprint config.Blueprint, globalZone, projectID
 	var aborted bool
 
 	blueprint.WalkModulesSafe(func(path config.ModulePath, module *config.Module) {
-		if aborted {
+		if aborted || config.IsDisabledNodePool(blueprint, module) {
 			return
 		}
 

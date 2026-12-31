@@ -199,7 +199,7 @@ func collectRequirements(bp config.Blueprint, client QuotaClient, projectID, def
 	var walkErr error
 
 	bp.WalkModulesSafe(func(_ config.ModulePath, m *config.Module) {
-		if walkErr != nil {
+		if walkErr != nil || config.IsDisabledNodePool(bp, m) {
 			return
 		}
 		settings := m.Settings

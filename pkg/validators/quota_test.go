@@ -125,6 +125,22 @@ func TestCollectRequirements(t *testing.T) {
 			},
 		},
 		{
+			name: "Disabled node pool",
+			modules: []config.Module{
+				{
+					ID: "disabled-pool",
+					Settings: config.NewDict(map[string]cty.Value{
+						"num_node_pools": cty.NumberIntVal(0),
+						"num_slices":     cty.NumberIntVal(0),
+						"machine_type":   cty.StringVal("n1-standard-4"),
+						"disk_type":      cty.StringVal("pd-ssd"),
+						"disk_size_gb":   cty.NumberIntVal(200),
+						"zone":           cty.StringVal("us-central1-a"),
+					}),
+				},
+			},
+		},
+		{
 			name: "C3 Family VM",
 			modules: []config.Module{
 				{
