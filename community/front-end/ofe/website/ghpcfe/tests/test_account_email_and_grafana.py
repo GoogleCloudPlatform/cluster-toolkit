@@ -97,7 +97,7 @@ class _InMemoryUserQuerySet:
 
 
 class _DummyFormBase:
-    """Base stand-in for Django ModelForm/UserCreationForm/UserChangeForm."""
+    """Base stand-in for Django ModelForm/AdminUserCreationForm/UserChangeForm."""
 
     class Meta:
         pass
@@ -170,8 +170,8 @@ def _load_forms_module(users):
     django_forms.ValidationError = _StubValidationError
     django_forms.__getattr__ = lambda _name: _DummyField
 
+    stubs["django.contrib.auth.forms"].AdminUserCreationForm = _DummyFormBase
     stubs["django.contrib.auth.forms"].UserChangeForm = _DummyFormBase
-    stubs["django.contrib.auth.forms"].UserCreationForm = _DummyFormBase
     stubs["django.db.models"].Q = mock.MagicMock()
     stubs["django.utils.html"].format_html = lambda fmt, *a, **kw: fmt.format(*a, **kw)
 
@@ -472,6 +472,20 @@ class GrafanaAdminPasswordTests(unittest.TestCase):
             g_mod.add_gcp_datasource("ds-1", creds_json)
             self.assertEqual(face_mock.call_args.kwargs["auth"], ("admin", pw1))
 
+            face_mock.reset_mock()
+            cluster = types.SimpleNamespace(
+                name="c1",
+                cloud_id="cid-1",
+                cloud_credential=types.SimpleNamespace(
+                    name="ds-1", detail=creds_json
+                ),
+            )
+            self.assertEqual(
+                g_mod.create_cluster_dashboard(cluster), {"status": "success"}
+            )
+            self.assertEqual(face_mock.call_args.kwargs["auth"], ("admin", pw1))
+            api_instance.dashboard.update_dashboard.assert_called_once()
+
             link_path = base / ".symlink_pw"
             os.symlink(pw_file, link_path)
             with self.assertRaises(OSError):
@@ -507,6 +521,10 @@ class GrafanaAdminPasswordTests(unittest.TestCase):
             ):
                 self.assertEqual(g_mod.get_grafana_admin_password(), "existing-password")
                 fchmod_mock.assert_called_once()
+                self.assertEqual(fchmod_mock.call_args.args[1], 0o600)
+
+            self.assertEqual(g_mod.get_grafana_admin_password(), "existing-password")
+            self.assertEqual(stat.S_IMODE(pw_file.stat().st_mode), 0o600)
 
 
 if __name__ == "__main__":

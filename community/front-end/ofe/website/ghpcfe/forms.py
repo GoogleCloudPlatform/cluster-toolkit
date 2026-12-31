@@ -17,8 +17,8 @@ import re
 
 from django import forms
 from django.contrib.auth.forms import (
+    AdminUserCreationForm as BaseAdminUserCreationForm,
     UserChangeForm as BaseUserChangeForm,
-    UserCreationForm as BaseUserCreationForm,
 )
 from django.db.models import Q
 from django.forms import ValidationError
@@ -52,10 +52,10 @@ def _validate_unique_email(email, instance=None):
     return normalized
 
 
-class UserCreationForm(BaseUserCreationForm):
+class UserCreationForm(BaseAdminUserCreationForm):
     """Custom UserCreationForm"""
 
-    class Meta(BaseUserCreationForm.Meta):
+    class Meta(BaseAdminUserCreationForm.Meta):
         model = User
         fields = ("username", "email")
 
