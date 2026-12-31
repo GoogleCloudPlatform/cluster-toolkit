@@ -18,6 +18,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import stat
 import sys
 import tarfile
 import tempfile
@@ -458,6 +459,11 @@ class MftStagingAndInstallerTest(unittest.TestCase):
           mock.patch.object(_APP, "AreMftKernelModulesLoaded", return_value=False),
           mock.patch.object(_APP, "LinkUnversionedLibraryAliases"),
           mock.patch.object(_APP, "IsNvidiaDriverInstalled", return_value=True),
+          mock.patch.object(
+              _APP,
+              "_CreateRunOutputDirectory",
+              return_value="/tmp/goog_gpu_bug_reports/utc_test_vm_id_12345_abc",
+          ),
           mock.patch.object(_APP, "GenerateBugReport", return_value=[]),
           mock.patch.object(
               _APP,
@@ -530,6 +536,56 @@ class MftStagingAndInstallerTest(unittest.TestCase):
       self.assertFalse(os.path.exists(created_dirs[0]))
 
 
+class OutputDirectoryTest(unittest.TestCase):
+  """Tests for per-run output directory creation and path validation."""
+
+  def test_ensure_output_directory_creates_restricted_dir(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      target = Path(tmpdir) / "reports" / "nested"
+      _APP._EnsureOutputDirectory(str(target))
+      self.assertTrue(target.is_dir())
+      self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+
+  def test_ensure_output_directory_rejects_link_target(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      real_dir = Path(tmpdir) / "real"
+      real_dir.mkdir()
+      link_path = Path(tmpdir) / "link"
+      os.symlink(real_dir, link_path)
+      with self.assertRaisesRegex(ValueError, "must be a regular directory"):
+        _APP._EnsureOutputDirectory(str(link_path))
+
+  def test_ensure_output_directory_rejects_link_ancestor(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      real_dir = Path(tmpdir) / "real"
+      real_dir.mkdir()
+      link_dir = Path(tmpdir) / "link"
+      os.symlink(real_dir, link_dir)
+      with self.assertRaisesRegex(ValueError, "must be a regular directory"):
+        _APP._EnsureOutputDirectory(str(link_dir / "nested" / "leaf"))
+
+  def test_ensure_output_directory_rejects_regular_file(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      file_path = Path(tmpdir) / "not_a_dir"
+      file_path.write_text("data", encoding="utf-8")
+      with self.assertRaisesRegex(ValueError, "must be a regular directory"):
+        _APP._EnsureOutputDirectory(str(file_path))
+
+  def test_create_run_output_directory_creates_unique_restricted_dir(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      base = Path(tmpdir) / "goog_gpu_bug_reports"
+      run_dir_1 = _APP._CreateRunOutputDirectory(
+          str(base), "utc_2026_12_31_00_00_00", "12345"
+      )
+      run_dir_2 = _APP._CreateRunOutputDirectory(
+          str(base), "utc_2026_12_31_00_00_00", "12345"
+      )
+      self.assertNotEqual(run_dir_1, run_dir_2)
+      self.assertTrue(run_dir_1.startswith(str(base) + os.sep))
+      self.assertIn("utc_2026_12_31_00_00_00_vm_id_12345_", Path(run_dir_1).name)
+      self.assertEqual(stat.S_IMODE(os.stat(run_dir_1).st_mode), 0o700)
+
+
 class LauncherAndPodConfigTest(unittest.TestCase):
   """Tests for launcher script and pod manifest mount paths."""
 
@@ -539,6 +595,8 @@ class LauncherAndPodConfigTest(unittest.TestCase):
     )
     self.assertNotIn("-v /tmp:/tmp", script)
     self.assertIn('output_dir="/tmp/goog_gpu_bug_reports"', script)
+    self.assertIn('[[ -L "${output_dir}" ]]', script)
+    self.assertIn('mkdir -m 0700 "${output_dir}"', script)
     self.assertIn('-v "${output_dir}:${output_dir}"', script)
 
   def test_pod_manifest_mounts_only_bug_reports_directory(self):

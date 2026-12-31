@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -609,9 +610,43 @@ def CollectNvidiaSmiTopo(output_directory: str) -> Artifact:
   return Artifact(filepath=filepath, content_type="text/plain")
 
 
+def _EnsureOutputDirectory(directory: str) -> None:
+  """Ensures directory exists as a regular 0700 directory."""
+  normalized = os.path.normpath(directory)
+  if os.path.lexists(normalized):
+    st = os.lstat(normalized)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+      raise ValueError(
+          f"Output path must be a regular directory: {normalized}"
+      )
+    return
+  parent = os.path.dirname(normalized)
+  if parent and parent != normalized:
+    _EnsureOutputDirectory(parent)
+  try:
+    os.mkdir(normalized, 0o700)
+  except FileExistsError:
+    st = os.lstat(normalized)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+      raise ValueError(
+          f"Output path must be a regular directory: {normalized}"
+      ) from None
+
+
+def _CreateRunOutputDirectory(
+    base_directory: str, timestamp: str, instance_id: str
+) -> str:
+  """Creates a unique per-run output directory under base_directory."""
+  _EnsureOutputDirectory(base_directory)
+  return tempfile.mkdtemp(
+      prefix=f"{timestamp}_vm_id_{instance_id}_",
+      dir=base_directory,
+  )
+
+
 def GenerateBugReport(
     gce_instance_info: GceInstanceInfo,
-    output_directory: str = constants.BUG_REPORT_OUTPUT_DIR,
+    output_directory: str | None = None,
 ) -> Sequence[Artifact]:
   """Generates NVIDIA bug report and additional hardware diagnostic log artifacts.
 
@@ -622,6 +657,8 @@ def GenerateBugReport(
   Args:
     gce_instance_info: Information about the running GCE VM instance.
     output_directory: Directory path where generated artifact files are stored.
+      When omitted, a unique per-run directory is created under
+      constants.BUG_REPORT_OUTPUT_DIR.
 
   Returns:
     A sequence of Artifact objects representing generated log files.
@@ -637,7 +674,13 @@ def GenerateBugReport(
         default_nvidia_bug_report_output_path,
     )
     os.remove(default_nvidia_bug_report_output_path)
-  os.makedirs(output_directory, exist_ok=True)
+  if output_directory is None:
+    _EnsureOutputDirectory(constants.BUG_REPORT_OUTPUT_DIR)
+    output_directory = tempfile.mkdtemp(
+        prefix="run_", dir=constants.BUG_REPORT_OUTPUT_DIR
+    )
+  else:
+    _EnsureOutputDirectory(output_directory)
   nvidia_bug_report_script_path = shutil.which(
       constants.NVIDIA_BUG_REPORT_SCRIPT
   )
@@ -1503,10 +1546,10 @@ def main(argv: Sequence[str]) -> None | int:
   timestamp = datetime.datetime.now(tz=datetime.timezone.utc).strftime(
       "utc_%Y_%m_%d_%H_%M_%S"
   )
-  local_bug_report_directory = os.path.join(
-      constants.BUG_REPORT_OUTPUT_DIR,
-      timestamp,
-      f"vm_id_{gce_instance_info.instance_id}",
+  local_bug_report_directory = _CreateRunOutputDirectory(
+      base_directory=constants.BUG_REPORT_OUTPUT_DIR,
+      timestamp=timestamp,
+      instance_id=gce_instance_info.instance_id,
   )
   # Generate GPU VM bug report artifacts.
   try:

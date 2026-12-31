@@ -131,7 +131,13 @@ main() {
 	fi
 
 	local -r output_dir="/tmp/goog_gpu_bug_reports"
-	mkdir -p "${output_dir}"
+	if [[ -L "${output_dir}" ]] || { [[ -e "${output_dir}" ]] && [[ ! -d "${output_dir}" ]]; }; then
+		echo "Output path must be a regular directory: ${output_dir}" >&2
+		exit 1
+	fi
+	if [[ ! -d "${output_dir}" ]]; then
+		mkdir -m 0700 "${output_dir}"
+	fi
 
 	local -a common_args=(
 		--rm --name "${CONTAINER_NAME}"
