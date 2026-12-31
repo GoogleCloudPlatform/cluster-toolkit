@@ -42,6 +42,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 _QUOTA_ROUNDING_TOLERANCE = Decimal("0.005")
+_JOB_COST_QUANT = Decimal("0.001")
 
 
 def _check_user_quota(user, job_cost, exclude_job_cost=Decimal(0)):
@@ -257,7 +258,7 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
             * self.object.number_of_nodes
             * self.object.wall_clock_time_limit
             / Decimal(60)
-        )
+        ).quantize(_JOB_COST_QUANT)
 
         with transaction.atomic():
             locked_user = User.objects.select_for_update().get(
@@ -401,7 +402,7 @@ class JobRerunView(LoginRequiredMixin, generic.CreateView):
             * self.object.number_of_nodes
             * self.object.wall_clock_time_limit
             / Decimal(60)
-        )
+        ).quantize(_JOB_COST_QUANT)
 
         with transaction.atomic():
             locked_user = User.objects.select_for_update().get(
@@ -612,8 +613,16 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                         )
 
             if error_message is None:
-                job.status = "p"
-                job.save(update_fields=["status"])
+                updated = Job.objects.filter(
+                    pk=pk, user=request.user, status="n"
+                ).update(status="p")
+                if not updated:
+                    error_message = (
+                        "Job has already been submitted and cannot be started "
+                        "again."
+                    )
+                else:
+                    job.status = "p"
 
         if error_message is not None:
             messages.error(request, error_message)
@@ -631,7 +640,7 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
             is_container_job = False
             logger.info("No container row for pk=%s; normal job", pk)
 
-        cluster_id = job.cluster.id
+        cluster_id = job.cluster_id
 
         # N.B not base64 encoding the job script because the pubsub library uses
         # protobuf anyway

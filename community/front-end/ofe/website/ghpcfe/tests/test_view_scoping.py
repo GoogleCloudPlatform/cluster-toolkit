@@ -308,6 +308,8 @@ class JobViewsScopingTests(unittest.TestCase):
         self.atomic_entries = 0
         self.lock_order = []
         self.locked_users = {}
+        self.job_update_return = 1
+        self.job_update_calls = []
 
         @contextlib.contextmanager
         def _fake_atomic():
@@ -328,6 +330,14 @@ class JobViewsScopingTests(unittest.TestCase):
             self.lock_order.append("Job")
             return self.job_select_qs
 
+        def _job_filter(**filter_kw):
+            def _update(**update_kw):
+                self.assertGreater(self.atomic_depth, 0)
+                self.job_update_calls.append((filter_kw, update_kw))
+                return self.job_update_return
+
+            return types.SimpleNamespace(update=_update)
+
         def _user_select_for_update():
             self.assertGreater(self.atomic_depth, 0)
             self.lock_order.append("User")
@@ -339,6 +349,7 @@ class JobViewsScopingTests(unittest.TestCase):
 
         job_objects = types.SimpleNamespace(
             all=lambda: self.job_base_qs,
+            filter=_job_filter,
             select_for_update=_job_select_for_update,
         )
         user_objects = types.SimpleNamespace(
@@ -823,6 +834,7 @@ class JobViewsScopingTests(unittest.TestCase):
         mod.c2.send_command.reset_mock()
         mod.messages.error.reset_mock()
         self.lock_order.clear()
+        self.job_update_calls.clear()
         send_atomic_depths = []
         mod.c2.send_command.side_effect = lambda *a, **kw: send_atomic_depths.append(
             self.atomic_depth
@@ -838,12 +850,67 @@ class JobViewsScopingTests(unittest.TestCase):
         self.assertIn("job-detail", resp.url)
         self.assertEqual(self.lock_order, ["User", "Job"])
         self.assertEqual(job_ok.status, "p")
-        job_ok.save.assert_called_once_with(update_fields=["status"])
+        self.assertEqual(
+            self.job_update_calls,
+            [({"pk": 88, "user": u_ok, "status": "n"}, {"status": "p"})],
+        )
         mod.c2.send_command.assert_called_once()
+        self.assertEqual(mod.c2.send_command.call_args.args[0], 9)
         # C2 Pub/Sub dispatch must happen outside transaction.atomic().
         self.assertEqual(send_atomic_depths, [0])
         sent_data = mod.c2.send_command.call_args.kwargs["data"]
         self.assertEqual(sent_data["container_image"], "gcr.io/proj/img:latest")
+
+        # Rounding tolerance boundary: job_cost == quota_remaining - 0.005 passes;
+        # job_cost == quota_remaining is rejected.
+        mod.c2.send_command.reset_mock()
+        u_edge_ok = _make_user("l", quota_amount="10.00", total_spend="9.995")
+        job_edge_ok = _make_job(status="n", job_cost=Decimal("9.995"))
+        self.get_404_handler = lambda klass, **kw: job_edge_ok
+        view.post(types.SimpleNamespace(user=u_edge_ok), pk=88)
+        self.assertEqual(job_edge_ok.status, "p")
+        mod.c2.send_command.assert_called_once()
+
+        mod.c2.send_command.reset_mock()
+        mod.messages.error.reset_mock()
+        u_edge_over = _make_user("l", quota_amount="10.00", total_spend="10.000")
+        job_edge_over = _make_job(status="n", job_cost=Decimal("10.000"))
+        self.get_404_handler = lambda klass, **kw: job_edge_over
+        view.post(types.SimpleNamespace(user=u_edge_over), pk=88)
+        self.assertEqual(job_edge_over.status, "n")
+        mod.c2.send_command.assert_not_called()
+        mod.messages.error.assert_called_once()
+
+        # Concurrent status transition (CAS update returns 0) rejects cleanly.
+        mod.c2.send_command.reset_mock()
+        mod.messages.error.reset_mock()
+        self.job_update_return = 0
+        try:
+            u_cas = _make_user("u")
+            job_cas = _make_job(status="n", job_cost=Decimal("5.00"))
+            self.get_404_handler = lambda klass, **kw: job_cas
+            resp = view.post(types.SimpleNamespace(user=u_cas), pk=88)
+            self.assertIn("job-detail", resp.url)
+            self.assertEqual(job_cas.status, "n")
+            mod.c2.send_command.assert_not_called()
+            mod.messages.error.assert_called_once()
+        finally:
+            self.job_update_return = 1
+
+        # Superuser without Google SocialAccount falls back to login_uid="0".
+        mod.c2.send_command.reset_mock()
+        su = _StubUser(pk=12, is_authenticated=True, is_superuser=True)
+        su.quota_type = "u"
+        su.socialaccount_set = types.SimpleNamespace(first=lambda: None)
+        self.locked_users[12] = su
+        job_su = _make_job(status="n", job_cost=Decimal("5.00"))
+        self.get_404_handler = lambda klass, **kw: job_su
+        resp = view.post(types.SimpleNamespace(user=su), pk=88)
+        self.assertIn("job-detail", resp.url)
+        self.assertEqual(job_su.status, "p")
+        self.assertEqual(
+            mod.c2.send_command.call_args.kwargs["data"]["login_uid"], "0"
+        )
 
         # None job_cost is treated as $0 under limited quota with positive balance.
         mod.c2.send_command.reset_mock()
@@ -926,6 +993,24 @@ class JobViewsScopingTests(unittest.TestCase):
                     "Insufficient quota remaining",
                     form.add_error.call_args[0][1],
                 )
+
+                # Verify job_cost is quantized to 3 decimal places before quota check.
+                self.assertEqual(new_job.job_cost, Decimal("5.000"))
+
+                # Disabled and unknown quota types also fail closed without saving.
+                for bad_quota in ("d", "x"):
+                    user.quota_type = bad_quota
+                    new_job.save.reset_mock()
+                    form.add_error.reset_mock()
+                    with mock.patch.object(mod.BackendJobRun, "post") as run_post:
+                        res = view.form_valid(form)
+                    self.assertEqual(res, "INVALID")
+                    new_job.save.assert_not_called()
+                    run_post.assert_not_called()
+                    self.assertIn(
+                        "quota disabled", form.add_error.call_args[0][1].lower()
+                    )
+                user.quota_type = "l"
 
 
 class ApplicationAndAsyncScopingTests(unittest.TestCase):

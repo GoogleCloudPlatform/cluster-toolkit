@@ -228,12 +228,6 @@ class StartBackgroundTaskTests(unittest.TestCase):
             ),
             "django.db": _module(
                 "django.db",
-                transaction=types.SimpleNamespace(
-                    atomic=lambda: contextlib.nullcontext()
-                ),
-            ),
-            "django.db": _module(
-                "django.db",
                 close_old_connections=_close_old,
                 connection=types.SimpleNamespace(close=_close_conn),
                 transaction=types.SimpleNamespace(
