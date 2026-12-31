@@ -48,6 +48,12 @@ locals {
   derived_secret_name = format("%s-secret", local.repository_name)
 
   create_repo_password_secret = var.use_upstream_credentials && var.repo_password_secret_version == null
+
+  repo_password_secret_id = (
+    var.repo_password_secret_version != null
+    ? replace(var.repo_password_secret_version, "/\\/versions\\/[^\\/]+$/", "")
+    : one(google_secret_manager_secret.repo_password_secret[*].id)
+  )
 }
 
 ##############################
@@ -107,6 +113,19 @@ resource "google_secret_manager_secret_version" "repo_password_secret_version" {
 ##############################
 # IAM BINDINGS
 ##############################
+
+data "google_project" "project" {
+  count      = var.use_upstream_credentials ? 1 : 0
+  project_id = var.project_id
+}
+
+resource "google_secret_manager_secret_iam_member" "artifact_registry_secret_accessor" {
+  count = var.use_upstream_credentials ? 1 : 0
+
+  secret_id = local.repo_password_secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:service-${data.google_project.project[0].number}@gcp-sa-artifactregistry.iam.gserviceaccount.com"
+}
 
 ##############################
 # ARTIFACT REGISTRY
@@ -261,5 +280,6 @@ resource "google_artifact_registry_repository" "artifact_registry" {
   depends_on = [
     google_secret_manager_secret.repo_password_secret,
     google_secret_manager_secret_version.repo_password_secret_version,
+    google_secret_manager_secret_iam_member.artifact_registry_secret_accessor,
   ]
 }

@@ -606,6 +606,7 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         # before opening the database transaction so network I/O never holds
         # a DB lock open.
         pending_registry_secrets = {}
+        created_registry_secrets = []
         if container_registry_formset is not None:
             for reg_form in container_registry_formset.forms:
                 reg_data = getattr(reg_form, "cleaned_data", None)
@@ -617,19 +618,27 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                     and reg_data.get("use_upstream_credentials")
                     and raw_password
                 ):
+                    had_managed_secret = utils.is_ofe_managed_registry_secret(
+                        getattr(reg_form.instance, "secret_id", None)
+                    )
                     try:
-                        pending_registry_secrets[reg_form] = (
-                            utils.store_registry_password_secret(
-                                self.object, reg_form.instance, raw_password
-                            )
+                        secret_id = utils.store_registry_password_secret(
+                            self.object, reg_form.instance, raw_password
                         )
                     except Exception as err:
+                        for orphan_id in created_registry_secrets:
+                            utils.delete_registry_password_secret(
+                                self.object, orphan_id
+                            )
                         form.add_error(
                             None,
                             "Failed to store registry credentials in "
                             f"Secret Manager: {err}",
                         )
                         return self.form_invalid(form)
+                    pending_registry_secrets[reg_form] = secret_id
+                    if not had_managed_secret:
+                        created_registry_secrets.append(secret_id)
 
         try:
             with transaction.atomic():
@@ -693,6 +702,7 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                             regs.append(inst)
                             saved_instance_ids.add(id(inst))
                     for registry in regs:
+                        registry.cluster = self.object
                         registry.repo_password = ""
                         registry.save()
 
@@ -766,8 +776,14 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                 parts = partitions.save()
 
         except ValidationError as ve:
+            for orphan_id in created_registry_secrets:
+                utils.delete_registry_password_secret(self.object, orphan_id)
             form.add_error(None, ve)
             return self.form_invalid(form)
+        except Exception:
+            for orphan_id in created_registry_secrets:
+                utils.delete_registry_password_secret(self.object, orphan_id)
+            raise
 
         msg = (
             "Provisioning a new cluster. This may take up to 15 minutes."

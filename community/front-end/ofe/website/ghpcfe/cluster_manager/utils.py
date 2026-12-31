@@ -926,6 +926,41 @@ def is_ofe_managed_registry_secret(secret_id):
     )
 
 
+def _registry_secret_client(cluster):
+    """Return (SecretManagerServiceClient, project_id) for cluster's credentials."""
+    from google.cloud import secretmanager  # pylint: disable=import-outside-toplevel
+    from google.oauth2 import service_account  # pylint: disable=import-outside-toplevel
+
+    credential_info = json.loads(cluster.cloud_credential.detail)
+    credentials = service_account.Credentials.from_service_account_info(
+        credential_info
+    ).with_scopes(["https://www.googleapis.com/auth/cloud-platform"])
+    project_id = cluster.project_id or credential_info.get("project_id")
+    if not project_id:
+        raise ValueError("Project ID is required to access registry secrets.")
+    return (
+        secretmanager.SecretManagerServiceClient(credentials=credentials),
+        project_id,
+    )
+
+
+def delete_registry_password_secret(cluster, secret_id):
+    """Best-effort delete of an OFE-managed Secret Manager secret."""
+    if not is_ofe_managed_registry_secret(secret_id):
+        return
+    try:
+        sm_client, project_id = _registry_secret_client(cluster)
+        sm_client.delete_secret(
+            name=f"projects/{project_id}/secrets/{secret_id}"
+        )
+    except Exception as err:  # pylint: disable=broad-except
+        logger.warning(
+            "Failed to clean up Secret Manager secret %s: %s",
+            secret_id,
+            err,
+        )
+
+
 def store_registry_password_secret(cluster, registry, password):
     """Store a container registry upstream password in GCP Secret Manager.
 
@@ -936,20 +971,7 @@ def store_registry_password_secret(cluster, registry, password):
     if not password:
         raise ValueError("Registry password must be non-empty.")
 
-    from google.cloud import secretmanager
-    from google.oauth2 import service_account
-
-    credential_info = json.loads(cluster.cloud_credential.detail)
-    credentials = service_account.Credentials.from_service_account_info(
-        credential_info
-    ).with_scopes(["https://www.googleapis.com/auth/cloud-platform"])
-    project_id = cluster.project_id or credential_info.get("project_id")
-    if not project_id:
-        raise ValueError("Project ID is required to store registry secret.")
-
-    sm_client = secretmanager.SecretManagerServiceClient(
-        credentials=credentials
-    )
+    sm_client, project_id = _registry_secret_client(cluster)
     existing_secret_id = getattr(registry, "secret_id", None)
     reuse_existing = is_ofe_managed_registry_secret(existing_secret_id)
     secret_id = (

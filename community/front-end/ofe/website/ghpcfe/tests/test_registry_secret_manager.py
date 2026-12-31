@@ -247,6 +247,24 @@ class RegistrySecretManagerTests(unittest.TestCase):
             for invalid in ("ar-repo-secret", "ofe-reg-bad/path", None):
                 self.assertFalse(utils_mod.is_ofe_managed_registry_secret(invalid))
 
+            # delete_registry_password_secret deletes OFE-managed secrets and ignores others
+            sm_client.reset_mock()
+            sm_client.delete_secret.side_effect = None
+            utils_mod.delete_registry_password_secret(cluster, "ofe-reg-orphan1")
+            sm_client.delete_secret.assert_called_once_with(
+                name="projects/proj-1/secrets/ofe-reg-orphan1"
+            )
+            sm_client.reset_mock()
+            utils_mod.delete_registry_password_secret(cluster, "ar-legacy-secret")
+            sm_client.delete_secret.assert_not_called()
+
+            # Best-effort cleanup never raises on delete error
+            sm_client.delete_secret.side_effect = RuntimeError("network")
+            utils_mod.delete_registry_password_secret(cluster, "ofe-reg-orphan2")
+            sm_client.delete_secret.assert_called_once_with(
+                name="projects/proj-1/secrets/ofe-reg-orphan2"
+            )
+
     def test_artifact_registry_template_and_clusterinfo_use_valid_fields(self):
         tmpl = ARTIFACT_REGISTRY_TEMPLATE_PATH.read_text(encoding="utf-8")
         self.assertIn("repo_password_secret_version", tmpl)
@@ -256,6 +274,35 @@ class RegistrySecretManagerTests(unittest.TestCase):
         # ContainerRegistry does not inherit from CloudResource and has no cloud_state field.
         ci_src = CLUSTERINFO_PATH.read_text(encoding="utf-8")
         self.assertNotIn("registry.cloud_state", ci_src)
+
+    def test_artifact_registry_module_grants_service_agent_secret_accessor(self):
+        tf_dir = (
+            GHPCFE_DIR.parents[3]
+            / "modules"
+            / "container"
+            / "artifact-registry"
+        )
+        main_tf = (tf_dir / "main.tf").read_text(encoding="utf-8")
+        self.assertIn("google_secret_manager_secret_iam_member", main_tf)
+        self.assertIn('role      = "roles/secretmanager.secretAccessor"', main_tf)
+        self.assertIn("@gcp-sa-artifactregistry.iam.gserviceaccount.com", main_tf)
+        self.assertIn(
+            "google_secret_manager_secret_iam_member.artifact_registry_secret_accessor",
+            main_tf,
+        )
+
+        vars_tf = (tf_dir / "variables.tf").read_text(encoding="utf-8")
+        self.assertIn(
+            "^projects/[A-Za-z0-9._:-]+/secrets/[A-Za-z0-9_-]+/versions/([0-9]+|latest)$",
+            vars_tf,
+        )
+
+    def test_cluster_update_view_sets_cluster_fk_and_cleans_up_orphans(self):
+        views_src = (GHPCFE_DIR / "views" / "clusters.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("registry.cluster = self.object", views_src)
+        self.assertIn("delete_registry_password_secret", views_src)
 
 
 if __name__ == "__main__":

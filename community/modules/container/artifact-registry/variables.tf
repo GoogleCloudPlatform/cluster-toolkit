@@ -56,7 +56,7 @@ variable "repo_password_secret_version" {
   default     = null
 
   validation {
-    condition     = var.repo_password_secret_version == null ? true : can(regex("^projects/[A-Za-z0-9._-]+/secrets/[A-Za-z0-9_-]+/versions/([0-9]+|latest)$", var.repo_password_secret_version))
+    condition     = var.repo_password_secret_version == null ? true : can(regex("^projects/[A-Za-z0-9._:-]+/secrets/[A-Za-z0-9_-]+/versions/([0-9]+|latest)$", var.repo_password_secret_version))
     error_message = "repo_password_secret_version must have the format projects/<project>/secrets/<secret>/versions/<version>."
   }
 }
