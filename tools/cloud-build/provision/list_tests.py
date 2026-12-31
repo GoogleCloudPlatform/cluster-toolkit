@@ -37,8 +37,12 @@ import itertools
 # OFE-deployment test is configured to only run as a PR trigger and does
 # not run on a nightly basis. Refer tools/cloud-build/provision/pr-ofe-test.tf
 # for the configuration.
+# The Slurm scale and resiliency tests are large and slow. They are meant to
+# run weekly, so they get no daily schedule and no PR trigger.
 TO_SKIP = frozenset([
-    "ofe-deployment"
+    "ofe-deployment",
+    "slurm-gcp-v6-resiliency",
+    "slurm-gcp-v6-scale",
 ])
 
 # Seed for deterministic order of tests, change to other value to shuffle tests

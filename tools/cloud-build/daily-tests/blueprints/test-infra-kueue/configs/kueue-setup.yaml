@@ -246,6 +246,8 @@ spec:
     - test-locks/ml-tpu-v5p-onspot-slurm
     - test-locks/ml-tpu-v5e-onspot-slurm
     - test-locks/novnc
+    - test-locks/slurm-gcp-v6-resiliency
+    - test-locks/slurm-gcp-v6-scale
     flavors:
     - name: test-lock-flavor-2
       resources:
@@ -294,6 +296,10 @@ spec:
       - name: test-locks/ml-tpu-v5e-onspot-slurm
         nominalQuota: 1
       - name: test-locks/novnc
+        nominalQuota: 1
+      - name: test-locks/slurm-gcp-v6-resiliency
+        nominalQuota: 1
+      - name: test-locks/slurm-gcp-v6-scale
         nominalQuota: 1
 ---
 apiVersion: kueue.x-k8s.io/v1beta1
