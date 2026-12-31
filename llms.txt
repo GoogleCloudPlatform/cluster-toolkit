@@ -110,8 +110,8 @@ When targeting reserved GPU/TPU capacity, place the blueprint's reservation key 
 
 ## Key Documentation & Agent References
 
-- [Root README & Quickstart](README.md): Installation, prerequisites, CLI overview, and GKE job submission.
-- [AI Coding Agent Quickstart](docs/ai-agent-quickstart.md): End-to-end agent workflow from PyPI/`gcluster init` through blueprint sizing, deployment, and post-deploy workloads.
+- [Root README & Quickstart](https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/README.md): Installation, prerequisites, CLI overview, and GKE job submission.
+- [AI Coding Agent Quickstart](https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/docs/ai-agent-quickstart.md): End-to-end agent workflow from PyPI/`gcluster init` through blueprint sizing, deployment, and post-deploy workloads.
 - [Agent Guardrails & Instructions](AGENTS.md): Rules for coding agents creating, customizing, and validating blueprints.
 - [Cluster Blueprint Assistant Skill](skills/cluster-blueprint-assistant/SKILL.md): Step-by-step workflow for blueprint selection, GPU/TPU High Bandwidth Memory (HBM) sizing, customization (`vars:` vs. module blocks), validation, and gated deployment.
 - [Cluster Job Submit Skill](skills/cluster-job-submit/SKILL.md): Packaging container images, preflight checks, Secrets, writable checkpoints, and submitting GKE/Kubernetes workloads.
@@ -119,16 +119,16 @@ When targeting reserved GPU/TPU capacity, place the blueprint's reservation key 
 - [XPK to Cluster Toolkit Migration Skill](skills/xpk-to-clustertoolkit/SKILL.md): Migrating XPK (Accelerated Processing Kit) clusters and workloads to `gcluster` blueprints and `gcluster job submit`.
 - [Machine-Readable Blueprint & Module Catalog](skills/cluster-blueprint-assistant/references/catalog.yaml): YAML catalog of all blueprints and module `use:` wiring.
 - [Full LLM Reference (`llms-full.txt`)](llms-full.txt): Single-file reference of all blueprint variables, required GCP APIs, and module inputs/wiring.
-- [CLI Command & Flag Reference](cmd/README.md): Complete flag reference for `explain`, `init`, `deploy`, `create`, `expand`, `destroy`, `cluster`, and `job`.
+- [CLI Command & Flag Reference](https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/cmd/README.md): Complete flag reference for `explain`, `init`, `deploy`, `create`, `expand`, `destroy`, `cluster`, and `job`.
 - [Core Example Blueprints](examples/README.md): Index and descriptions of core blueprints.
 - [Community Example Blueprints](community/examples/README.md): Index of community-contributed blueprints.
-- [Embedded Modules Catalog](modules/README.md): Index of all core and community Terraform and Packer modules.
-- [Gcluster Job Submission Guide](docs/gcluster_job_guide.md): Submitting and managing GPU and TPU JobSets on GKE.
-- [Cluster Director Export Guide](docs/cluster-director.md): Exporting Compute Engine and Slurm deployments to Cluster Director (enabled by default; opt out via `export_to_cluster_director: false` or `--export-to-cluster-director=false`).
-- [Advanced GKE Infrastructure Features](docs/gke-advanced-features.md): Dynamic TPU slicing, Pathways, Multi-Tier Checkpointing (MTC), and NAP.
-- [Google Cloud ML Diagnostics Guide](docs/ml-diagnostics.md): Prerequisites, daemon setup (`enable_ml_diagnostics_daemon`), IAM, and profiling across GKE, Slurm, and standalone VMs.
-- [GPU Support Guide](docs/gpu-support.md): GPU machine types, drivers, and RDMA networking.
-- [Network Storage Guide](docs/network_storage.md): Managed Lustre, Filestore, Cloud Storage FUSE, and NetApp Volumes.
+- [Embedded Modules Catalog](https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/modules/README.md): Index of all core and community Terraform and Packer modules.
+- [Gcluster Job Submission Guide](https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/docs/gcluster_job_guide.md): Submitting and managing GPU and TPU JobSets on GKE.
+- [Cluster Director Export Guide](https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/docs/cluster-director.md): Exporting Compute Engine and Slurm deployments to Cluster Director (enabled by default; opt out via `export_to_cluster_director: false` or `--export-to-cluster-director=false`).
+- [Advanced GKE Infrastructure Features](https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/docs/gke-advanced-features.md): Dynamic TPU slicing, Pathways, Multi-Tier Checkpointing (MTC), and NAP.
+- [Google Cloud ML Diagnostics Guide](https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/docs/ml-diagnostics.md): Prerequisites, daemon setup (`enable_ml_diagnostics_daemon`), IAM, and profiling across GKE, Slurm, and standalone VMs.
+- [GPU Support Guide](https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/docs/gpu-support.md): GPU machine types, drivers, and RDMA networking.
+- [Network Storage Guide](https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/docs/network_storage.md): Managed Lustre, Filestore, Cloud Storage FUSE, and NetApp Volumes.
 
 ## All Official & Community Blueprints
 

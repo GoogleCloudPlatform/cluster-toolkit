@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -65,6 +66,7 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 	origHome := initUserHomeDir
 	origLookPath := initLookPath
 	origExecPath := initExecPath
+	origGOOS := initGOOS
 	origWD, err := os.Getwd()
 	c.Assert(err, IsNil)
 
@@ -72,6 +74,7 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 	initUserHomeDir = func() (string, error) { return homeDir, nil }
 	initLookPath = func(file string) (string, error) { return filepath.Join(prefix, "bin", file), nil }
 	initExecPath = func() string { return "gcluster" }
+	initGOOS = "linux"
 	c.Assert(os.Chdir(projectDir), IsNil)
 
 	initFlags.skills = "project"
@@ -83,6 +86,7 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 		initUserHomeDir = origHome
 		initLookPath = origLookPath
 		initExecPath = origExecPath
+		initGOOS = origGOOS
 		initFlags.skills = "project"
 		initFlags.force = false
 		initFlags.appendInstructions = false
@@ -305,7 +309,10 @@ func (s *MySuite) TestInitWarnsOnTemporaryUvxOrMissingPath(c *C) {
 	initLookPath = func(file string) (string, error) { return "", os.ErrNotExist }
 	out, err := runInitForTest(c)
 	c.Assert(err, IsNil)
-	c.Check(out, Matches, "(?s).*WARNING:.*uv tool install.*")
+	// A persistent (non-cache) binary that isn't on PATH gets a PATH hint;
+	// TestInitWarnsOnDefaultEphemeralCachePaths covers the uvx/pipx cache hint.
+	c.Check(out, Matches, "(?s).*WARNING:.*export PATH=.*")
+	c.Check(strings.Contains(out, "uv tool install"), Equals, false)
 }
 
 func (s *MySuite) TestInitRejectsInvalidSkillsScope(c *C) {
@@ -607,6 +614,117 @@ func (s *MySuite) TestInitWarnsOnDefaultEphemeralCachePaths(c *C) {
 	var mismatchBuf bytes.Buffer
 	warnIfEphemeralInstall(&mismatchBuf, venvBin)
 	c.Check(strings.Contains(mismatchBuf.String(), "WARNING:"), Equals, true)
+}
+
+func (s *MySuite) TestInitWarnSuggestsPathForPersistentBinaryOffPath(c *C) {
+	_, _, _, restore := setupInitEnv(c)
+	defer restore()
+
+	bundleDir := c.MkDir()
+	bundleBin := filepath.Join(bundleDir, "gcluster")
+	c.Assert(os.WriteFile(bundleBin, []byte("bundle"), 0o755), IsNil)
+	gclusterExecutable = func() string { return bundleBin }
+
+	// Release bundle run by full path with no gcluster on PATH.
+	initGOOS = "linux"
+	initLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	var notOnPath bytes.Buffer
+	warnIfEphemeralInstall(&notOnPath, bundleBin)
+	c.Check(strings.Contains(notOnPath.String(), "WARNING:"), Equals, true)
+	c.Check(strings.Contains(notOnPath.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", posixExpectedPath(bundleDir))), Equals, true)
+	c.Check(strings.Contains(notOnPath.String(), "uv tool install"), Equals, false)
+	c.Check(strings.Contains(notOnPath.String(), "pip install"), Equals, false)
+
+	// A different gcluster on PATH also gets the PATH hint for the running binary's folder.
+	otherBin := filepath.Join(c.MkDir(), "gcluster")
+	c.Assert(os.WriteFile(otherBin, []byte("other"), 0o755), IsNil)
+	initLookPath = func(string) (string, error) { return otherBin, nil }
+	var mismatch bytes.Buffer
+	warnIfEphemeralInstall(&mismatch, bundleBin)
+	c.Check(strings.Contains(mismatch.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", posixExpectedPath(bundleDir))), Equals, true)
+	c.Check(strings.Contains(mismatch.String(), "uv tool install"), Equals, false)
+
+	// Windows gets a PowerShell Path hint instead of export.
+	initGOOS = "windows"
+	initLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	var win bytes.Buffer
+	warnIfEphemeralInstall(&win, "gcluster.exe")
+	c.Check(strings.Contains(win.String(), fmt.Sprintf("$env:Path = \"%s;$env:Path\"", bundleDir)), Equals, true)
+	c.Check(strings.Contains(win.String(), "export PATH"), Equals, false)
+	c.Check(strings.Contains(win.String(), "pip install"), Equals, false)
+
+	// A relative executable path is turned into an absolute PATH entry.
+	initGOOS = "linux"
+	gclusterExecutable = func() string { return filepath.Join("bin", "gcluster") }
+	initLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	absBin, err := filepath.Abs("bin")
+	c.Assert(err, IsNil)
+	var rel bytes.Buffer
+	warnIfEphemeralInstall(&rel, "bin/gcluster")
+	c.Check(strings.Contains(rel.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", posixExpectedPath(absBin))), Equals, true)
+	c.Check(strings.Contains(rel.String(), "export PATH=\"bin:"), Equals, false)
+
+	// Ephemeral uv cache paths keep the persistent-install hint even when PATH matches.
+	initGOOS = "linux"
+	uvBin := "/home/alice/.cache/uv/archive-v0/deadbeef/bin/gcluster"
+	gclusterExecutable = func() string { return uvBin }
+	initLookPath = func(string) (string, error) { return uvBin, nil }
+	var uv bytes.Buffer
+	warnIfEphemeralInstall(&uv, "gcluster")
+	c.Check(strings.Contains(uv.String(), "uv tool install google-cloud-cluster-toolkit"), Equals, true)
+	c.Check(strings.Contains(uv.String(), "export PATH"), Equals, false)
+}
+
+func (s *MySuite) TestInitWarnHandlesSymlinkedToolBinAndVenv(c *C) {
+	_, _, _, restore := setupInitEnv(c)
+	defer restore()
+
+	venvDir := filepath.Join(c.MkDir(), ".venv")
+	venvBinDir := filepath.Join(venvDir, "bin")
+	venvBin := filepath.Join(venvBinDir, "gcluster")
+	c.Assert(os.MkdirAll(venvBinDir, 0o755), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(venvDir, "pyvenv.cfg"), []byte("home = /usr/bin\n"), 0o644), IsNil)
+	c.Assert(os.WriteFile(venvBin, []byte("venv"), 0o755), IsNil)
+
+	gclusterExecutable = func() string { return venvBin }
+	initLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+
+	// Unactivated project venv falls back to persistent-install hint instead of
+	// recommending adding .venv/bin to PATH.
+	var venvOut bytes.Buffer
+	warnIfEphemeralInstall(&venvOut, venvBin)
+	c.Check(strings.Contains(venvOut.String(), "uv tool install google-cloud-cluster-toolkit"), Equals, true)
+	c.Check(strings.Contains(venvOut.String(), "unactivated venv"), Equals, true)
+	c.Check(strings.Contains(venvOut.String(), "export PATH"), Equals, false)
+
+	// Double-quote metacharacters are escaped per shell, and paths with newlines
+	// fall back instead of emitting a multi-line command.
+	initGOOS = "linux"
+	c.Check(addToPathHint(`/tmp/my$dir`), Equals, `  export PATH="/tmp/my\$dir:$PATH"`)
+	initGOOS = "windows"
+	c.Check(addToPathHint(`C:\my$dir`), Equals, "  $env:Path = \"C:\\my`$dir;$env:Path\"   # PowerShell; or add the folder to your user Path environment variable")
+	initGOOS = "linux"
+	c.Check(persistentBinaryDir("/tmp/bad\ndir/gcluster", ""), Equals, "")
+
+	// Symlinked entrypoint (e.g. ~/.local/bin/gcluster -> uv/pipx tool venv)
+	// recommends the symlink's folder rather than the internal venv bin/.
+	localBinDir := filepath.Join(c.MkDir(), ".local", "bin")
+	localBin := filepath.Join(localBinDir, "gcluster")
+	c.Assert(os.MkdirAll(localBinDir, 0o755), IsNil)
+	if err := os.Symlink(venvBin, localBin); err != nil {
+		c.Skip("symlinks not supported: " + err.Error())
+	}
+	var linkOut bytes.Buffer
+	warnIfEphemeralInstall(&linkOut, localBin)
+	c.Check(strings.Contains(linkOut.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", posixExpectedPath(localBinDir))), Equals, true)
+	c.Check(strings.Contains(linkOut.String(), posixExpectedPath(venvBinDir)), Equals, false)
+	c.Check(strings.Contains(linkOut.String(), "uv tool install"), Equals, false)
+}
+
+// posixExpectedPath escapes host backslashes the same way addToPathHint does
+// when initGOOS is pinned to "linux" on a Windows test runner.
+func posixExpectedPath(p string) string {
+	return strings.ReplaceAll(p, `\`, `\\`)
 }
 
 func (s *MySuite) TestInitSourceCheckoutRequiresToolkitModule(c *C) {

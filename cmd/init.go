@@ -56,6 +56,7 @@ var (
 	initUserHomeDir = os.UserHomeDir
 	initLookPath    = exec.LookPath
 	initExecPath    = execPath
+	initGOOS        = runtime.GOOS
 
 	ephemeralInstallPathMarkers = []string{
 		"/.cache/uv/",
@@ -1348,11 +1349,65 @@ func warnIfEphemeralInstall(w io.Writer, binCmd string) {
 	if !isEphemeral && isSameBinaryOnPath(exeRaw) {
 		return
 	}
+	if !isEphemeral {
+		if dir := persistentBinaryDir(exeRaw, binCmd); dir != "" {
+			// A persistent binary (e.g. an extracted release bundle, source
+			// build, or symlinked ~/.local/bin entrypoint) run by full path:
+			// putting its folder on PATH is enough.
+			writef(w,
+				"\nWARNING: '%s' isn't on PATH (or another gcluster comes first on PATH), so coding agents may not be able to run it across turns.\n"+
+					"Add its folder to PATH (and to your shell profile to keep it):\n%s\n",
+				binCmd, addToPathHint(dir))
+			return
+		}
+	}
 	installHint := "  uv tool install google-cloud-cluster-toolkit   # or: pipx install google-cloud-cluster-toolkit"
-	fmt.Fprintf(w,
-		"\nWARNING: '%s' does not appear to be persistently installed on PATH (e.g. run via temporary uvx or an unactivated venv).\n"+
+	writef(w,
+		"\nWARNING: '%s' does not appear to be persistently installed on PATH (e.g. run via temporary uvx, pipx run, or an unactivated venv).\n"+
 			"Install persistently so coding agents can run gcluster across turns:\n%s\n",
 		binCmd, installHint)
+}
+
+// persistentBinaryDir returns the absolute folder to suggest adding to PATH for
+// a persistent binary, or "" when the binary lives inside a Python virtual
+// environment (pyvenv.cfg) whose bin/ folder shouldn't be added to PATH.
+// When binCmd contains a path separator and resolves to the same file as exeRaw
+// (for example ~/.local/bin/gcluster symlinked into a uv/pipx tool venv), the
+// symlink's folder is preferred over the internal venv bin/.
+func persistentBinaryDir(exeRaw, binCmd string) string {
+	if exeRaw == "" {
+		return ""
+	}
+	target := exeRaw
+	if strings.ContainsAny(binCmd, `/\`) {
+		if binInfo, err := os.Stat(binCmd); err == nil {
+			if exeInfo, err := os.Stat(exeRaw); err == nil && os.SameFile(binInfo, exeInfo) {
+				target = binCmd
+			}
+		}
+	}
+	dir := filepath.Dir(target)
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	dir = abs
+	if strings.ContainsAny(dir, "\r\n") || hasFile(filepath.Join(filepath.Dir(dir), "pyvenv.cfg")) {
+		return ""
+	}
+	return dir
+}
+
+// addToPathHint returns a shell command that prepends dir to PATH for the
+// current OS, escaping double-quote metacharacters so special characters in dir
+// do not break or expand when copy-pasted.
+func addToPathHint(dir string) string {
+	if initGOOS == "windows" {
+		escaped := strings.NewReplacer("`", "``", "\"", "`\"", "$", "`$").Replace(dir)
+		return fmt.Sprintf("  $env:Path = \"%s;$env:Path\"   # PowerShell; or add the folder to your user Path environment variable", escaped)
+	}
+	escaped := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "$", "\\$", "`", "\\`").Replace(dir)
+	return fmt.Sprintf("  export PATH=\"%s:$PATH\"", escaped)
 }
 
 func isSameBinaryOnPath(exePath string) bool {

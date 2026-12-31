@@ -263,7 +263,8 @@ EXCLUDED_CMD_NAMES: dict[str, set[str]] = {
         "gcluster",
         "show-id",  # gcluster telemetry show-id
     },
-    "cmd/job": {"set", "show"},  # gcluster job config set|show
+    # gcluster job config set|show|unset are documented on the gcluster-job-config page.
+    "cmd/job": {"set", "show", "unset"},
 }
 
 
@@ -354,7 +355,10 @@ def extract_cli_subcommands(
     """Extracts user-facing CLI subcommand names from Use: fields in a cmd directory."""
     full_dir = os.path.join(repo_root, cmd_rel_dir)
     commands: set[str] = set()
-    excluded = EXCLUDED_CMD_NAMES.get(os.path.normpath(cmd_rel_dir), set())
+    # Normalize to forward slashes so the lookup matches EXCLUDED_CMD_NAMES keys
+    # on Windows, where os.path.normpath returns backslashes.
+    excluded_key = os.path.normpath(cmd_rel_dir).replace("\\", "/")
+    excluded = EXCLUDED_CMD_NAMES.get(excluded_key, set())
     if not os.path.isdir(full_dir):
         return commands
     go_files: list[str] = []
