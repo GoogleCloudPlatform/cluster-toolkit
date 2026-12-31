@@ -35,9 +35,6 @@ func extractCIDRValue(val cty.Value, objectKey string, allowNull bool, path conf
 	if val.IsNull() {
 		return cty.NullVal(cty.String), nil
 	}
-	if val.Type() == cty.String {
-		return val, nil
-	}
 	if val.Type().IsObjectType() {
 		if !val.Type().HasAttribute(objectKey) {
 			if !allowNull {

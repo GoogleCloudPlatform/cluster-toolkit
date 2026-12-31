@@ -195,6 +195,7 @@ locals {
         display_name = raw.display_name
         cidrs        = distinct(compact([for c in try(split(",", raw.cidr_block), []) : trimspace(c)]))
       }
+      if raw != null
       ] : [
       for idx, cidr in net.cidrs : {
         cidr_block   = cidr
