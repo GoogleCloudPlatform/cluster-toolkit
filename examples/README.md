@@ -2042,7 +2042,7 @@ This example shows how TPU 7x cluster can be created and be used to run a job th
 
 ### [gke-rl-tpu] ![core-badge] ![experimental-badge]
 
-This blueprint creates a GKE cluster for distributed reinforcement learning (RL) on Cloud TPU, with separate TPU node pools and Kueue quotas for the trainer and rollout workers, and a shared CPU node pool for the orchestrator and Pathways head. For more information, see this [README](gke-rl-tpu/README.md).
+This blueprint creates a GKE cluster for distributed reinforcement learning (RL) on Cloud TPU, with separate TPU node pools and Kueue quotas for the trainer and rollout workers, and a shared CPU node pool for the orchestrator and Pathways head. It can also install Agent Sandbox, which runs rollout code in separate pods on dedicated CPU node pools. For more information, see this [README](gke-rl-tpu/README.md).
 
 [gke-rl-tpu]: ../examples/gke-rl-tpu
 

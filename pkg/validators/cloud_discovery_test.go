@@ -24,66 +24,55 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-func TestIsDisabledNodePool(t *testing.T) {
-	zero, one := cty.NumberIntVal(0), cty.NumberIntVal(1)
-	for name, tc := range map[string]struct {
-		settings map[string]cty.Value
-		want     bool
-	}{
-		"both zero":         {map[string]cty.Value{"num_node_pools": zero, "num_slices": zero}, true},
-		"one node pool":     {map[string]cty.Value{"num_node_pools": one, "num_slices": zero}, false},
-		"one slice":         {map[string]cty.Value{"num_node_pools": zero, "num_slices": one}, false},
-		"num_slices unset":  {map[string]cty.Value{"num_node_pools": zero}, false}, // Defaults to 1.
-		"num_slices null":   {map[string]cty.Value{"num_node_pools": zero, "num_slices": cty.NullVal(cty.Number)}, false},
-		"unknown count":     {map[string]cty.Value{"num_node_pools": cty.UnknownVal(cty.Number), "num_slices": zero}, false},
-		"not a node pool":   {map[string]cty.Value{"machine_type": cty.StringVal("n2-standard-2")}, false},
-		"non-numeric count": {map[string]cty.Value{"num_node_pools": cty.StringVal("none"), "num_slices": zero}, false},
+// With Agent Sandbox off, its node pools must not fail a zone that lacks their machine or disk types.
+func TestZoneChecksSkipDisabledSandboxPools(t *testing.T) {
+	for suffix, tc := range map[string]struct{ sandbox, other string }{
+		"machine_type": {"n4-", "tpu7x-standard-4t"},
+		"disk_type":    {"sandbox-disk", "hyperdisk-balanced"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			m := config.Module{Settings: config.NewDict(tc.settings)}
-			if got := isDisabledNodePool(config.Blueprint{}, &m); got != tc.want {
-				t.Errorf("isDisabledNodePool = %v, want %v", got, tc.want)
-			}
-		})
+		for name, enabled := range map[string]bool{"disabled": false, "enabled": true} {
+			t.Run(suffix+"_"+name, func(t *testing.T) {
+				bp, _, err := config.NewBlueprint("../../examples/gke-rl-tpu/gke-rl-tpu.yaml")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for k, v := range map[string]string{
+					"zone": "test-zone", "pathways_cpu_node_pool_machine_type": "n2-highmem-80",
+					"sandbox_controller_disk_type": "sandbox-disk", "sandbox_worker_disk_type": "sandbox-disk",
+				} {
+					bp.Vars = bp.Vars.With(k, cty.StringVal(v))
+				}
+				bp.Vars = bp.Vars.With("enable_agent_sandbox", cty.BoolVal(enabled))
+
+				checked := map[string]bool{}
+				err = validateSettingsInModules(bp, "test-zone", "demo-proj", suffix, suffix, "test_"+suffix+"_in_zone",
+					func(_, value, _ string) error {
+						checked[value] = true
+						if strings.HasPrefix(value, tc.sandbox) {
+							return errors.New("not available")
+						}
+						return nil
+					})
+				if !checked[tc.other] {
+					t.Errorf("the other node pools were not checked, got %v", checked)
+				}
+				checkSandboxPoolErrors(t, err, enabled)
+			})
+		}
 	}
 }
 
-// With Agent Sandbox off, its node pools must not fail a zone that has no N4 machines.
-func TestZoneChecksSkipDisabledSandboxPools(t *testing.T) {
-	for name, enabled := range map[string]bool{"disabled": false, "enabled": true} {
-		t.Run(name, func(t *testing.T) {
-			bp, _, err := config.NewBlueprint("../../examples/gke-rl-tpu/gke-rl-tpu.yaml")
-			if err != nil {
-				t.Fatal(err)
-			}
-			bp.Vars = bp.Vars.
-				With("zone", cty.StringVal("zone-without-n4")).
-				With("pathways_cpu_node_pool_machine_type", cty.StringVal("n2-highmem-80")).
-				With("enable_agent_sandbox", cty.BoolVal(enabled))
-
-			checked := map[string]bool{}
-			err = validateSettingsInModules(bp, "zone-without-n4", "demo-proj", "machine_type", "machine type", "test_machine_type_in_zone",
-				func(_, machineType, _ string) error {
-					checked[machineType] = true
-					if strings.HasPrefix(machineType, "n4-") {
-						return errors.New("not available")
-					}
-					return nil
-				})
-			if !checked["tpu7x-standard-4t"] {
-				t.Error("the TPU node pools were not checked")
-			}
-			if !enabled {
-				if err != nil {
-					t.Errorf("disabled sandbox pools were checked: %v", err)
-				}
-				return
-			}
-			for _, pool := range []string{"sandbox-controller-pool", "sandbox-worker-pool"} {
-				if err == nil || !strings.Contains(err.Error(), pool) {
-					t.Errorf("want an error for %s, got %v", pool, err)
-				}
-			}
-		})
+func checkSandboxPoolErrors(t *testing.T, err error, enabled bool) {
+	t.Helper()
+	if !enabled {
+		if err != nil {
+			t.Errorf("disabled sandbox pools were checked: %v", err)
+		}
+		return
+	}
+	for _, pool := range []string{"sandbox-controller-pool", "sandbox-worker-pool"} {
+		if err == nil || !strings.Contains(err.Error(), pool) {
+			t.Errorf("want an error for %s, got %v", pool, err)
+		}
 	}
 }

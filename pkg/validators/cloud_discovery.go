@@ -187,21 +187,6 @@ func checkResourceInZones(projectID string, zones []string, globalZone, resource
 	return true, nil
 }
 
-// isDisabledNodePool reports whether m creates no node pools: gke-node-pool creates
-// max(num_node_pools, num_slices) of them, so both must be known to be 0.
-func isDisabledNodePool(bp config.Blueprint, m *config.Module) bool {
-	for _, key := range []string{"num_node_pools", "num_slices"} {
-		v := evalUnmarked(bp, m.Settings.Get(key))
-		if v == cty.NilVal || v.IsNull() || !v.IsKnown() {
-			return false
-		}
-		if n, err := float64FromVal(v); err != nil || n != 0 {
-			return false
-		}
-	}
-	return true
-}
-
 // validateSettingsInModules  walks through every module in the blueprint,
 // identifies settings that match a specific suffix (e.g., "machine_type"),
 // and validates them against the zones where that module is allowed to reside.
@@ -213,7 +198,7 @@ func validateSettingsInModules(blueprint config.Blueprint, globalZone, projectID
 	var aborted bool
 
 	blueprint.WalkModulesSafe(func(path config.ModulePath, module *config.Module) {
-		if aborted || isDisabledNodePool(blueprint, module) {
+		if aborted || config.IsDisabledNodePool(blueprint, module) {
 			return
 		}
 

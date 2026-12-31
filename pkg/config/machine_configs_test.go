@@ -20,10 +20,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"hpc-toolkit/pkg/sourcereader"
 
 	"github.com/zclconf/go-cty/cty"
 	compute "google.golang.org/api/compute/v1"
@@ -200,6 +203,72 @@ func TestGetMachineConfigJSON_EmptyParams(t *testing.T) {
 	}
 	if len(out.CPUs) != 0 || len(out.GPUs) != 0 || len(out.TPUs) != 0 {
 		t.Errorf("expected empty config, got %+v", out)
+	}
+}
+
+func TestIsDisabledNodePool(t *testing.T) {
+	zero, one := cty.NumberIntVal(0), cty.NumberIntVal(1)
+	for name, tc := range map[string]struct {
+		settings map[string]cty.Value
+		want     bool
+	}{
+		"both zero":         {map[string]cty.Value{"num_node_pools": zero, "num_slices": zero}, true},
+		"one node pool":     {map[string]cty.Value{"num_node_pools": one, "num_slices": zero}, false},
+		"one slice":         {map[string]cty.Value{"num_node_pools": zero, "num_slices": one}, false},
+		"num_slices unset":  {map[string]cty.Value{"num_node_pools": zero}, false}, // Defaults to 1.
+		"num_slices null":   {map[string]cty.Value{"num_node_pools": zero, "num_slices": cty.NullVal(cty.Number)}, false},
+		"unknown count":     {map[string]cty.Value{"num_node_pools": cty.UnknownVal(cty.Number), "num_slices": zero}, false},
+		"not a node pool":   {map[string]cty.Value{"machine_type": cty.StringVal("n2-standard-2")}, false},
+		"non-numeric count": {map[string]cty.Value{"num_node_pools": cty.StringVal("none"), "num_slices": zero}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := Module{Settings: NewDict(tc.settings)}
+			if got := IsDisabledNodePool(Blueprint{}, &m); got != tc.want {
+				t.Errorf("IsDisabledNodePool = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Expansion looks up machine types before the validators run, so it must skip disabled pools too.
+func TestExpandSkipsDisabledNodePools(t *testing.T) {
+	origLookup, origFS := getMachineType, sourcereader.ModuleFS
+	t.Cleanup(func() { getMachineType, sourcereader.ModuleFS = origLookup, origFS })
+	sourcereader.ModuleFS = os.DirFS("../..").(sourcereader.BaseFS)
+	t.Setenv("GHPC_MOCK_MACHINE_CONFIG", "")
+
+	for name, enabled := range map[string]bool{"disabled": false, "enabled": true} {
+		t.Run(name, func(t *testing.T) {
+			var tpuChecked atomic.Bool
+			getMachineType = func(_, _, mt string) (*compute.MachineType, error) {
+				if strings.HasPrefix(mt, "n4-") {
+					return nil, fmt.Errorf("%s is not available", mt)
+				}
+				if mt == "tpu7x-standard-4t" {
+					tpuChecked.Store(true)
+				}
+				return &compute.MachineType{Name: mt, GuestCpus: 8, MemoryMb: 1024}, nil
+			}
+			bp, _, err := NewBlueprint("../../examples/gke-rl-tpu/gke-rl-tpu.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range map[string]string{
+				"project_id": "p", "region": "us-west4", "zone": "us-west4-a", "authorized_cidr": "10.0.0.0/32",
+				"pathways_cpu_node_pool_machine_type": "n2-highmem-80",
+			} {
+				bp.Vars = bp.Vars.With(k, cty.StringVal(v))
+			}
+			bp.Vars = bp.Vars.With("enable_agent_sandbox", cty.BoolVal(enabled))
+
+			err = bp.Expand()
+			if !enabled && (err != nil || !tpuChecked.Load()) {
+				t.Errorf("err = %v, TPU machine type looked up = %v, want nil and true", err, tpuChecked.Load())
+			}
+			if enabled && (err == nil || !strings.Contains(err.Error(), "n4-")) {
+				t.Errorf("want an error for the N4 machine types, got %v", err)
+			}
+		})
 	}
 }
 

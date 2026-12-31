@@ -17,6 +17,7 @@ package tests
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -146,18 +147,19 @@ func buildStringListCty(s []string, isNull bool) cty.Value {
 	return cty.ListVal(vals)
 }
 
+var agentSandboxTolerationType = cty.Object(map[string]cty.Type{
+	"key":      cty.String,
+	"operator": cty.String,
+	"value":    cty.String,
+	"effect":   cty.String,
+})
+
 func buildTolerationsListCty(tols []nvidiaDRAToleration, isNull bool) cty.Value {
-	tolObjType := cty.Object(map[string]cty.Type{
-		"key":      cty.String,
-		"operator": cty.String,
-		"value":    cty.String,
-		"effect":   cty.String,
-	})
 	if isNull {
-		return cty.NullVal(cty.List(tolObjType))
+		return cty.NullVal(cty.List(agentSandboxTolerationType))
 	}
 	if len(tols) == 0 {
-		return cty.ListValEmpty(tolObjType)
+		return cty.ListValEmpty(agentSandboxTolerationType)
 	}
 	elems := make([]cty.Value, len(tols))
 	for i, tol := range tols {
@@ -172,12 +174,6 @@ func buildTolerationsListCty(tols []nvidiaDRAToleration, isNull bool) cty.Value 
 }
 
 func buildAgentSandboxVarValue(in agentSandboxEvalInput) cty.Value {
-	tolListType := cty.List(cty.Object(map[string]cty.Type{
-		"key":      cty.String,
-		"operator": cty.String,
-		"value":    cty.String,
-		"effect":   cty.String,
-	}))
 	objType := cty.Object(map[string]cty.Type{
 		"install":             cty.Bool,
 		"version":             cty.String,
@@ -186,7 +182,7 @@ func buildAgentSandboxVarValue(in agentSandboxEvalInput) cty.Value {
 		"controller_cpu":      cty.String,
 		"controller_memory":   cty.String,
 		"node_selector":       cty.Map(cty.String),
-		"tolerations":         tolListType,
+		"tolerations":         cty.List(agentSandboxTolerationType),
 		"extra_args":          cty.List(cty.String),
 		"manifest_url":        cty.String,
 		"dependencies":        cty.List(cty.String),
@@ -232,22 +228,19 @@ func agentSandboxEvalFunctions() map[string]function.Function {
 
 func evalAgentSandboxHCL(t *testing.T, parsed agentSandboxParsedHCL, in agentSandboxEvalInput) (agentSandboxEvalResult, []string) {
 	t.Helper()
-	agentSandboxVar := buildAgentSandboxVarValue(in)
-	systemNodePoolID := in.systemNodePoolID
-	upstreamManifest := in.upstreamManifest
 	localMap := map[string]cty.Value{}
 	ctx := &hcl.EvalContext{
 		Functions: agentSandboxEvalFunctions(),
 		Variables: map[string]cty.Value{
 			"var": cty.ObjectVal(map[string]cty.Value{
-				"agent_sandbox":       agentSandboxVar,
-				"system_node_pool_id": optStringVal(systemNodePoolID),
+				"agent_sandbox":       buildAgentSandboxVarValue(in),
+				"system_node_pool_id": optStringVal(in.systemNodePoolID),
 			}),
 			"data": cty.ObjectVal(map[string]cty.Value{
 				"http": cty.ObjectVal(map[string]cty.Value{
 					"agent_sandbox_manifest": cty.TupleVal([]cty.Value{
 						cty.ObjectVal(map[string]cty.Value{
-							"response_body": cty.StringVal(upstreamManifest),
+							"response_body": cty.StringVal(in.upstreamManifest),
 						}),
 					}),
 				}),
@@ -340,6 +333,11 @@ func TestKubectlApplyAgentSandboxDefaults(t *testing.T) {
 	if res.httpCount != 1 || res.modCount != 1 {
 		t.Fatalf("counts = (http:%d, mod:%d), want (1, 1)", res.httpCount, res.modCount)
 	}
+	checkAgentSandboxDefaults(t, res)
+}
+
+func checkAgentSandboxDefaults(t *testing.T, res agentSandboxEvalResult) {
+	t.Helper()
 	wantURL := "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.15/sandbox-with-extensions.yaml"
 	if res.httpURL != wantURL {
 		t.Errorf("httpURL = %q, want %q", res.httpURL, wantURL)
@@ -347,30 +345,17 @@ func TestKubectlApplyAgentSandboxDefaults(t *testing.T) {
 	if len(res.dependencies) != 0 {
 		t.Errorf("dependencies = %#v, want empty", res.dependencies)
 	}
-
-	cfg := parseAgentSandboxConfigValues(t, res)
-	if cfg["replicas"] != nil {
-		t.Errorf("replicas = %#v, want null to keep the upstream value", cfg["replicas"])
+	want := map[string]any{
+		"replicas": nil, // Keeps the upstream value.
+		"tolerations": []any{map[string]any{
+			"key": "components.gke.io/gke-managed-components", "operator": "Equal", "value": "true", "effect": "NoSchedule",
+		}},
+		"nodeSelector": map[string]any{},
+		"resources":    map[string]any{},
+		"extraArgs":    []any{},
 	}
-	wantTols := []any{
-		map[string]any{
-			"key":      "components.gke.io/gke-managed-components",
-			"operator": "Equal",
-			"value":    "true",
-			"effect":   "NoSchedule",
-		},
-	}
-	if !reflect.DeepEqual(cfg["tolerations"], wantTols) {
-		t.Errorf("tolerations = %#v, want %#v", cfg["tolerations"], wantTols)
-	}
-	if !reflect.DeepEqual(cfg["nodeSelector"], map[string]any{}) {
-		t.Errorf("nodeSelector = %#v, want empty map", cfg["nodeSelector"])
-	}
-	if !reflect.DeepEqual(cfg["resources"], map[string]any{}) {
-		t.Errorf("resources = %#v, want empty map", cfg["resources"])
-	}
-	if !reflect.DeepEqual(cfg["extraArgs"], []any{}) {
-		t.Errorf("extraArgs = %#v, want empty list", cfg["extraArgs"])
+	if cfg := parseAgentSandboxConfigValues(t, res); !reflect.DeepEqual(cfg, want) {
+		t.Errorf("config values = %#v, want %#v", cfg, want)
 	}
 }
 
@@ -677,13 +662,7 @@ func TestKubectlApplyAgentSandboxEnabledNullFields(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("unexpected validation errors: %v", errs)
 	}
-	cfg := parseAgentSandboxConfigValues(t, res)
-	if !reflect.DeepEqual(cfg["nodeSelector"], map[string]any{}) || !reflect.DeepEqual(cfg["extraArgs"], []any{}) {
-		t.Errorf("nodeSelector = %#v, extraArgs = %#v, want both empty", cfg["nodeSelector"], cfg["extraArgs"])
-	}
-	if len(res.dependencies) != 0 {
-		t.Errorf("dependencies = %#v, want empty", res.dependencies)
-	}
+	checkAgentSandboxDefaults(t, res)
 
 	res, errs = evalAgentSandboxHCL(t, parsed, agentSandboxEvalInput{
 		install:     boolPtr(true),
@@ -698,6 +677,43 @@ func TestKubectlApplyAgentSandboxEnabledNullFields(t *testing.T) {
 	}
 }
 
+func TestKubectlApplyAgentSandboxDownloadAndOrdering(t *testing.T) {
+	main := parseHCLFile(t, filepath.Join(kubectlApplyModuleDir, "main.tf"))
+	outputs := parseHCLFile(t, filepath.Join(kubectlApplyModuleDir, "outputs.tf"))
+
+	var rules []validationRule
+	for _, b := range main.Blocks {
+		if b.Type == "data" && slices.Equal(b.Labels, []string{"http", "agent_sandbox_manifest"}) {
+			rules = collectValidationRules(b.Body, "postcondition")
+		}
+	}
+	for status, want := range map[int64]string{200: "", 404: "HTTP 404"} {
+		ctx := &hcl.EvalContext{Variables: map[string]cty.Value{"self": cty.ObjectVal(map[string]cty.Value{
+			"status_code": cty.NumberIntVal(status), "url": cty.StringVal("https://example.com/sandbox.yaml"),
+		})}}
+		got := strings.Join(evalNvidiaDRAValidations(t, ctx, rules), "; ")
+		if (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("status %d: postcondition errors = %q, want %q", status, got, want)
+		}
+	}
+
+	// Kueue must ignore the sandbox namespace before the controller starts, and later modules need the CRDs.
+	for want, expr := range map[string]hcl.Expression{
+		"module.configure_kueue":       findBlockAttribute(t, main.Blocks, "module", "depends_on", "install_agent_sandbox"),
+		"module.install_agent_sandbox": findBlockAttribute(t, outputs.Blocks, "output", "depends_on", "k8s_prerequisites_ready"),
+	} {
+		var refs []string
+		for _, tr := range expr.Variables() {
+			if attr, ok := tr[1].(hcl.TraverseAttr); ok {
+				refs = append(refs, tr.RootName()+"."+attr.Name)
+			}
+		}
+		if !slices.Contains(refs, want) {
+			t.Errorf("depends_on = %v, want it to contain %s", refs, want)
+		}
+	}
+}
+
 // agentSandboxTemplateFuncs covers the Helm functions that the chart uses.
 func agentSandboxTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
@@ -706,16 +722,16 @@ func agentSandboxTemplateFuncs() template.FuncMap {
 		"regexMatch": func(re, s string) bool { return regexp.MustCompile(re).MatchString(s) },
 		"trim":       strings.TrimSpace,
 		"kindIs":     func(kind string, v any) bool { return kind == "invalid" && v == nil },
-		"int": func(v any) int {
+		"int": func(v any) (int, error) {
 			switch n := v.(type) {
 			case int:
-				return n
+				return n, nil
 			case int64:
-				return int(n)
+				return int(n), nil
 			case float64:
-				return int(n)
+				return int(n), nil
 			default:
-				panic("unsupported int conversion")
+				return 0, fmt.Errorf("unsupported int conversion from %T", v)
 			}
 		},
 		"set":    func(m map[string]any, k string, v any) map[string]any { m[k] = v; return m },
@@ -747,6 +763,29 @@ func agentSandboxTemplateFuncs() template.FuncMap {
 	}
 }
 
+// decodeYAMLDocs returns the objects of a multi-document YAML string by "Kind/name".
+func decodeYAMLDocs(t *testing.T, raw string) map[string]map[string]any {
+	t.Helper()
+	docs := map[string]map[string]any{}
+	for dec := yaml.NewDecoder(strings.NewReader(raw)); ; {
+		var m map[string]any
+		if err := dec.Decode(&m); errors.Is(err, io.EOF) {
+			return docs
+		} else if err != nil {
+			t.Fatalf("invalid YAML: %v", err)
+		}
+		if len(m) == 0 {
+			continue
+		}
+		meta, _ := m["metadata"].(map[string]any)
+		key := fmt.Sprintf("%v/%v", m["kind"], meta["name"])
+		if docs[key] != nil {
+			t.Fatalf("duplicate object %s", key)
+		}
+		docs[key] = m
+	}
+}
+
 func renderAgentSandboxChart(t *testing.T, overrides map[string]any) (map[string]map[string]any, error) {
 	t.Helper()
 	chartDir := filepath.Join(kubectlApplyModuleDir, "agent-sandbox-chart")
@@ -758,7 +797,7 @@ func renderAgentSandboxChart(t *testing.T, overrides map[string]any) (map[string
 	if err := yaml.Unmarshal(raw, &values); err != nil {
 		t.Fatal(err)
 	}
-	maps.Copy(values, overrides)
+	deepMergeMaps(values, overrides)
 	src, err := os.ReadFile(filepath.Join(chartDir, "templates", "manifests.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -768,19 +807,7 @@ func renderAgentSandboxChart(t *testing.T, overrides map[string]any) (map[string
 	if err := tmpl.Execute(&buf, map[string]any{"Values": values}); err != nil {
 		return nil, err
 	}
-	byKind := map[string]map[string]any{}
-	for dec := yaml.NewDecoder(&buf); ; {
-		var m map[string]any
-		if err := dec.Decode(&m); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			t.Fatalf("rendered invalid YAML: %v", err)
-		}
-		if kind, ok := m["kind"].(string); ok {
-			byKind[kind] = m
-		}
-	}
-	return byKind, nil
+	return decodeYAMLDocs(t, buf.String()), nil
 }
 
 func findHelmDependencyAnchorBlock(t *testing.T) *hclsyntax.Block {
@@ -790,7 +817,7 @@ func findHelmDependencyAnchorBlock(t *testing.T) *hclsyntax.Block {
 			continue
 		}
 		for _, dyn := range b.Body.Blocks {
-			if dyn.Type == "dynamic" && slices.Equal(dyn.Labels, []string{"set"}) {
+			if dyn.Type == "dynamic" && slices.Equal(dyn.Labels, []string{"set"}) && len(dyn.Body.Blocks) > 0 {
 				if name, _ := dyn.Body.Blocks[0].Body.Attributes["name"].Expr.Value(nil); name.IsKnown() && name.RawEquals(cty.StringVal("tf_dependency_anchor")) {
 					return dyn
 				}
@@ -821,6 +848,20 @@ func TestHelmInstallDependencyAnchor(t *testing.T) {
 	assertRawEquals(t, "tf_dependency_anchor", evalWith(deps, dyn.Body.Blocks[0].Body.Attributes["value"].Expr), cty.StringVal("system;sandbox-controller"))
 }
 
+// renderAgentSandboxModule renders the chart with the values that the module passes for in.
+func renderAgentSandboxModule(t *testing.T, in agentSandboxEvalInput) map[string]map[string]any {
+	t.Helper()
+	res, errs := evalAgentSandboxHCL(t, readKubectlApplyAgentSandboxHCL(t), in)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected HCL validation errors: %v", errs)
+	}
+	docs, err := renderAgentSandboxChart(t, simulateHelmValuesMerge(t, res.valuesYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return docs
+}
+
 func TestAgentSandboxChartRender(t *testing.T) {
 	const upstream = `apiVersion: v1
 kind: Namespace
@@ -849,7 +890,7 @@ spec:
           requests: {cpu: "1", memory: 1Gi}
 `
 	replicas := 2.0
-	hclRes, errs := evalAgentSandboxHCL(t, readKubectlApplyAgentSandboxHCL(t), agentSandboxEvalInput{
+	docs := renderAgentSandboxModule(t, agentSandboxEvalInput{
 		install:          boolPtr(true),
 		replicas:         &replicas,
 		controllerCPU:    strPtr("2"),
@@ -858,17 +899,10 @@ spec:
 		extraArgs:        []string{"--test-arg"},
 		upstreamManifest: strings.ReplaceAll(upstream, "\n", "\r\n"),
 	})
-	if len(errs) > 0 {
-		t.Fatalf("unexpected HCL validation errors: %v", errs)
-	}
-	docs, err := renderAgentSandboxChart(t, simulateHelmValuesMerge(t, hclRes.valuesYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if docs["Namespace"] != nil || docs["Service"] == nil {
+	if docs["Namespace/agent-sandbox-system"] != nil || docs["Service/agent-sandbox-controller"] == nil {
 		t.Errorf("want Service kept and Namespace dropped, got %#v", docs)
 	}
-	spec := docs["Deployment"]["spec"].(map[string]any)
+	spec := docs["Deployment/agent-sandbox-controller"]["spec"].(map[string]any)
 	pod := spec["template"].(map[string]any)["spec"].(map[string]any)
 	container := pod["containers"].([]any)[0].(map[string]any)
 	for name, tc := range map[string]struct{ got, want any }{
@@ -883,11 +917,8 @@ spec:
 		}
 	}
 
-	docs, err = renderAgentSandboxChart(t, map[string]any{"upstreamManifest": upstream})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := docs["Deployment"]["spec"].(map[string]any)["replicas"]; got != 1 {
+	docs = renderAgentSandboxModule(t, agentSandboxEvalInput{install: boolPtr(true), upstreamManifest: upstream})
+	if got := docs["Deployment/agent-sandbox-controller"]["spec"].(map[string]any)["replicas"]; got != 1 {
 		t.Errorf("null replicas should keep the upstream value 1, got %#v", got)
 	}
 

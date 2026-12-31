@@ -30,6 +30,7 @@ import (
 	"hpc-toolkit/pkg/hardware"
 
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 	compute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/googleapi"
 )
@@ -108,7 +109,35 @@ func extractProject(m *Module, bp Blueprint) string {
 	return ""
 }
 
+// IsDisabledNodePool reports whether m creates no node pools: gke-node-pool creates
+// max(num_node_pools, num_slices) of them, so both must be known to be 0.
+func IsDisabledNodePool(bp Blueprint, m *Module) bool {
+	for _, key := range []string{"num_node_pools", "num_slices"} {
+		raw := m.Settings.Get(key)
+		if raw == cty.NilVal {
+			return false
+		}
+		v, ok := attemptEvalModuleInput(raw, bp)
+		if !ok || v == cty.NilVal {
+			return false
+		}
+		v, _ = v.Unmark()
+		if v.IsNull() || !v.IsKnown() {
+			return false
+		}
+		if n, err := convert.Convert(v, cty.Number); err != nil || !n.RawEquals(cty.Zero) {
+			return false
+		}
+	}
+	return true
+}
+
+// extractMachineParams returns empty values for a disabled node pool, so that its machine type
+// isn't looked up in a zone that may not have it.
 func extractMachineParams(m *Module, bp Blueprint) (string, string, string) {
+	if IsDisabledNodePool(bp, m) {
+		return "", "", ""
+	}
 	machineType := extractStringSetting(m, bp, "machine_type")
 	zone := extractZone(m, bp)
 	project := extractProject(m, bp)

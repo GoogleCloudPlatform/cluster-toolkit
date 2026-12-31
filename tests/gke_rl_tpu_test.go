@@ -28,6 +28,7 @@ import (
 	"hpc-toolkit/pkg/validators"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
@@ -78,12 +79,33 @@ func expandGKERLTPU(t *testing.T, overrides map[string]cty.Value) (config.Bluepr
 	return bp, validators.Execute(bp)
 }
 
-func TestGKERLTPUExpand(t *testing.T) {
+func setUpGKERLTPUTest(t *testing.T) {
+	t.Helper()
 	origFS := sourcereader.ModuleFS
 	sourcereader.ModuleFS = repoModuleFS{os.DirFS("..").(sourcereader.BaseFS)}
 	t.Cleanup(func() { sourcereader.ModuleFS = origFS })
 	t.Setenv("GHPC_MOCK_MACHINE_CONFIG", `{"tpus":{"tpu7x-standard-4t":{"count":4}},"cpus":{"tpu7x-standard-4t":{"count":192}}}`)
 	t.Setenv("GCLUSTER_AIR_GAPPED", "true")
+}
+
+// writeGKERLTPUDeployment writes the deployment folder and returns the path, variables and
+// blocks of its Terraform root module.
+func writeGKERLTPUDeployment(t *testing.T, bp config.Blueprint) (string, map[string]cty.Value, hclsyntax.Blocks) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "gke-rl-tpu")
+	if err := modulewriter.WriteDeployment(bp, dir); err != nil {
+		t.Fatalf("WriteDeployment: %v", err)
+	}
+	primary := filepath.Join(dir, "primary")
+	vars := map[string]cty.Value{}
+	for name, attr := range parseHCLFile(t, filepath.Join(primary, "terraform.tfvars")).Attributes {
+		vars[name] = evalExpr(t, attr.Expr, nil)
+	}
+	return primary, vars, parseHCLFile(t, filepath.Join(primary, "main.tf")).Blocks
+}
+
+func TestGKERLTPUExpand(t *testing.T) {
+	setUpGKERLTPUTest(t)
 
 	for topology, wantNodes := range map[string]int64{"2x2x1": 1, "2x2x2": 2} {
 		wantPolicy := "trainer-policy-id"
@@ -120,15 +142,7 @@ func TestGKERLTPUExpand(t *testing.T) {
 // which covers staged files and the expressions that use module outputs.
 func checkGKERLTPUDeployment(t *testing.T, bp config.Blueprint, wantNodes int64, wantPolicy string) {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "gke-rl-tpu")
-	if err := modulewriter.WriteDeployment(bp, dir); err != nil {
-		t.Fatalf("WriteDeployment: %v", err)
-	}
-	primary := filepath.Join(dir, "primary")
-	vars := map[string]cty.Value{}
-	for name, attr := range parseHCLFile(t, filepath.Join(primary, "terraform.tfvars")).Attributes {
-		vars[name] = evalExpr(t, attr.Expr, nil)
-	}
+	primary, vars, blocks := writeGKERLTPUDeployment(t, bp)
 	policy := func(name string) cty.Value {
 		return cty.ObjectVal(map[string]cty.Value{"placement_policy": cty.ObjectVal(map[string]cty.Value{"name": cty.StringVal(name)})})
 	}
@@ -144,7 +158,6 @@ func checkGKERLTPUDeployment(t *testing.T, bp config.Blueprint, wantNodes int64,
 			"trainer-pool": pool(1), "rollout-pool": pool(2 * wantNodes),
 		}),
 	}}
-	blocks := parseHCLFile(t, filepath.Join(primary, "main.tf")).Blocks
 	eval := func(module, setting string) cty.Value {
 		return evalExpr(t, findBlockAttribute(t, blocks, "module", setting, module), ctx)
 	}
