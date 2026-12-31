@@ -130,11 +130,14 @@ main() {
 		exit 1
 	fi
 
+	local -r output_dir="/tmp/goog_gpu_bug_reports"
+	mkdir -p "${output_dir}"
+
 	local -a common_args=(
 		--rm --name "${CONTAINER_NAME}"
 		--privileged --network=host --uts=host --pid=host
 		-e SYSTEMD_IGNORE_CHROOT=1
-		-v /tmp:/tmp -v /dev:/dev -v /run:/run
+		-v "${output_dir}:${output_dir}" -v /dev:/dev -v /run:/run
 	)
 	# Host paths that are mounted at the same path if they exist. A ":ro" suffix
 	# mounts the path read-only.

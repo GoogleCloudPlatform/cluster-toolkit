@@ -310,7 +310,7 @@ directory mounts:
       --runtime=nvidia \
       -e NVIDIA_VISIBLE_DEVICES=all \
       -e SYSTEMD_IGNORE_CHROOT=1 \
-      --volume /tmp:/tmp \
+      --volume /tmp/goog_gpu_bug_reports:/tmp/goog_gpu_bug_reports \
       --volume /dev:/dev \
       --volume /run:/run \
       $(PATH="$PATH:/var/lib/nvidia/bin"; for t in nvidia-bug-report.sh nvidia-networking-bug-report.py nv-fabricmanager; do p=$(command -v "$t") && echo "--volume $p:$p:ro"; done) \
@@ -337,7 +337,7 @@ directory mounts:
       --pull=always \
       --privileged --network=host --uts=host --pid=host \
       -e SYSTEMD_IGNORE_CHROOT=1 \
-      --volume /tmp:/tmp \
+      --volume /tmp/goog_gpu_bug_reports:/tmp/goog_gpu_bug_reports \
       --volume /dev:/dev \
       --volume /run:/run \
       --volume /usr:/host_usr:ro \

@@ -80,6 +80,7 @@ IMEX_LOG_FILE_NAME = "nvidia_imex.log"
 IBV_DEVINFO_FILE_NAME = "ibv_devinfo.txt"
 NVIDIA_SMI_TOPO_FILE_NAME = "nvidia_smi_topo.txt"
 BUG_REPORT_ARCHIVE_PREFIX = "goog_gpu_bug_report"
+BUG_REPORT_OUTPUT_DIR = "/tmp/goog_gpu_bug_reports"
 
 
 # Pinned fallback, used when the host has no signed kernel module bundle to
@@ -89,6 +90,15 @@ MFT_DEFAULT_BUILD_VERSION = "169"
 MFT_DOWNLOAD_URL_PREFIX = "https://www.mellanox.com/downloads/MFT/"
 MFT_FILENAME_PREFIX = "mft"
 MFT_FILENAME_SUFFIX = "deb.tgz"
+MFT_STAGING_PARENT_DIR = "/var/tmp"
+MFT_ARCHIVE_SHA256 = immutabledict.immutabledict({
+    "mft-4.33.0-169-x86_64-deb.tgz": (
+        "f4f451cca39b17d176591e39edfa34c16af90b51e613d5e2fbffa356687fd7c6"
+    ),
+    "mft-4.33.0-169-arm64-deb.tgz": (
+        "cc5da785d8b25a0d3a2e062b3c6c18c1ef702c3149ada934823f102980cd76b9"
+    ),
+})
 MELLANOX_VENDOR_ID = "15b3"
 MFT_KERNEL_MODULES_NAME = "mft_kernel_modules"
 MFT_KERNEL_MODULES_GCS_NAMING_PATTERN = "mft-kernel-modules-*.tgz"
