@@ -1112,8 +1112,8 @@ def _sync_maintenance(lkp, reservations) -> List[Any]:
 
 
 def test_sync_maintenance_reservation_uses_utc(local_tz_controller):
-    # 01:30 local, which happens twice when DST ends
-    lkp = _maintenance_lookup("2026-11-01T09:30:00+00:00")
+    # 09:30 UTC is 01:30 local, which happens twice when DST ends
+    lkp = _maintenance_lookup("2026-11-01T01:30:00-08:00")
 
     calls = _sync_maintenance(lkp, [])
 
