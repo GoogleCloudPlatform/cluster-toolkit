@@ -1931,7 +1931,7 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             "django.db": _module(
                 "django.db",
                 transaction=types.SimpleNamespace(
-                    atomic=lambda: contextlib.nullcontext()
+                    atomic=contextlib.nullcontext
                 ),
             ),
             "django.http": _module(

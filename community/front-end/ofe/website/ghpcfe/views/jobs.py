@@ -43,6 +43,9 @@ logger = logging.getLogger(__name__)
 
 _QUOTA_ROUNDING_TOLERANCE = Decimal("0.005")
 _JOB_COST_QUANT = Decimal("0.001")
+_JOB_ALREADY_SUBMITTED_ERROR = (
+    "Job has already been submitted and cannot be started again."
+)
 
 
 def _check_user_quota(user, job_cost, exclude_job_cost=Decimal(0)):
@@ -587,14 +590,9 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                 raise PermissionDenied()
 
             if job.status != "n":
-                error_message = (
-                    "Job has already been submitted and cannot be started "
-                    "again."
-                )
+                error_message = _JOB_ALREADY_SUBMITTED_ERROR
             else:
-                job_cost = (
-                    job.job_cost if job.job_cost is not None else Decimal(0)
-                )
+                job_cost = job.job_cost or Decimal(0)
                 error_message = _check_user_quota(
                     user, job_cost, exclude_job_cost=job_cost
                 )
@@ -617,10 +615,7 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                     pk=pk, user=request.user, status="n"
                 ).update(status="p")
                 if not updated:
-                    error_message = (
-                        "Job has already been submitted and cannot be started "
-                        "again."
-                    )
+                    error_message = _JOB_ALREADY_SUBMITTED_ERROR
                 else:
                     job.status = "p"
 
@@ -633,11 +628,9 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
         # Determine whether this is a containerjob
         try:
             container_job = job.containerjob
-            is_container_job = True
             logger.info("Found containerjob row for pk=%s", pk)
         except ContainerJob.DoesNotExist:
             container_job = None
-            is_container_job = False
             logger.info("No container row for pk=%s; normal job", pk)
 
         cluster_id = job.cluster_id
@@ -670,7 +663,7 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
             message_data["gpus_per_node"] = job.partition.GPU_per_node
 
         # Container fields
-        if is_container_job:
+        if container_job is not None:
             container_payload = container_job.get_container_payload()
             logger.debug(
                 "Job is container-based. Container payload: %s",

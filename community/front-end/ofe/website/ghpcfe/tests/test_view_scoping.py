@@ -305,7 +305,6 @@ class JobViewsScopingTests(unittest.TestCase):
         self.cluster_filter_result = _StubQuerySet(["c1"], exists_val=True)
         self.cluster_filter_calls = []
         self.atomic_depth = 0
-        self.atomic_entries = 0
         self.lock_order = []
         self.locked_users = {}
         self.job_update_return = 1
@@ -313,7 +312,6 @@ class JobViewsScopingTests(unittest.TestCase):
 
         @contextlib.contextmanager
         def _fake_atomic():
-            self.atomic_entries += 1
             self.atomic_depth += 1
             try:
                 yield
