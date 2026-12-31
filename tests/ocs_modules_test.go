@@ -196,6 +196,12 @@ func TestOCSVariableValidations(t *testing.T) {
 		{ocsQmasterDir, "enable_oslogin",
 			[]cty.Value{cty.StringVal("ENABLE"), cty.StringVal("DISABLE"), cty.StringVal("INHERIT")},
 			[]cty.Value{cty.StringVal("true"), null}},
+		{ocsQmasterDir, "instance_image",
+			ocsInstanceImagesAccepted(),
+			ocsInstanceImagesRejected()},
+		{ocsExecdDir, "instance_image",
+			ocsInstanceImagesAccepted(),
+			ocsInstanceImagesRejected()},
 	}
 	for _, tc := range cases {
 		for _, value := range tc.accept {
@@ -206,6 +212,89 @@ func TestOCSVariableValidations(t *testing.T) {
 		for _, value := range tc.reject {
 			if ocsValidate(t, tc.dir, tc.name, value) {
 				t.Errorf("%s: %s = %#v must be rejected", filepath.Base(tc.dir), tc.name, value)
+			}
+		}
+	}
+}
+
+func ocsInstanceImage(project, family cty.Value) cty.Value {
+	return cty.ObjectVal(map[string]cty.Value{
+		"project": project,
+		"family":  family,
+	})
+}
+
+func ocsInstanceImagesAccepted() []cty.Value {
+	return []cty.Value{
+		ocsInstanceImage(cty.StringVal("rocky-linux-cloud"), cty.StringVal("rocky-linux-9-optimized-gcp")),
+		ocsInstanceImage(cty.StringVal("my-project-123"), cty.StringVal("rhel-9")),
+		ocsInstanceImage(cty.StringVal("google.com:my-project"), cty.StringVal("custom-ocs-9")),
+		ocsInstanceImage(cty.StringVal("123456789012"), cty.StringVal("a")),
+	}
+}
+
+func ocsInstanceImagesRejected() []cty.Value {
+	nullStr := cty.NullVal(cty.String)
+	imgType := cty.Object(map[string]cty.Type{"project": cty.String, "family": cty.String})
+	return []cty.Value{
+		cty.NullVal(imgType),
+		ocsInstanceImage(nullStr, cty.StringVal("rocky-linux-9-optimized-gcp")),
+		ocsInstanceImage(cty.StringVal("rocky-linux-cloud"), nullStr),
+		ocsInstanceImage(cty.StringVal(""), cty.StringVal("rocky-linux-9-optimized-gcp")),
+		ocsInstanceImage(cty.StringVal("rocky-linux-cloud"), cty.StringVal("")),
+		ocsInstanceImage(cty.StringVal("projects/rocky-linux-cloud"), cty.StringVal("rocky-linux-9-optimized-gcp")),
+		ocsInstanceImage(cty.StringVal("rocky-linux-cloud"), cty.StringVal("family/rocky-linux-9-optimized-gcp")),
+		ocsInstanceImage(cty.StringVal("rocky-linux-cloud"), cty.StringVal("rocky-linux-cloud/rocky-linux-9-optimized-gcp")),
+		ocsInstanceImage(cty.StringVal("Rocky-Linux-Cloud"), cty.StringVal("rocky-linux-9-optimized-gcp")),
+		ocsInstanceImage(cty.StringVal("-bad-project"), cty.StringVal("rocky-linux-9-optimized-gcp")),
+		ocsInstanceImage(cty.StringVal("bad-project-"), cty.StringVal("rocky-linux-9-optimized-gcp")),
+		ocsInstanceImage(cty.StringVal("rocky-linux-cloud"), cty.StringVal("Rocky-9")),
+		ocsInstanceImage(cty.StringVal("rocky-linux-cloud"), cty.StringVal("9-rocky")),
+		ocsInstanceImage(cty.StringVal("rocky-linux-cloud"), cty.StringVal("rocky_9")),
+		ocsInstanceImage(cty.StringVal("rocky-linux-cloud"), cty.StringVal("rocky-")),
+		ocsInstanceImage(cty.StringVal("rocky-linux-cloud"), cty.StringVal("a"+strings.Repeat("b", 63))),
+	}
+}
+
+func ocsFindResourceBody(t *testing.T, body *hclsyntax.Body, resourceType, resourceName string) *hclsyntax.Body {
+	t.Helper()
+	for _, b := range body.Blocks {
+		if b.Type == "resource" && len(b.Labels) == 2 && b.Labels[0] == resourceType && b.Labels[1] == resourceName {
+			return b.Body
+		}
+	}
+	t.Fatalf("missing resource %s.%s", resourceType, resourceName)
+	return nil
+}
+
+// Both modules must pass an explicit GCE image-family relative resource URI so
+// the Terraform Google provider skips client-side image lookups (VPC-SC/IAM
+// safe) and never resolves an image of the same name instead of the family.
+func TestOCSInstanceImageUsesFamilyResourceURI(t *testing.T) {
+	specs := []struct {
+		dir, resourceType, resourceName, blockType, attr string
+	}{
+		{ocsExecdDir, "google_compute_instance_template", "execd", "disk", "source_image"},
+		{ocsQmasterDir, "google_compute_instance", "qmaster", "initialize_params", "image"},
+	}
+	inputs := []struct {
+		project, family string
+	}{
+		{"rocky-linux-cloud", "rocky-linux-9-optimized-gcp"},
+		{"google.com:hpc-images", "custom-rocky-9"},
+	}
+	for _, spec := range specs {
+		body := parseHCLFile(t, filepath.Join(spec.dir, "main.tf"))
+		resBody := ocsFindResourceBody(t, body, spec.resourceType, spec.resourceName)
+		expr := findBlockAttribute(t, flattenBlocks(resBody), spec.blockType, spec.attr)
+		for _, in := range inputs {
+			ctx := ocsEvalContext(map[string]cty.Value{
+				"instance_image": ocsInstanceImage(cty.StringVal(in.project), cty.StringVal(in.family)),
+			})
+			got := evalExpr(t, expr, ctx).AsString()
+			want := fmt.Sprintf("projects/%s/global/images/family/%s", in.project, in.family)
+			if got != want {
+				t.Errorf("%s %s.%s = %q, want %q", filepath.Base(spec.dir), spec.blockType, spec.attr, got, want)
 			}
 		}
 	}
