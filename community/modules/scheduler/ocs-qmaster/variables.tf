@@ -200,6 +200,16 @@ variable "instance_image" {
     family  = "rocky-linux-9-optimized-gcp"
     project = "rocky-linux-cloud"
   }
+
+  validation {
+    condition     = can(regex("^(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?:)?([0-9]{1,19}|[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)$", var.instance_image.project))
+    error_message = "instance_image.project must be a GCP project ID or number, without a \"projects/\" prefix."
+  }
+
+  validation {
+    condition     = can(regex("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", var.instance_image.family))
+    error_message = "instance_image.family must be a GCE image family name (1-63 lowercase letters, digits, or '-', starting with a letter and ending with a letter or digit), without a \"family/\" prefix."
+  }
 }
 
 variable "service_account_email" {

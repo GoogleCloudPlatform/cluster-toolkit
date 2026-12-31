@@ -125,7 +125,7 @@ resource "google_compute_instance" "qmaster" {
     initialize_params {
       # No labels on the disk: changing them would replace the disk, which
       # holds the spool directory of the qmaster.
-      image = "${var.instance_image.project}/${var.instance_image.family}"
+      image = "projects/${var.instance_image.project}/global/images/family/${var.instance_image.family}"
       size  = var.disk_size_gb
       type  = "pd-balanced"
     }

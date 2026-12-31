@@ -105,7 +105,7 @@ resource "google_compute_instance_template" "execd" {
   labels       = local.labels
 
   disk {
-    source_image = "${var.instance_image.project}/${var.instance_image.family}"
+    source_image = "projects/${var.instance_image.project}/global/images/family/${var.instance_image.family}"
     disk_size_gb = var.disk_size_gb
     disk_type    = "pd-balanced"
     boot         = true
