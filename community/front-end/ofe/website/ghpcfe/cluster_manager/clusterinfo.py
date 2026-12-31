@@ -255,8 +255,10 @@ class ClusterInfo:
                 and registry.use_upstream_credentials
             ):
                 if registry.repo_password:
-                    registry.secret_id = utils.store_registry_password_secret(
-                        self.cluster, registry, registry.repo_password
+                    registry.secret_id, _ = (
+                        utils.store_registry_password_secret(
+                            self.cluster, registry, registry.repo_password
+                        )
                     )
                     registry.repo_password = ""
                     update_fields.extend(["secret_id", "repo_password"])
@@ -798,6 +800,25 @@ class ClusterInfo:
         if not updated_registry_ids:
             logger.warning("No ContainerRegistry entries were updated with repository or secret information.")
 
+    def _cleanup_unused_registry_secrets(self):
+        """Remove OFE-managed secrets no longer referenced by active registries."""
+        use_containers = getattr(self.cluster, "use_containers", False)
+        for registry in ContainerRegistry.objects.filter(cluster=self.cluster):
+            if not utils.is_ofe_managed_registry_secret(registry.secret_id):
+                continue
+            needs_secret = (
+                use_containers
+                and registry.status != "d"
+                and registry.repo_mode == "REMOTE_REPOSITORY"
+                and registry.use_upstream_credentials
+            )
+            if not needs_secret:
+                utils.delete_registry_password_secret(
+                    self.cluster, registry.secret_id
+                )
+                registry.secret_id = ""
+                registry.save(update_fields=["secret_id"])
+
     def _apply_terraform(self):
         terraform_dir = self.get_terraform_dir()
 
@@ -823,6 +844,7 @@ class ClusterInfo:
 
             # Extract and save Artifact Registry repository and secret information (if any)
             self.extract_and_update_registry_info(state)
+            self._cleanup_unused_registry_secrets()
 
             # Apply Perms to the service accounts
             try:
@@ -924,12 +946,17 @@ class ClusterInfo:
             # Sweep any that carry this cluster's Slurm label.
             self._sweep_orphaned_compute_nodes()
 
-            # Mark Container Registry objects as deleted
+            # Mark Container Registry objects as deleted and clean up managed secrets
             registries = ContainerRegistry.objects.filter(cluster=self.cluster)
             registry_count = 0
             for registry in registries:
+                if utils.is_ofe_managed_registry_secret(registry.secret_id):
+                    utils.delete_registry_password_secret(
+                        self.cluster, registry.secret_id
+                    )
+                    registry.secret_id = ""
                 registry.status = "d"
-                registry.save(update_fields=["status"])
+                registry.save(update_fields=["status", "secret_id"])
                 registry_count += 1
 
             controller_sa = (

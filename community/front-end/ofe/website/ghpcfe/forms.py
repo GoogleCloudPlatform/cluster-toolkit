@@ -30,6 +30,7 @@ from crispy_forms.bootstrap import InlineCheckboxes
 
 from .cluster_manager import cloud_info
 from .cluster_manager import image as image_manager
+from .cluster_manager import utils
 from .cluster_manager import validate_credential
 from .views.view_utils import RegistryDataHelper
 
@@ -1394,9 +1395,9 @@ class ContainerRegistryForm(forms.ModelForm):
                         "repo_username is required when using upstream credentials."
                     )
 
-            has_existing_secret = bool(
+            has_existing_secret = utils.is_ofe_managed_registry_secret(
                 getattr(self.instance, "secret_id", None)
-            )
+            ) or bool(getattr(self.instance, "repo_password", None))
             if (
                 cleaned_data.get("use_upstream_credentials")
                 and not cleaned_data.get("repo_password")

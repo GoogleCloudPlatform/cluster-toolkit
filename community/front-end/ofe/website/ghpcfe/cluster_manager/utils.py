@@ -915,6 +915,9 @@ def copy_file(source_file, destination_file):
 
 OFE_REGISTRY_SECRET_PREFIX = "ofe-reg-"
 _SECRET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,255}\Z")
+_OFE_SECRET_VERSION_RE = re.compile(
+    r"^projects/[A-Za-z0-9._:-]+/secrets/ofe-reg-[A-Za-z0-9_-]+/versions/[0-9]+\Z"
+)
 
 
 def is_ofe_managed_registry_secret(secret_id):
@@ -961,15 +964,38 @@ def delete_registry_password_secret(cluster, secret_id):
         )
 
 
+def destroy_registry_password_secret_version(cluster, version_name):
+    """Best-effort destroy of a specific OFE-managed Secret Manager version."""
+    if not isinstance(version_name, str) or not _OFE_SECRET_VERSION_RE.fullmatch(
+        version_name
+    ):
+        return
+    try:
+        sm_client, _ = _registry_secret_client(cluster)
+        sm_client.destroy_secret_version(name=version_name)
+    except Exception as err:  # pylint: disable=broad-except
+        logger.warning(
+            "Failed to destroy Secret Manager secret version %s: %s",
+            version_name,
+            err,
+        )
+
+
 def store_registry_password_secret(cluster, registry, password):
     """Store a container registry upstream password in GCP Secret Manager.
 
     Reuses ``registry.secret_id`` when it is an existing OFE-managed secret
-    (adding a new version); otherwise creates a new OFE-managed secret and
-    returns its secret ID.
+    (adding a new version and recreating the secret if it was deleted out of
+    band); otherwise creates a new OFE-managed secret. Returns
+    ``(secret_id, version_name)``.
     """
     if not password:
         raise ValueError("Registry password must be non-empty.")
+
+    try:
+        from google.api_core.exceptions import NotFound  # pylint: disable=import-outside-toplevel
+    except ImportError:
+        NotFound = ()  # pylint: disable=invalid-name
 
     sm_client, project_id = _registry_secret_client(cluster)
     existing_secret_id = getattr(registry, "secret_id", None)
@@ -990,10 +1016,29 @@ def store_registry_password_secret(cluster, registry, password):
         secret_name = created.name
         created_new = True
     try:
-        sm_client.add_secret_version(
-            parent=secret_name,
-            payload={"data": password.encode("utf-8")},
-        )
+        try:
+            version = sm_client.add_secret_version(
+                parent=secret_name,
+                payload={"data": password.encode("utf-8")},
+            )
+        except Exception as err:
+            if reuse_existing and (
+                (NotFound and isinstance(err, NotFound))
+                or getattr(err, "code", None) == 404
+            ):
+                created = sm_client.create_secret(
+                    parent=f"projects/{project_id}",
+                    secret_id=secret_id,
+                    secret={"replication": {"automatic": {}}},
+                )
+                secret_name = created.name
+                created_new = True
+                version = sm_client.add_secret_version(
+                    parent=secret_name,
+                    payload={"data": password.encode("utf-8")},
+                )
+            else:
+                raise
     except Exception:
         if created_new:
             try:
@@ -1004,4 +1049,4 @@ def store_registry_password_secret(cluster, registry, password):
                     secret_name,
                 )
         raise
-    return secret_id
+    return secret_id, getattr(version, "name", None)

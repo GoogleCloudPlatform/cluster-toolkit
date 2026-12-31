@@ -607,38 +607,58 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         # a DB lock open.
         pending_registry_secrets = {}
         created_registry_secrets = []
+        rotated_registry_versions = []
+        deleted_registry_secrets = []
+
+        def _rollback_pending_secrets():
+            for orphan_id in created_registry_secrets:
+                utils.delete_registry_password_secret(self.object, orphan_id)
+            for version_name in rotated_registry_versions:
+                utils.destroy_registry_password_secret_version(
+                    self.object, version_name
+                )
+
         if container_registry_formset is not None:
             for reg_form in container_registry_formset.forms:
                 reg_data = getattr(reg_form, "cleaned_data", None)
                 if not reg_data or reg_data.get("DELETE", False):
                     continue
-                raw_password = reg_data.get("repo_password")
                 if (
                     reg_data.get("repo_mode") == "REMOTE_REPOSITORY"
                     and reg_data.get("use_upstream_credentials")
-                    and raw_password
                 ):
                     had_managed_secret = utils.is_ofe_managed_registry_secret(
                         getattr(reg_form.instance, "secret_id", None)
                     )
+                    raw_password = reg_data.get("repo_password") or (
+                        ""
+                        if had_managed_secret
+                        else getattr(reg_form.instance, "repo_password", "")
+                    )
+                    if not raw_password:
+                        continue
                     try:
-                        secret_id = utils.store_registry_password_secret(
-                            self.object, reg_form.instance, raw_password
+                        secret_id, version_name = (
+                            utils.store_registry_password_secret(
+                                self.object, reg_form.instance, raw_password
+                            )
                         )
                     except Exception as err:
-                        for orphan_id in created_registry_secrets:
-                            utils.delete_registry_password_secret(
-                                self.object, orphan_id
-                            )
+                        _rollback_pending_secrets()
                         form.add_error(
                             None,
-                            "Failed to store registry credentials in "
-                            f"Secret Manager: {err}",
+                            "Failed to store registry credentials in Secret "
+                            f"Manager: {err}. Ensure the Secret Manager API "
+                            "(secretmanager.googleapis.com) is enabled on the "
+                            "target project and the credential's service "
+                            "account has roles/secretmanager.admin.",
                         )
                         return self.form_invalid(form)
                     pending_registry_secrets[reg_form] = secret_id
                     if not had_managed_secret:
                         created_registry_secrets.append(secret_id)
+                    elif version_name:
+                        rotated_registry_versions.append(version_name)
 
         try:
             with transaction.atomic():
@@ -693,6 +713,10 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                     container_registry_formset.instance = self.object
                     regs = container_registry_formset.save(commit=False)
                     for obj in container_registry_formset.deleted_objects:
+                        if utils.is_ofe_managed_registry_secret(
+                            getattr(obj, "secret_id", None)
+                        ):
+                            deleted_registry_secrets.append(obj.secret_id)
                         obj.delete()
                     saved_instance_ids = {id(r) for r in regs}
                     for reg_form, secret_id in pending_registry_secrets.items():
@@ -776,14 +800,17 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                 parts = partitions.save()
 
         except ValidationError as ve:
-            for orphan_id in created_registry_secrets:
-                utils.delete_registry_password_secret(self.object, orphan_id)
+            _rollback_pending_secrets()
             form.add_error(None, ve)
             return self.form_invalid(form)
         except Exception:
-            for orphan_id in created_registry_secrets:
-                utils.delete_registry_password_secret(self.object, orphan_id)
+            _rollback_pending_secrets()
             raise
+
+        for deleted_secret_id in deleted_registry_secrets:
+            utils.delete_registry_password_secret(
+                self.object, deleted_secret_id
+            )
 
         msg = (
             "Provisioning a new cluster. This may take up to 15 minutes."
@@ -836,6 +863,14 @@ class ClusterDeleteView(ClusterAdminRequiredMixin, DeleteView):
         context = super().get_context_data(**kwargs)
         context["navtab"] = "cluster"
         return context
+
+    def form_valid(self, form):
+        for registry in ContainerRegistry.objects.filter(cluster=self.object):
+            if utils.is_ofe_managed_registry_secret(registry.secret_id):
+                utils.delete_registry_password_secret(
+                    self.object, registry.secret_id
+                )
+        return super().form_valid(form)
 
     def get_success_url(self):
         cluster = Cluster.objects.get(pk=self.kwargs["pk"])
