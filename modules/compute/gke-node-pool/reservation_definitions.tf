@@ -91,7 +91,10 @@ locals {
 
 locals {
   # Check if reservation is valid: specific reservations must be verified in all targeted zones
-  is_valid_reservation = (length(local.verified_specific_reservations) > 0 && length(local.verified_specific_reservations) == length(toset(var.zones != null ? var.zones : []))) || !var.is_reservation_active
+  is_valid_reservation = local.input_specific_reservations_count > 0 && (
+    (length(local.verified_specific_reservations) > 0 && length(local.verified_specific_reservations) == length(toset(var.zones != null ? var.zones : []))) ||
+    !var.is_reservation_active
+  )
 
   # Build the list of reservation names when var.is_reservation_active is true
   active_reservation_values = distinct([
