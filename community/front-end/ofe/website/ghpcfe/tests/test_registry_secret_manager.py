@@ -924,18 +924,43 @@ class RegistrySecretManagerTests(unittest.TestCase):
         self.assertIn("secretmanager.googleapis.com", err_msg)
         self.assertIn("roles/secretmanager.admin", err_msg)
 
-        # 4. ClusterDeleteView cleans up OFE-managed secrets before cascade delete
+        # 4. ClusterDeleteView cleans up OFE-managed secrets only after DB delete succeeds
         del_view = views_mod.ClusterDeleteView()
         del_view.object = cluster
         models_mod.ContainerRegistry.objects.filter.return_value = [
             types.SimpleNamespace(secret_id="ofe-reg-del1"),
             types.SimpleNamespace(secret_id="ar-legacy-secret"),
         ]
+        call_order = []
+
+        def _fake_super_delete(self_view, form_arg):
+            call_order.append("db_delete")
+            return types.SimpleNamespace(status="ok", form=form_arg)
+
         with mock.patch.object(
-            utils_mod, "delete_registry_password_secret"
+            _DummyViewBase, "form_valid", _fake_super_delete
+        ), mock.patch.object(
+            utils_mod,
+            "delete_registry_password_secret",
+            side_effect=lambda *args: call_order.append(("secret_delete", args)),
         ) as mock_del:
             del_view.form_valid(mock.MagicMock())
         mock_del.assert_called_once_with(cluster, "ofe-reg-del1")
+        self.assertEqual(
+            call_order,
+            ["db_delete", ("secret_delete", (cluster, "ofe-reg-del1"))],
+        )
+
+        with mock.patch.object(
+            _DummyViewBase,
+            "form_valid",
+            side_effect=RuntimeError("db failure"),
+        ), mock.patch.object(
+            utils_mod, "delete_registry_password_secret"
+        ) as mock_del_fail:
+            with self.assertRaises(RuntimeError):
+                del_view.form_valid(mock.MagicMock())
+        mock_del_fail.assert_not_called()
 
 
 if __name__ == "__main__":

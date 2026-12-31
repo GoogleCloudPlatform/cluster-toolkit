@@ -865,12 +865,17 @@ class ClusterDeleteView(ClusterAdminRequiredMixin, DeleteView):
         return context
 
     def form_valid(self, form):
-        for registry in ContainerRegistry.objects.filter(cluster=self.object):
-            if utils.is_ofe_managed_registry_secret(registry.secret_id):
-                utils.delete_registry_password_secret(
-                    self.object, registry.secret_id
-                )
-        return super().form_valid(form)
+        secret_ids = [
+            registry.secret_id
+            for registry in ContainerRegistry.objects.filter(
+                cluster=self.object
+            )
+            if utils.is_ofe_managed_registry_secret(registry.secret_id)
+        ]
+        response = super().form_valid(form)
+        for secret_id in secret_ids:
+            utils.delete_registry_password_secret(self.object, secret_id)
+        return response
 
     def get_success_url(self):
         cluster = Cluster.objects.get(pk=self.kwargs["pk"])
