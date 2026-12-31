@@ -110,7 +110,7 @@ To re-deploy only the `cluster` group while keeping `cluster-env` (networking an
 ./gcluster destroy <DEPLOYMENT_FOLDER> --only image,image-env
 ```
 
-Manually delete that old Packer VM image only **after** `./gcluster deploy -w --force` succeeds; deleting it beforehand breaks dynamic scale-up and rollback if the redeploy fails partway.
+Switching `vars.instance_image` replaces the controller and login VMs (along with controller-hosted `/opt/apps`) without automatically recreating running compute nodes (including static nodes from `a4x_max_cluster_size`), leaving `/opt/apps` NFS mounts stale on active nodes. Back up anything needed from `/opt/apps` and drain running jobs first, run `./gcluster deploy -d examples/machine-learning/a4x-maxgpu-4g-metal/a4xmax-bm-slurm-deployment.yaml examples/machine-learning/a4x-maxgpu-4g-metal/a4xmax-bm-slurm-blueprint.yaml -w --force`, and then recreate existing compute nodes from the new controller (`sudo $(which scontrol) update nodename=ALL state=power_down_force reason="controller-update"`) and remove any maintenance reservation (see [Move to a different image family](../../../docs/slurm-image-upgrade.md#6-move-to-a-different-image-family)). Manually delete that old Packer VM image only **after** the redeploy succeeds and existing compute nodes have been recreated (static nodes back in `idle` on the new image); deleting it beforehand breaks dynamic scale-up and rollback if the upgrade fails partway.
 
 Selective deployment and teardown for this blueprint (`cluster-env` and `cluster` groups) are documented centrally. See [examples/machine-learning/README.md](../README.md) for full details.
 
