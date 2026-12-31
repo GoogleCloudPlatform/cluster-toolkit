@@ -32,12 +32,12 @@ The blueprint creates:
 
 ## Get Cluster Toolkit
 
-Download a Cluster Toolkit release bundle that includes this version of the blueprint (standard GKE image, RDMA): the first release after v1.110.0. Releases v1.109.0 and v1.110.0 include the earlier custom-image version.
+Download a Cluster Toolkit release bundle that includes this version of the blueprint (standard GKE image, RDMA, GPUDirect Storage): the first release after v1.111.0. Release v1.111.0 omits `enable_gds`, and releases v1.109.0 and v1.110.0 use the earlier custom-image version.
 
 ```bash
 OS=linux        # or mac
 ARCH=amd64      # or arm64
-VERSION=<release_version>   # a release after v1.110.0
+VERSION=<release_version>   # a release after v1.111.0
 curl -LO https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/download/${VERSION}/gcluster_bundle_${OS}_${ARCH}.tgz
 mkdir -p cluster-toolkit
 tar -xzf gcluster_bundle_${OS}_${ARCH}.tgz -C cluster-toolkit
@@ -260,7 +260,7 @@ Use one of these paths instead:
 9. With `enable_gds: true`, GPUDirect Storage (`/dev/nvidia-fs*`) is exposed to unprivileged GPU pods:
 
     ```bash
-    kubectl logs -n kube-system -l k8s-app=nvidia-gpu-device-plugin -c nvidia-gpu-device-plugin --tail=-1 --prefix | grep -i "nvidia-fs"
+    kubectl logs -n kube-system -l k8s-app=nvidia-gpu-device-plugin -c nvidia-gpu-device-plugin --max-log-requests=100 --tail=-1 --prefix | grep -i "nvidia-fs"
     kubectl apply -f examples/gke-a5x-bm/a5x-gds-test.yaml
     kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/a5x-gds-test --timeout=300s
     kubectl logs a5x-gds-test
