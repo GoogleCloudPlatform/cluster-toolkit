@@ -123,6 +123,12 @@ variable "instance_template" {
   type        = string
 }
 
+variable "metadata" {
+  description = "Metadata applied directly to the instances. When null, instance metadata is inherited from the instance template without being managed by Terraform."
+  type        = map(string)
+  default     = null
+}
+
 variable "region" {
   description = "Region where the instances should be created."
   type        = string
