@@ -227,6 +227,34 @@ exit 1
         )
         self.assertEqual(self._sleep_delays(), ["2", "4"])
 
+    def test_caps_exponential_backoff_at_60_seconds(self) -> None:
+        fake_cmd = self.mock_bin / "fake-pip"
+        _write_executable(
+            fake_cmd,
+            f"""#!/bin/sh
+count=0
+if [ -f "{self.attempts_file}" ]; then
+    count=$(cat "{self.attempts_file}")
+fi
+count=$((count + 1))
+echo "${{count}}" > "{self.attempts_file}"
+exit 2
+""",
+        )
+        res = self._run_retry_helper(
+            "/bin/sh",
+            f'pip_install_with_retry "{fake_cmd}"',
+            extra_env={
+                "PIP_INSTALL_MAX_ATTEMPTS": "5",
+                "PIP_INSTALL_RETRY_DELAY": "20",
+            },
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertEqual(
+            self.attempts_file.read_text(encoding="utf-8").strip(), "5"
+        )
+        self.assertEqual(self._sleep_delays(), ["20", "40", "60", "60"])
+
     def test_single_attempt_does_not_sleep(self) -> None:
         fake_cmd = self.mock_bin / "fake-pip"
         _write_executable(fake_cmd, "#!/bin/sh\nexit 2\n")
@@ -280,8 +308,8 @@ exit 1
         usr_bin_dir.mkdir()
         venv_dir = run_dir / "ghpc-venv"
         pip_log = run_dir / "pip.log"
-        build_tools_count = run_dir / "bt.count"
-        ansible_count = run_dir / "ans.count"
+        build_tools_count = run_dir / "build_tools.count"
+        ansible_count = run_dir / "ansible.count"
 
         mock_python = self.mock_bin / "python3"
         _write_executable(

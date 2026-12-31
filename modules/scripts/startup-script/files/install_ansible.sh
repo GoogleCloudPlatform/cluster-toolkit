@@ -160,6 +160,9 @@ pip_install_with_retry() {
 		sleep "${pip_retry_delay}"
 		pip_attempt=$((pip_attempt + 1))
 		pip_retry_delay=$((pip_retry_delay * 2))
+		if [ "${pip_retry_delay}" -gt 60 ]; then
+			pip_retry_delay=60
+		fi
 	done
 }
 
