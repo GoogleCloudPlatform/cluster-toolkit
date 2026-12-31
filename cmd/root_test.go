@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +32,9 @@ import (
 	"hpc-toolkit/cmd/job"
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/sourcereader"
 	"hpc-toolkit/pkg/telemetry"
+	"hpc-toolkit/pkg/validators"
 
 	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/go-git/go-git/v5"
@@ -530,6 +533,135 @@ func TestExpandOrDie_AgentEnvDoesNotChangeLabels(t *testing.T) {
 	labels := bp.Vars.Get("labels").AsValueMap()
 	if _, exists := labels["ghpc_ai_assisted"]; exists {
 		t.Errorf("expected env-only detection not to inject ghpc_ai_assisted into vars.labels, got %v", labels["ghpc_ai_assisted"])
+	}
+}
+
+func TestExpandOrDie_AuthorizedCIDRCSV(t *testing.T) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("failed to determine path to cmd/root_test.go")
+	}
+	t.Chdir(filepath.Join(filepath.Dir(thisFile), ".."))
+	t.Setenv("GHPC_MOCK_MACHINE_CONFIG", `{"gpus": {}, "tpus": {}, "cpus": {}}`)
+	t.Setenv("GHPC_SKIP_BUCKET_CREATION", "true")
+	t.Setenv("GHPC_AI_ASSISTED", "false")
+	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "testuser")
+
+	origLevel := expandFlags.validationLevel
+	origVars := expandFlags.cliVariables
+	origVarsChanged := expandCmd.Flags().Lookup("vars").Changed
+	origSkip := expandFlags.validatorsToSkip
+	origDep := expandFlags.deploymentFile
+	origCtx := expandCmd.Context()
+	origModuleFS := sourcereader.ModuleFS
+	expandCmd.SetContext(t.Context())
+	sourcereader.ModuleFS = os.DirFS(".").(sourcereader.BaseFS)
+	t.Cleanup(func() {
+		expandFlags.validationLevel = origLevel
+		expandFlags.cliVariables = origVars
+		expandCmd.Flags().Lookup("vars").Changed = origVarsChanged
+		expandFlags.validatorsToSkip = origSkip
+		expandFlags.deploymentFile = origDep
+		expandCmd.SetContext(origCtx)
+		sourcereader.ModuleFS = origModuleFS
+	})
+
+	skipCloud := []string{
+		"test_project_exists", "test_apis_enabled", "test_region_exists",
+		"test_zone_exists", "test_zone_in_region", "test_quota_availability",
+		"test_machine_type_in_zone", "test_reservation_exists", "test_disk_type_in_zone",
+		"test_ml_diagnostics_apis",
+	}
+
+	cases := []struct {
+		name        string
+		depYAML     string
+		rawVarsFlag string
+		wantText    string
+		wantErrSub  string
+	}{
+		{
+			name: "csv_via_deployment_file",
+			depYAML: "vars:\n" +
+				"  project_id: invalid-project\n" +
+				"  deployment_name: test-csv-dep\n" +
+				"  authorized_cidr: \"10.0.0.0/8, 192.168.1.0/24\"\n",
+			wantText: "authorized_cidr: 10.0.0.0/8, 192.168.1.0/24",
+		},
+		{
+			name:        "csv_via_cli_vars",
+			rawVarsFlag: `project_id=invalid-project,deployment_name=test-csv-cli,"authorized_cidr=10.0.0.0/8, 192.168.1.0/24"`,
+			wantText:    "authorized_cidr: 10.0.0.0/8, 192.168.1.0/24",
+		},
+		{
+			name: "invalid_csv_rejected_by_metadata_validator",
+			depYAML: "vars:\n" +
+				"  project_id: invalid-project\n" +
+				"  deployment_name: test-invalid-csv\n" +
+				"  authorized_cidr: \"10.0.0.0/8, not-a-cidr\"\n",
+			wantErrSub: "master_authorized_networks.cidr_block",
+		},
+		{
+			name: "unmasked_cidr_rejected_by_metadata_validator",
+			depYAML: "vars:\n" +
+				"  project_id: invalid-project\n" +
+				"  deployment_name: test-unmasked\n" +
+				"  authorized_cidr: \"203.0.113.42/24\"\n",
+			wantErrSub: `use "203.0.113.0/24"`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runAuthorizedCIDRCSVCase(t, skipCloud, tc.depYAML, tc.rawVarsFlag, tc.wantText, tc.wantErrSub)
+		})
+	}
+}
+
+func runAuthorizedCIDRCSVCase(t *testing.T, skipCloud []string, depYAML, rawVarsFlag, wantText, wantErrSub string) {
+	t.Helper()
+	expandFlags.deploymentFile = ""
+	if depYAML != "" {
+		depPath := filepath.Join(t.TempDir(), "deployment.yaml")
+		if err := os.WriteFile(depPath, []byte(depYAML), 0644); err != nil {
+			t.Fatalf("failed to write deployment file: %v", err)
+		}
+		expandFlags.deploymentFile = depPath
+	}
+	expandFlags.validationLevel = "WARNING"
+	expandFlags.cliVariables = nil
+	expandFlags.validatorsToSkip = skipCloud
+	expandCmd.Flags().Lookup("vars").Changed = false
+	if rawVarsFlag != "" {
+		if err := expandCmd.ParseFlags([]string{"--vars", rawVarsFlag}); err != nil {
+			t.Fatalf("failed to parse --vars: %v", err)
+		}
+	}
+
+	bp, _ := expandOrDie(expandCmd, "examples/hpc-gke.yaml")
+	err := validators.Execute(bp)
+	if wantErrSub != "" {
+		if err == nil || !strings.Contains(err.Error(), wantErrSub) {
+			t.Fatalf("expected error containing %q, got: %v", wantErrSub, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+	outPath := filepath.Join(t.TempDir(), "expanded.yaml")
+	if err := bp.Export(outPath); err != nil {
+		t.Fatalf("failed to export expanded blueprint: %v", err)
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("failed to read expanded blueprint: %v", err)
+	}
+	if !bytes.Contains(raw, []byte("cidr_block: ((var.authorized_cidr))")) {
+		t.Fatalf("expected expanded blueprint to wire master_authorized_networks.cidr_block to var.authorized_cidr, got:\n%s", raw)
+	}
+	if !bytes.Contains(raw, []byte(wantText)) {
+		t.Fatalf("expected expanded blueprint to contain %q, got:\n%s", wantText, raw)
 	}
 }
 

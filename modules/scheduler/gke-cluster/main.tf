@@ -184,6 +184,34 @@ locals {
     "",
   ) : try(trimspace(var.region), "")
   high_scale_checkpointing_minimum_version = "1.32.4-gke.1415000"
+
+  # Expand comma-separated CIDRs inside master_authorized_networks[*].cidr_block.
+  # Single-CIDR entries keep their exact display_name to avoid Day-2 diffs;
+  # multi-CIDR entries get -0, -1, ... suffixes. Duplicate CIDRs keep the
+  # first entry's display_name.
+  expanded_master_authorized_networks = flatten([
+    for net in [
+      for raw in coalesce(var.master_authorized_networks, []) : {
+        display_name = raw.display_name
+        cidrs        = distinct(compact([for c in try(split(",", raw.cidr_block), []) : trimspace(c)]))
+      }
+      if raw != null
+      ] : [
+      for idx, cidr in net.cidrs : {
+        cidr_block   = cidr
+        display_name = length(net.cidrs) == 1 || net.display_name == null || net.display_name == "" ? net.display_name : "${net.display_name}-${idx}"
+      }
+    ]
+  ])
+
+  master_authorized_networks_by_cidr = {
+    for n in local.expanded_master_authorized_networks : n.cidr_block => n...
+  }
+
+  master_authorized_networks = [
+    for cidr in distinct([for n in local.expanded_master_authorized_networks : n.cidr_block]) :
+    local.master_authorized_networks_by_cidr[cidr][0]
+  ]
 }
 
 
@@ -267,7 +295,7 @@ resource "google_container_cluster" "gke_cluster" {
   # the master authorized networks even if it's empty.
   master_authorized_networks_config {
     dynamic "cidr_blocks" {
-      for_each = var.master_authorized_networks
+      for_each = local.master_authorized_networks
       content {
         cidr_block   = cidr_blocks.value.cidr_block
         display_name = cidr_blocks.value.display_name

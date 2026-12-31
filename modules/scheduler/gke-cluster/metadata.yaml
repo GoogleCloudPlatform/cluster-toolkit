@@ -53,7 +53,8 @@ ghpc:
     inputs:
       vars: [master_authorized_networks]
       object_key: cidr_block
-    error_message: "Validation failed due to invalid CIDR IP address in 'master_authorized_networks.cidr_block'. All values must be in CIDR format (e.g. 1.2.3.4/32)."
+      split_comma: true
+    error_message: "Validation failed due to invalid CIDR IP address in 'master_authorized_networks.cidr_block'. Each entry must be a non-empty canonical CIDR or comma-separated list of canonical CIDRs (e.g. 1.2.3.4/32 or 1.2.3.4/32, 10.20.0.0/16)."
   - validator: cidr
     inputs:
       vars: [master_ipv4_cidr_block]

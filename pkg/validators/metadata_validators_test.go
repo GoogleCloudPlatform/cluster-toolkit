@@ -2554,6 +2554,137 @@ func TestCIDRValidator(t *testing.T) {
 	})
 }
 
+func TestCIDRValidator_SplitCommaAndCanonical(t *testing.T) {
+	validator := &CIDRValidator{}
+	ruleWith := func(inputs map[string]interface{}) modulereader.ValidationRule {
+		return modulereader.ValidationRule{
+			Validator:    "cidr",
+			ErrorMessage: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
+			Inputs:       inputs,
+		}
+	}
+	netVal := func(cidr cty.Value) cty.Value {
+		return cty.TupleVal([]cty.Value{
+			cty.ObjectVal(map[string]cty.Value{
+				"display_name": cty.StringVal("kubectl-access-network"),
+				"cidr_block":   cidr,
+			}),
+		})
+	}
+	cases := []struct {
+		name       string
+		setting    string
+		inputs     map[string]interface{}
+		val        cty.Value
+		wantErrSub string
+	}{
+		{
+			name:    "object_key_csv_with_spaces_and_trailing_comma",
+			setting: "master_authorized_networks",
+			inputs:  map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:     netVal(cty.StringVal(" 10.0.0.0/8 , 192.168.1.0/24 , ")),
+		},
+		{
+			name:       "object_key_csv_rejects_bad_entry",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.StringVal("10.0.0.0/8, bad-cidr")),
+			wantErrSub: "canonical CIDRs: invalid CIDR address: bad-cidr",
+		},
+		{
+			name:       "object_key_csv_rejects_blank_csv",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.StringVal(" , ")),
+			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
+		},
+		{
+			name:       "object_key_csv_rejects_null",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.NullVal(cty.String)),
+			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
+		},
+		{
+			name:       "split_comma_false_rejects_csv",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": false},
+			val:        netVal(cty.StringVal("10.0.0.0/8, 192.168.1.0/24")),
+			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs: invalid CIDR address",
+		},
+		{
+			name:       "invalid_non_bool_split_comma",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": "yes"},
+			val:        netVal(cty.StringVal("10.0.0.0/8")),
+			wantErrSub: "split_comma",
+		},
+		{
+			name:    "split_comma_allow_null_accepts_null",
+			setting: "master_authorized_networks",
+			inputs:  map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true, "allow_null": true},
+			val:     netVal(cty.NullVal(cty.String)),
+		},
+		{
+			name:       "split_comma_allow_null_rejects_blank_csv",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true, "allow_null": true},
+			val:        netVal(cty.StringVal(" , ")),
+			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
+		},
+		{
+			name:    "unknown_nested_cidr_is_skipped",
+			setting: "master_authorized_networks",
+			inputs:  map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:     netVal(cty.UnknownVal(cty.DynamicPseudoType)),
+		},
+		{
+			name:       "rejects_unmasked_ipv4_cidr",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.StringVal("203.0.113.42/24")),
+			wantErrSub: `use "203.0.113.0/24"`,
+		},
+		{
+			name:       "rejects_noncanonical_ipv6_cidr",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.StringVal("2001:DB8:0:0::/32")),
+			wantErrSub: `use "2001:db8::/32"`,
+		},
+		{
+			name:       "rejects_leading_zero_prefix_cidr",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true},
+			val:        netVal(cty.StringVal("10.0.0.0/08")),
+			wantErrSub: `use "10.0.0.0/8"`,
+		},
+		{
+			name:       "unkeyed_rule_rejects_object_with_type_error",
+			setting:    "cidr_input",
+			inputs:     map[string]interface{}{"vars": []interface{}{"cidr_input"}, "split_comma": true},
+			val:        cty.ObjectVal(map[string]cty.Value{"cidr_block": cty.StringVal("10.0.0.0/8")}),
+			wantErrSub: "must be a string",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bp := createBaseTestBlueprint()
+			bp.Groups[0].Modules[0].Settings = config.NewDict(map[string]cty.Value{tc.setting: tc.val})
+			err := validator.Validate(bp, bp.Groups[0].Modules[0], ruleWith(tc.inputs), bp.Groups[0], 0)
+			if tc.wantErrSub != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrSub) {
+					t.Fatalf("expected error containing %q, got: %v", tc.wantErrSub, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
 func runModuleRules(bp config.Blueprint, rules []modulereader.ValidationRule) error {
 	mod, grp := bp.Groups[0].Modules[0], bp.Groups[0]
 	for _, r := range rules {
