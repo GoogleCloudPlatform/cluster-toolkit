@@ -309,6 +309,7 @@ class JobViewsScopingTests(unittest.TestCase):
         self.locked_users = {}
         self.job_update_return = 1
         self.job_update_calls = []
+        self.job_update_side_effect = None
 
         @contextlib.contextmanager
         def _fake_atomic():
@@ -330,8 +331,11 @@ class JobViewsScopingTests(unittest.TestCase):
 
         def _job_filter(**filter_kw):
             def _update(**update_kw):
-                self.assertGreater(self.atomic_depth, 0)
+                if update_kw.get("status") == "p":
+                    self.assertGreater(self.atomic_depth, 0)
                 self.job_update_calls.append((filter_kw, update_kw))
+                if self.job_update_side_effect is not None:
+                    return self.job_update_side_effect(filter_kw, update_kw)
                 return self.job_update_return
 
             return types.SimpleNamespace(update=_update)
@@ -691,6 +695,7 @@ class JobViewsScopingTests(unittest.TestCase):
         self.assertEqual(self.lock_order, ["User", "Job"])
         self.assertEqual(self.atomic_depth, 0)
         self.assertEqual(job_obj.status, "n")
+        self.assertEqual(self.job_update_calls, [])
         job_obj.save.assert_not_called()
         self.assertEqual(
             captured_cluster_qs[-1].filters,
@@ -703,9 +708,10 @@ class JobViewsScopingTests(unittest.TestCase):
         with self.assertRaises(_PermissionDenied):
             view.post(types.SimpleNamespace(user=normal), pk=55)
         self.assertEqual(job_obj.status, "n")
+        self.assertEqual(self.job_update_calls, [])
         job_obj.save.assert_not_called()
 
-        # Missing Google SocialAccount leaves status "n" without saving the job
+        # Missing Google SocialAccount leaves status "n" without updating the job
         social_user = _StubUser(pk=2, is_authenticated=True, is_superuser=False)
         social_user.quota_type = "u"
         social_user.socialaccount_set = types.SimpleNamespace(first=lambda: None)
@@ -730,6 +736,7 @@ class JobViewsScopingTests(unittest.TestCase):
         resp = view.post(types.SimpleNamespace(user=social_user), pk=56)
         self.assertIn("job-detail", resp.url)
         self.assertEqual(no_social_job.status, "n")
+        self.assertEqual(self.job_update_calls, [])
         no_social_job.save.assert_not_called()
         mod.c2.send_command.assert_not_called()
 
@@ -737,6 +744,16 @@ class JobViewsScopingTests(unittest.TestCase):
         mod = self._load_jobs()
         view = mod.BackendJobRun()
         self.cluster_filter_result = _StubQuerySet(["c1"], exists_val=True)
+
+        stale_request_user = _StubUser(
+            pk=12, is_authenticated=True, is_superuser=False
+        )
+        stale_request_user.quota_type = "u"
+        stale_request_user.quota_amount = Decimal("9999.00")
+        stale_request_user.total_spend = lambda: Decimal("0.00")
+        stale_request_user.socialaccount_set = types.SimpleNamespace(
+            first=lambda: types.SimpleNamespace(uid="google-uid-12")
+        )
 
         def _make_user(quota_type, quota_amount="100.00", total_spend="0.00"):
             u = _StubUser(pk=12, is_authenticated=True, is_superuser=False)
@@ -780,47 +797,59 @@ class JobViewsScopingTests(unittest.TestCase):
 
             return _RunJob()
 
-        # Non-"n" statuses are rejected without saving or dispatching to C2.
+        # Non-"n" statuses are rejected without updating or dispatching to C2.
         user = _make_user("u")
         for status in ("p", "q", "d", "r", "u", "c", "e"):
             with self.subTest(status=status):
                 mod.c2.send_command.reset_mock()
                 mod.messages.error.reset_mock()
+                self.job_update_calls.clear()
                 job = _make_job(status=status)
                 self.get_404_handler = lambda klass, j=job, **kw: j
                 resp = view.post(types.SimpleNamespace(user=user), pk=88)
                 self.assertIn("job-detail", resp.url)
                 self.assertEqual(job.status, status)
-                job.save.assert_not_called()
+                self.assertEqual(self.job_update_calls, [])
                 mod.c2.send_command.assert_not_called()
                 mod.messages.error.assert_called_once()
+                self.assertIn(
+                    "already been submitted",
+                    mod.messages.error.call_args[0][1],
+                )
 
-        # Disabled and unknown quota types are rejected.
+        # Disabled and unknown quota types on locked User are rejected even when
+        # request.user holds a stale unlimited quota snapshot.
         for bad_quota in ("d", "x"):
             with self.subTest(quota_type=bad_quota):
                 mod.c2.send_command.reset_mock()
                 mod.messages.error.reset_mock()
-                u = _make_user(bad_quota)
+                self.job_update_calls.clear()
+                _make_user(bad_quota)
                 job = _make_job(status="n", job_cost=Decimal("10.00"))
                 self.get_404_handler = lambda klass, j=job, **kw: j
-                resp = view.post(types.SimpleNamespace(user=u), pk=88)
+                resp = view.post(
+                    types.SimpleNamespace(user=stale_request_user), pk=88
+                )
                 self.assertIn("job-detail", resp.url)
                 self.assertEqual(job.status, "n")
-                job.save.assert_not_called()
+                self.assertEqual(self.job_update_calls, [])
                 mod.c2.send_command.assert_not_called()
-                self.assertIn("quota disabled", mod.messages.error.call_args[0][1].lower())
+                self.assertIn(
+                    "quota disabled", mod.messages.error.call_args[0][1].lower()
+                )
 
         # Limited quota: total_spend includes this job's persisted job_cost.
         # Prior spend = $40, this job = $65 => total_spend = $105 > $100 quota.
         mod.c2.send_command.reset_mock()
         mod.messages.error.reset_mock()
-        u_over = _make_user("l", quota_amount="100.00", total_spend="105.00")
+        self.job_update_calls.clear()
+        _make_user("l", quota_amount="100.00", total_spend="105.00")
         job_over = _make_job(status="n", job_cost=Decimal("65.00"))
         self.get_404_handler = lambda klass, **kw: job_over
-        resp = view.post(types.SimpleNamespace(user=u_over), pk=88)
+        resp = view.post(types.SimpleNamespace(user=stale_request_user), pk=88)
         self.assertIn("job-detail", resp.url)
         self.assertEqual(job_over.status, "n")
-        job_over.save.assert_not_called()
+        self.assertEqual(self.job_update_calls, [])
         mod.c2.send_command.assert_not_called()
         self.assertIn(
             "have $60.00, job would require $65.00",
@@ -862,6 +891,7 @@ class JobViewsScopingTests(unittest.TestCase):
         # Rounding tolerance boundary: job_cost == quota_remaining - 0.005 passes;
         # job_cost == quota_remaining is rejected.
         mod.c2.send_command.reset_mock()
+        mod.c2.send_command.side_effect = None
         u_edge_ok = _make_user("l", quota_amount="10.00", total_spend="9.995")
         job_edge_ok = _make_job(status="n", job_cost=Decimal("9.995"))
         self.get_404_handler = lambda klass, **kw: job_edge_ok
@@ -871,13 +901,19 @@ class JobViewsScopingTests(unittest.TestCase):
 
         mod.c2.send_command.reset_mock()
         mod.messages.error.reset_mock()
-        u_edge_over = _make_user("l", quota_amount="10.00", total_spend="10.000")
+        self.job_update_calls.clear()
+        _make_user("l", quota_amount="10.00", total_spend="10.000")
         job_edge_over = _make_job(status="n", job_cost=Decimal("10.000"))
         self.get_404_handler = lambda klass, **kw: job_edge_over
-        view.post(types.SimpleNamespace(user=u_edge_over), pk=88)
+        view.post(types.SimpleNamespace(user=stale_request_user), pk=88)
         self.assertEqual(job_edge_over.status, "n")
+        self.assertEqual(self.job_update_calls, [])
         mod.c2.send_command.assert_not_called()
         mod.messages.error.assert_called_once()
+        self.assertIn(
+            "Insufficient quota remaining",
+            mod.messages.error.call_args[0][1],
+        )
 
         # Concurrent status transition (CAS update returns 0) rejects cleanly.
         mod.c2.send_command.reset_mock()
@@ -892,8 +928,58 @@ class JobViewsScopingTests(unittest.TestCase):
             self.assertEqual(job_cas.status, "n")
             mod.c2.send_command.assert_not_called()
             mod.messages.error.assert_called_once()
+            self.assertIn(
+                "already been submitted",
+                mod.messages.error.call_args[0][1],
+            )
         finally:
             self.job_update_return = 1
+
+        # Dispatch failure reverts status from "p" back to "n" before re-raising.
+        mod.c2.send_command.reset_mock()
+        mod.messages.success.reset_mock()
+        self.job_update_calls.clear()
+        mod.c2.send_command.side_effect = RuntimeError("pubsub down")
+        try:
+            u_err = _make_user("u")
+            job_err = _make_job(status="n", job_cost=Decimal("5.00"))
+            self.get_404_handler = lambda klass, **kw: job_err
+            with self.assertRaisesRegex(RuntimeError, "pubsub down"):
+                view.post(types.SimpleNamespace(user=u_err), pk=88)
+            self.assertEqual(job_err.status, "n")
+            self.assertEqual(
+                self.job_update_calls,
+                [
+                    ({"pk": 88, "user": u_err, "status": "n"}, {"status": "p"}),
+                    ({"pk": 88, "user": u_err, "status": "p"}, {"status": "n"}),
+                ],
+            )
+            mod.messages.success.assert_not_called()
+
+            # Revert DB failure logs and preserves the original dispatch error.
+            self.job_update_calls.clear()
+
+            def _fail_on_revert(filter_kw, update_kw):
+                if update_kw.get("status") == "n":
+                    raise OSError("db locked")
+                return 1
+
+            self.job_update_side_effect = _fail_on_revert
+            job_revert_err = _make_job(status="n", job_cost=Decimal("5.00"))
+            self.get_404_handler = lambda klass, **kw: job_revert_err
+            with self.assertRaisesRegex(RuntimeError, "pubsub down"):
+                view.post(types.SimpleNamespace(user=u_err), pk=88)
+            self.assertEqual(job_revert_err.status, "p")
+            self.assertEqual(
+                self.job_update_calls,
+                [
+                    ({"pk": 88, "user": u_err, "status": "n"}, {"status": "p"}),
+                    ({"pk": 88, "user": u_err, "status": "p"}, {"status": "n"}),
+                ],
+            )
+        finally:
+            mod.c2.send_command.side_effect = None
+            self.job_update_side_effect = None
 
         # Superuser without Google SocialAccount falls back to login_uid="0".
         mod.c2.send_command.reset_mock()
@@ -922,11 +1008,16 @@ class JobViewsScopingTests(unittest.TestCase):
 
     def test_job_create_and_rerun_check_quota_atomically_before_save(self):
         mod = self._load_jobs()
-        user = _StubUser(pk=21, is_authenticated=True)
-        user.quota_type = "l"
-        user.quota_amount = Decimal("10.00")
-        user.total_spend = lambda: Decimal("8.00")
-        self.locked_users[21] = user
+        stale_request_user = _StubUser(pk=21, is_authenticated=True)
+        stale_request_user.quota_type = "u"
+        stale_request_user.quota_amount = Decimal("9999.00")
+        stale_request_user.total_spend = lambda: Decimal("0.00")
+
+        locked_user = _StubUser(pk=21, is_authenticated=True)
+        locked_user.quota_type = "l"
+        locked_user.quota_amount = Decimal("10.00")
+        locked_user.total_spend = lambda: Decimal("8.00")
+        self.locked_users[21] = locked_user
 
         cluster = types.SimpleNamespace(
             pk=20,
@@ -956,10 +1047,11 @@ class JobViewsScopingTests(unittest.TestCase):
                 self.get_404_handler = lookup
                 self.cluster_filter_result = _StubQuerySet([cluster], exists_val=True)
                 self.app_base_qs = _StubQuerySet([app], exists_val=True)
+                self.lock_order.clear()
                 invalid_atomic_depths = []
 
                 view = view_cls()
-                view.request = types.SimpleNamespace(user=user)
+                view.request = types.SimpleNamespace(user=stale_request_user)
                 view.kwargs = kwargs
                 view.form_invalid = lambda f: (
                     invalid_atomic_depths.append(self.atomic_depth),
@@ -967,6 +1059,7 @@ class JobViewsScopingTests(unittest.TestCase):
                 )[1]
 
                 new_job = types.SimpleNamespace(
+                    pk=99,
                     cluster_id=20,
                     application_id=10,
                     cluster=cluster,
@@ -982,6 +1075,7 @@ class JobViewsScopingTests(unittest.TestCase):
                 with mock.patch.object(mod.BackendJobRun, "post") as run_post:
                     res = view.form_valid(form)
                 self.assertEqual(res, "INVALID")
+                self.assertEqual(self.lock_order, ["User"])
                 # form_invalid must run after transaction.atomic() exits.
                 self.assertEqual(invalid_atomic_depths, [0])
                 new_job.save.assert_not_called()
@@ -997,18 +1091,49 @@ class JobViewsScopingTests(unittest.TestCase):
 
                 # Disabled and unknown quota types also fail closed without saving.
                 for bad_quota in ("d", "x"):
-                    user.quota_type = bad_quota
+                    locked_user.quota_type = bad_quota
+                    self.lock_order.clear()
                     new_job.save.reset_mock()
                     form.add_error.reset_mock()
                     with mock.patch.object(mod.BackendJobRun, "post") as run_post:
                         res = view.form_valid(form)
                     self.assertEqual(res, "INVALID")
+                    self.assertEqual(self.lock_order, ["User"])
                     new_job.save.assert_not_called()
                     run_post.assert_not_called()
                     self.assertIn(
                         "quota disabled", form.add_error.call_args[0][1].lower()
                     )
-                user.quota_type = "l"
+
+                # Allowed path: save() runs inside transaction.atomic(), while
+                # BackendJobRun.post runs after transaction.atomic() exits.
+                locked_user.quota_type = "l"
+                locked_user.quota_amount = Decimal("20.00")
+                self.lock_order.clear()
+                save_atomic_depths = []
+                post_atomic_depths = []
+                new_job.save = mock.MagicMock(
+                    side_effect=lambda: save_atomic_depths.append(
+                        self.atomic_depth
+                    )
+                )
+                form.add_error.reset_mock()
+                with mock.patch.object(
+                    mod.BackendJobRun,
+                    "post",
+                    side_effect=lambda *a, **kw: (
+                        post_atomic_depths.append(self.atomic_depth),
+                        "POSTED",
+                    )[1],
+                ) as run_post:
+                    res = view.form_valid(form)
+                self.assertEqual(res, "POSTED")
+                self.assertEqual(self.lock_order, ["User"])
+                self.assertEqual(save_atomic_depths, [1])
+                self.assertEqual(post_atomic_depths, [0])
+                form.add_error.assert_not_called()
+                run_post.assert_called_once_with(view.request, pk=99)
+                locked_user.quota_amount = Decimal("10.00")
 
 
 class ApplicationAndAsyncScopingTests(unittest.TestCase):

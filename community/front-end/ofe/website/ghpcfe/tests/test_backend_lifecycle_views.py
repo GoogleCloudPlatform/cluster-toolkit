@@ -1980,7 +1980,7 @@ class RemainingBackendPostViewTests(unittest.TestCase):
                 User=types.SimpleNamespace(
                     objects=types.SimpleNamespace(
                         select_for_update=lambda: types.SimpleNamespace(
-                            get=lambda pk: job_user
+                            get=lambda pk: {job_user.pk: job_user}[pk]
                         )
                     )
                 ),

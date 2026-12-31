@@ -625,61 +625,73 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                 reverse("job-detail", kwargs={"pk": pk})
             )
 
-        # Determine whether this is a containerjob
         try:
-            container_job = job.containerjob
-            logger.info("Found containerjob row for pk=%s", pk)
-        except ContainerJob.DoesNotExist:
-            container_job = None
-            logger.info("No container row for pk=%s; normal job", pk)
+            # Determine whether this is a containerjob
+            try:
+                container_job = job.containerjob
+                logger.info("Found containerjob row for pk=%s", pk)
+            except ContainerJob.DoesNotExist:
+                container_job = None
+                logger.info("No container row for pk=%s; normal job", pk)
 
-        cluster_id = job.cluster_id
+            cluster_id = job.cluster_id
 
-        # N.B not base64 encoding the job script because the pubsub library uses
-        # protobuf anyway
-        # Base Job data
-        message_data = {
-            "job_id": job.id,
-            "login_uid": user_uid,
-            "run_script": job.run_script,
-            "num_nodes": job.number_of_nodes,
-            "partition": job.partition.name,
-        }
+            # N.B not base64 encoding the job script because the pubsub
+            # library uses protobuf anyway
+            # Base Job data
+            message_data = {
+                "job_id": job.id,
+                "login_uid": user_uid,
+                "run_script": job.run_script,
+                "num_nodes": job.number_of_nodes,
+                "partition": job.partition.name,
+            }
 
-        # MPI-specific fields
-        if job.application.load_command:
-            message_data["load_command"] = job.application.load_command
-        if job.ranks_per_node:
-            message_data["ranksPerNode"] = job.ranks_per_node
-        if job.threads_per_rank:
-            message_data["threadsPerRank"] = job.threads_per_rank
-        if job.wall_clock_time_limit:
-            message_data["wall_limit"] = job.wall_clock_time_limit
-        if job.input_data:
-            message_data["input_data"] = job.input_data
-        if job.result_data:
-            message_data["result_data"] = job.result_data
-        if job.partition.GPU_per_node:
-            message_data["gpus_per_node"] = job.partition.GPU_per_node
+            # MPI-specific fields
+            if job.application.load_command:
+                message_data["load_command"] = job.application.load_command
+            if job.ranks_per_node:
+                message_data["ranksPerNode"] = job.ranks_per_node
+            if job.threads_per_rank:
+                message_data["threadsPerRank"] = job.threads_per_rank
+            if job.wall_clock_time_limit:
+                message_data["wall_limit"] = job.wall_clock_time_limit
+            if job.input_data:
+                message_data["input_data"] = job.input_data
+            if job.result_data:
+                message_data["result_data"] = job.result_data
+            if job.partition.GPU_per_node:
+                message_data["gpus_per_node"] = job.partition.GPU_per_node
 
-        # Container fields
-        if container_job is not None:
-            container_payload = container_job.get_container_payload()
-            logger.debug(
-                "Job is container-based. Container payload: %s",
-                container_payload,
+            # Container fields
+            if container_job is not None:
+                container_payload = container_job.get_container_payload()
+                logger.debug(
+                    "Job is container-based. Container payload: %s",
+                    container_payload,
+                )
+                message_data.update(container_payload)
+
+            # Log the final dict just before sending
+            logger.debug("Final message_data for RUN_JOB: %s", message_data)
+
+            c2.send_command(
+                cluster_id,
+                "RUN_JOB",
+                callback_name="job_run",
+                callback_data={"job_id": job.id},
+                data=message_data,
             )
-            message_data.update(container_payload)
-
-        # Log the final dict just before sending
-        logger.debug("Final message_data for RUN_JOB: %s", message_data)
-
-        c2.send_command(
-            cluster_id,
-            "RUN_JOB",
-            callback_name="job_run",
-            callback_data={"job_id": job.id},
-            data=message_data,
-        )
+        except Exception:
+            try:
+                if Job.objects.filter(
+                    pk=pk, user=request.user, status="p"
+                ).update(status="n"):
+                    job.status = "n"
+            except Exception:  # pylint: disable=broad-except
+                logger.exception(
+                    "Failed to revert job %s status after dispatch error", pk
+                )
+            raise
         messages.success(request, "Job sent to Cluster")
         return HttpResponseRedirect(reverse("job-detail", kwargs={"pk": pk}))
