@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 
 def _read_secret_file(path):
-    """Read an existing regular secret file and ensure 0600 permissions."""
+    """Read an existing regular secret file and tighten permissions if owned."""
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -40,8 +40,13 @@ def _read_secret_file(path):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Secret path is not a regular file: {path}")
-        if stat.S_IMODE(st.st_mode) & 0o077:
-            os.fchmod(fd, 0o600)
+        if st.st_uid == os.geteuid() and (stat.S_IMODE(st.st_mode) & 0o077):
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError as exc:
+                logger.warning(
+                    "Unable to update permissions on %s: %s", path, exc
+                )
         fp = os.fdopen(fd, "r", encoding="utf-8")
     except Exception:
         os.close(fd)

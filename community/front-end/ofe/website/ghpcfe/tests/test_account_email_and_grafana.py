@@ -294,8 +294,10 @@ class UserModelEmailConstraintTests(unittest.TestCase):
         self.assertIn('UniqueConstraint(Lower("email")', constraints_src)
         self.assertIn('name="ghpcfe_user_email_ci_unique"', constraints_src)
 
-    def test_user_admin_add_fieldsets_includes_email(self):
+    def test_user_admin_uses_admin_change_form_and_add_fieldsets_email(self):
         _, assigns = _find_class_assigns(ADMIN_PATH, "UserAdmin")
+        self.assertIn("form", assigns)
+        self.assertEqual(ast.unparse(assigns["form"]), "UserAdminChangeForm")
         self.assertIn("add_fieldsets", assigns)
         self.assertIn('"email"', ast.unparse(assigns["add_fieldsets"]).replace("'", '"'))
 
@@ -313,6 +315,7 @@ class UserFormUniqueEmailTests(unittest.TestCase):
     def _all_forms(self):
         return (
             (self.forms_mod.UserCreationForm, types.SimpleNamespace(pk=None)),
+            (self.forms_mod.UserAdminChangeForm, self.existing_users[1]),
             (self.forms_mod.UserUpdateForm, self.existing_users[1]),
             (self.forms_mod.UserAdminUpdateForm, self.existing_users[1]),
         )
@@ -327,7 +330,11 @@ class UserFormUniqueEmailTests(unittest.TestCase):
                         form.clean_email()
 
     def test_self_update_allowed_and_normalized(self):
-        for form_cls in (self.forms_mod.UserUpdateForm, self.forms_mod.UserAdminUpdateForm):
+        for form_cls in (
+            self.forms_mod.UserAdminChangeForm,
+            self.forms_mod.UserUpdateForm,
+            self.forms_mod.UserAdminUpdateForm,
+        ):
             with self.subTest(form=form_cls.__name__):
                 form = form_cls(
                     cleaned_data={"email": "  ALICE@Example.com "},
@@ -474,6 +481,32 @@ class GrafanaAdminPasswordTests(unittest.TestCase):
             empty_path.write_text("  \n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 g_mod.get_grafana_admin_password(empty_path)
+
+    def test_grafana_admin_password_skips_fchmod_when_not_owner(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pw_file = pathlib.Path(tmpdir) / ".grafana_admin_password"
+            pw_file.write_text("existing-password\n", encoding="utf-8")
+            os.chmod(pw_file, 0o640)
+            g_mod, _ = _load_grafana_modules(base_dir=pathlib.Path(tmpdir))
+
+            real_fstat = os.fstat
+            fake_stat = mock.MagicMock(
+                st_mode=stat.S_IFREG | 0o640,
+                st_uid=os.geteuid() + 1,
+            )
+            with (
+                mock.patch.object(os, "fstat", return_value=fake_stat),
+                mock.patch.object(os, "fchmod", side_effect=PermissionError("denied")) as fchmod_mock,
+            ):
+                self.assertEqual(g_mod.get_grafana_admin_password(), "existing-password")
+                fchmod_mock.assert_not_called()
+
+            with (
+                mock.patch.object(os, "fstat", side_effect=real_fstat),
+                mock.patch.object(os, "fchmod", side_effect=PermissionError("rofs")) as fchmod_mock,
+            ):
+                self.assertEqual(g_mod.get_grafana_admin_password(), "existing-password")
+                fchmod_mock.assert_called_once()
 
 
 if __name__ == "__main__":

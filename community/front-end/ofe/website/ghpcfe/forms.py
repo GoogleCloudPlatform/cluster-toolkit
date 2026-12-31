@@ -65,6 +65,18 @@ class UserCreationForm(BaseUserCreationForm):
         )
 
 
+class UserAdminChangeForm(BaseUserChangeForm):
+    """Custom form for Django admin user updates"""
+
+    class Meta(BaseUserChangeForm.Meta):
+        model = User
+
+    def clean_email(self):
+        return _validate_unique_email(
+            self.cleaned_data.get("email"), instance=self.instance
+        )
+
+
 class UserUpdateForm(BaseUserChangeForm):
     """Custom form for updating user account"""
 
