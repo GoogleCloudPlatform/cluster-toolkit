@@ -1663,10 +1663,12 @@ def ensure_execute(request):
     raise last_exc
 
 
-def batch_execute(requests, retry_cb=None, log_err=log.error):
+def batch_execute(requests, retry_cb=None, log_err=log.error, retry=True):
     """execute list or dict<req_id, request> as batch requests
     retry if retry_cb returns true
+    with retry=False a failed request is not tried again
     """
+    run_request = ensure_execute if retry else (lambda req: req.execute())
     # Custom universe domains (GCD / Sovereign Cloud) do not support BatchHttpRequest.
     if universe_domain() != DEFAULT_UNIVERSE_DOMAIN:
         assert retry_cb is None, "retry_cb not supported for non-default universe domains"
@@ -1674,7 +1676,7 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
             requests = {str(k): v for k, v in enumerate(requests)}
         done, failed = {}, {}
         with ThreadPoolExecutor(max_workers=32) as exe:
-            future_to_rid = {exe.submit(ensure_execute, req): rid for rid, req in requests.items()}
+            future_to_rid = {exe.submit(run_request, req): rid for rid, req in requests.items()}
             for future in as_completed(future_to_rid):
                 rid = future_to_rid[future]
                 try:
@@ -1711,7 +1713,8 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
             failed_now = False
             with cb_lock:
                 can_retry = (
-                    is_retryable
+                    retry
+                    and is_retryable
                     and attempts[rid] < MAX_BATCH_RETRIES
                     and (is_rate_limit or transient_attempts[rid] < MAX_TRANSIENT_BATCH_RETRIES)
                 )
@@ -1780,7 +1783,7 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
             # in chunks of up to BATCH_LIMIT (1000)
             chunks = list(chunked(islice(requests.items(), API_REQ_LIMIT), BATCH_LIMIT))
             timestamps.append(time() + 100)
-            futures = [exe.submit(ensure_execute, batch_request(chunk)) for chunk in chunks]
+            futures = [exe.submit(run_request, batch_request(chunk)) for chunk in chunks]
             for chunk, future in zip(chunks, futures):
                 exc = future.exception()
                 if exc is None:
@@ -1954,6 +1957,12 @@ class Lookup:
     def __init__(self, cfg):
         self._cfg = cfg
         self.hybrid_setup = False
+        # Serializes first-call prefetch across mig_flex.resume_tpu_chunks() worker threads.
+        self._prefetch_lock = threading.Lock()
+        self._prefetch_attempted = False
+        # Prefetched templates are kept in memory, so later lookups need no file read
+        # and the prefetch still helps when file_cache falls back to NoCache.
+        self._prefetched_templates: Dict[str, NSDict] = {}
 
     @property
     def cfg(self):
@@ -2820,34 +2829,97 @@ class Lookup:
         template.gpu = get_template_gpu(template)
         return template
 
+    def _hydrate_template_props(self, template_name: str, template_link: str, props: dict) -> NSDict:
+        cleaned = dict(props)
+        # metadata is not read by any script, drop it to keep the cached template small
+        cleaned.pop("metadata", None)
+        template = NSDict(cleaned)
+        # name and link are not in properties, so stick them in
+        template.name = template_name
+        template.link = template_link
+        template.machine_type = self.machine_type(template.machineType)
+        template.gpu = get_template_gpu(template)
+        return template
+
+    def _template_get_req(self, template_name: str, template_link: str):
+        region = get_self_link_component(template_link, "regions")
+        if region is None:
+            return self.compute.instanceTemplates().get(
+                project=self.project, instanceTemplate=template_name
+            )
+        return self.compute.regionInstanceTemplates().get(
+            project=self.project, region=region, instanceTemplate=template_name
+        )
+
+    def _prefetch_nodeset_templates(self, cache) -> None:
+        """Fetch all uncached nodeset templates in one batch request.
+
+        Runs once per Lookup and is best effort: a template that could not be
+        fetched here is fetched on its own by template_info().
+        """
+        if self._prefetch_attempted:
+            return
+        with self._prefetch_lock:
+            if self._prefetch_attempted:
+                return
+            try:
+                nodesets = self.cfg.nodeset or {}
+                if len(nodesets) <= 1:
+                    return
+                missing: Dict[str, str] = {}
+                for ns in nodesets.values():
+                    link = (
+                        ns.get("instance_template")
+                        if isinstance(ns, dict)
+                        else getattr(ns, "instance_template", None)
+                    )
+                    if not isinstance(link, str) or not link:
+                        continue
+                    tname = trim_self_link(link)
+                    if tname and tname not in missing and not self._restore_cached_template(cache.get(tname)):
+                        missing[tname] = link
+                if len(missing) <= 1:
+                    return
+                # Load the machine type list once here, so that a failing call ends the
+                # prefetch instead of being repeated for every template.
+                self.machine_types()
+                reqs = {tname: self._template_get_req(tname, link) for tname, link in missing.items()}
+                # No retries here: a template that fails is fetched by template_info(), which retries.
+                done, _ = batch_execute(reqs, log_err=log.warning, retry=False)
+                for tname, resp in done.items():
+                    props = resp.get("properties") if isinstance(resp, dict) else None
+                    if props is not None:
+                        try:
+                            tpl = self._hydrate_template_props(tname, missing[tname], props)
+                            # Copy for the file cache first: once published, other threads can change tpl.
+                            cached_tpl = tpl.to_dict()
+                            self._prefetched_templates[tname] = tpl
+                            cache.set(tname, cached_tpl)
+                        except Exception as e:
+                            log.warning(f"Failed to prefetch template {tname}: {e}")
+            except Exception as e:
+                log.warning(f"Failed to prefetch nodeset templates: {e}")
+            finally:
+                self._prefetch_attempted = True
+
     @lru_cache(maxsize=None)
     def template_info(self, template_link):
         template_name = trim_self_link(template_link)
+        if mem_tpl := self._prefetched_templates.get(template_name):
+            return mem_tpl
         cache = file_cache.cache("template_cache")
 
         if cached := self._restore_cached_template(cache.get(template_name)):
             return cached
 
-        region = get_self_link_component(template_link, "regions")
+        self._prefetch_nodeset_templates(cache)
+        if mem_tpl := self._prefetched_templates.get(template_name):
+            return mem_tpl
+        if cached := self._restore_cached_template(cache.get(template_name)):
+            return cached
 
-        template = ensure_execute(
-            self.compute.instanceTemplates().get(
-                project=self.project, instanceTemplate=template_name
-            ) if region is None else 
-            self.compute.regionInstanceTemplates().get(
-                project=self.project, region=region, instanceTemplate=template_name
-            ) 
-        ).get("properties")
-        template = NSDict(template)
-        # name and link are not in properties, so stick them in
-        template.name = template_name
-        template.link = template_link
-        template.machine_type = self.machine_type(template.machineType)
-        # TODO delete metadata to reduce memory footprint?
-        # del template.metadata
-
-        template.gpu = get_template_gpu(template)
-
+        props = ensure_execute(self._template_get_req(template_name, template_link)).get("properties") or {}
+        template = self._hydrate_template_props(template_name, template_link, props)
         cache.set(template_name, template.to_dict())
         return template
 
