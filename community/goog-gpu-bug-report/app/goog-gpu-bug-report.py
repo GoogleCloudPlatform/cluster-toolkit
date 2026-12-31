@@ -24,12 +24,12 @@ from collections.abc import Sequence
 import dataclasses
 import datetime
 import enum
+import errno
 import hashlib
 import os
 import re
 import shutil
 import signal
-import stat
 import subprocess
 import tarfile
 import tempfile
@@ -611,7 +611,7 @@ def CollectNvidiaSmiTopo(output_directory: str) -> Artifact:
 
 
 def _EnsureOutputDirectory(directory: str) -> None:
-  """Ensures directory exists as a regular 0700 directory."""
+  """Ensures directory is an owned, regular 0700 directory."""
   normalized = os.path.normpath(directory)
   if not os.path.lexists(normalized):
     parent = os.path.dirname(normalized)
@@ -621,9 +621,24 @@ def _EnsureOutputDirectory(directory: str) -> None:
       os.mkdir(normalized, 0o700)
     except FileExistsError:
       pass
-  if not stat.S_ISDIR(os.lstat(normalized).st_mode):
-    raise ValueError(f"Output path must be a regular directory: {normalized}")
-  os.chmod(normalized, 0o700)
+  try:
+    fd = os.open(normalized, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+  except OSError as exc:
+    if exc.errno in (errno.ENOTDIR, errno.ELOOP):
+      raise ValueError(
+          f"Output path must be a regular directory: {normalized}"
+      ) from exc
+    raise
+  try:
+    stat_info = os.fstat(fd)
+    if stat_info.st_uid != os.geteuid():
+      raise ValueError(
+          f"Output directory has unexpected owner (uid={stat_info.st_uid}):"
+          f" {normalized}"
+      )
+    os.fchmod(fd, 0o700)
+  finally:
+    os.close(fd)
 
 
 def GenerateBugReport(

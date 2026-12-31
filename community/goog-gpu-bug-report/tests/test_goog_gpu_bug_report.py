@@ -477,6 +477,17 @@ class OutputDirectoryTest(unittest.TestCase):
       with self.assertRaisesRegex(ValueError, "must be a regular directory"):
         _APP._EnsureOutputDirectory(str(file_path))
 
+  def test_ensure_output_directory_rejects_different_owner(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      existing = Path(tmpdir) / "existing"
+      existing.mkdir(mode=0o755)
+      existing.chmod(0o755)
+      different_uid = os.geteuid() + 1
+      with mock.patch.object(_APP.os, "geteuid", return_value=different_uid):
+        with self.assertRaisesRegex(ValueError, "unexpected owner"):
+          _APP._EnsureOutputDirectory(str(existing))
+      self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o755)
+
 
 class LauncherAndPodConfigTest(unittest.TestCase):
   """Tests for launcher script and pod manifest mount paths."""
