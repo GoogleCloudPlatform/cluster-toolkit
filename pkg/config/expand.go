@@ -930,8 +930,12 @@ func (bp *Blueprint) populateOutputs() {
 		}
 	})
 
+	// The outputs are written to files in the order they are appended here.
+	sorted := maps.Keys(refs)
+	slices.SortFunc(sorted, func(a, b Reference) int { return strings.Compare(a.Name, b.Name) })
+
 	bp.WalkModulesSafe(func(_ ModulePath, m *Module) {
-		for r := range refs {
+		for _, r := range sorted {
 			if r.Module != m.ID {
 				continue // find IGC references pointing to this module
 			}
