@@ -15,7 +15,7 @@
 # limitations under the License.
 
 from __future__ import annotations
-from typing import Iterable, List, Tuple, Optional, Any, Dict, Sequence, Type, Callable, Union, Set
+from typing import Iterable, List, Tuple, Optional, Any, Dict, Sequence, Type, Callable, Union, Set, TypeGuard
 import argparse
 import base64
 import copy
@@ -498,8 +498,9 @@ def get_template_gpu(template):
         tma = template.machine_type.accelerators[0]
         if gpu_keyword in tma.type.lower():
             gpu = tma
-    elif template.guestAccelerators:
-        tga = template.guestAccelerators[0]
+    # Use .get() so AttrDict does not auto-vivify {} when absent.
+    elif guest_accels := template.get("guestAccelerators"):
+        tga = guest_accels[0]
         if gpu_keyword in tga.acceleratorType.lower():
             gpu = AcceleratorInfo(
                 type=tga.acceleratorType,
@@ -2762,13 +2763,70 @@ class Lookup:
         smallest.memory = min(c.memory for c in confs)
         return smallest
 
+    @staticmethod
+    def _restore_cached_template(cached: Any) -> Optional[NSDict]:
+        """Validate a cached JSON template dict and restore typed fields, or return None."""
+        def _pos_int(v: Any) -> TypeGuard[int]:
+            return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+        if not isinstance(cached, dict):
+            return None
+        mt = cached.get("machine_type")
+        if (
+            not isinstance(mt, dict)
+            or not isinstance(cached.get("machineType"), str)
+            or not cached["machineType"]
+        ):
+            return None
+        mt_name = mt.get("name")
+        guest_cpus = mt.get("guest_cpus")
+        memory_mb = mt.get("memory_mb")
+        raw_accels = mt.get("accelerators", [])
+        if (
+            not isinstance(mt_name, str)
+            or not mt_name
+            or not _pos_int(guest_cpus)
+            or not _pos_int(memory_mb)
+            or not isinstance(raw_accels, list)
+        ):
+            return None
+        guest_accels = cached.get("guestAccelerators")
+        if guest_accels is not None and (
+            not isinstance(guest_accels, list)
+            or any(
+                not isinstance(ga, dict)
+                or not isinstance(ga.get("acceleratorType"), str)
+                or not _pos_int(ga.get("acceleratorCount"))
+                for ga in guest_accels
+            )
+        ):
+            return None
+        accelerators = []
+        for a in raw_accels:
+            if (
+                not isinstance(a, dict)
+                or not isinstance(a.get("type"), str)
+                or not _pos_int(a.get("count"))
+            ):
+                return None
+            accelerators.append(AcceleratorInfo(type=a["type"], count=a["count"]))
+        template = NSDict(cached)
+        template.machine_type = MachineType(
+            name=mt_name,
+            guest_cpus=guest_cpus,
+            memory_mb=memory_mb,
+            accelerators=accelerators,
+        )
+        template.gpu = get_template_gpu(template)
+        return template
+
     @lru_cache(maxsize=None)
     def template_info(self, template_link):
         template_name = trim_self_link(template_link)
         cache = file_cache.cache("template_cache")
 
-        if cached := cache.get(template_name):
-            return NSDict(cached)
+        if cached := self._restore_cached_template(cache.get(template_name)):
+            return cached
 
         region = get_self_link_component(template_link, "regions")
 
