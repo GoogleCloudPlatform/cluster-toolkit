@@ -63,9 +63,14 @@ func (g *GKEOrchestrator) resolveClusterAddons(job *orchestrator.JobDefinition, 
 	if g.client.Addons.Resolved {
 		return nil
 	}
+	dynamicSlicing := false
+	if dryRun {
+		dynamicSlicing, _ = g.checkDynamicSlicingViaGKE()
+	}
 	policy := k8s.AddonPolicy{
 		AutoInstallNonInteractive: true,
 		UpgradeOutdatedKueue:      true,
+		BlockKueueMutation:        dynamicSlicing,
 	}
 	decision, err := g.client.PlanClusterAddons(job, dryRun, policy)
 	if err != nil {
@@ -76,6 +81,7 @@ func (g *GKEOrchestrator) resolveClusterAddons(job *orchestrator.JobDefinition, 
 			return err
 		}
 		g.client.Addons = decision.Plan
+		g.client.EmitAddonSummary()
 		return nil
 	}
 	return g.executeGKEAddonActions(job.ClusterName, decision)
@@ -100,6 +106,7 @@ func (g *GKEOrchestrator) executeGKEAddonActions(clusterName string, decision k8
 		if err := g.installKueueResources(k8s.DefaultClusterQueue, k8s.DefaultLocalQueue); err != nil {
 			return err
 		}
+		plan.MarkKueueUpgraded(k8s.DefaultKueueVersion)
 	}
 	if decision.InstallKueue {
 		if err := g.client.InstallKueue(k8s.DefaultKueueVersion); err != nil {
@@ -108,15 +115,16 @@ func (g *GKEOrchestrator) executeGKEAddonActions(clusterName string, decision k8
 		if err := g.installKueueResources(k8s.DefaultClusterQueue, k8s.DefaultLocalQueue); err != nil {
 			return err
 		}
-		plan.KueueEnabled = true
+		plan.MarkKueueInstalled(k8s.DefaultKueueVersion)
 	}
 	if decision.InstallJobSet {
 		if err := g.client.InstallJobSet(); err != nil {
 			return err
 		}
-		plan.JobSetEnabled = true
+		plan.MarkJobSetInstalled(k8s.DefaultJobSetVersion)
 	}
 	g.client.Addons = plan
+	g.client.EmitAddonSummary()
 	return nil
 }
 

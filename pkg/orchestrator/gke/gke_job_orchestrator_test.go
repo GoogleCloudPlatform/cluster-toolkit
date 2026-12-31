@@ -201,6 +201,30 @@ func testEndpointSliceObject(ns, serviceName string, ready bool, addresses ...st
 	}}
 }
 
+func testJobSetDeploymentObject(name, version string) unstructured.Unstructured {
+	return unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata": map[string]any{
+			"name":       name,
+			"namespace":  "jobset-system",
+			"generation": int64(1),
+		},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"containers": []any{
+						map[string]any{
+							"name":  "manager",
+							"image": "registry.k8s.io/jobset/jobset:" + version,
+						},
+					},
+				},
+			},
+		},
+	}}
+}
+
 func testKueueDeploymentObject(version string, replicas, available int64) unstructured.Unstructured {
 	return unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apps/v1",
@@ -372,6 +396,7 @@ func testHealthyAddonsKubeClient(ns string) *k8stest.MockKubeClient {
 				testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.2"),
 			},
 			"deployments": {
+				testJobSetDeploymentObject("jobset-controller-manager", "v0.12.0"),
 				testKueueDeploymentObject("v0.16.1", 1, 1),
 			},
 			"localqueues": {

@@ -738,15 +738,15 @@ func TestIsKueueDeploymentInstalled_Forbidden(t *testing.T) {
 		GetErr: apierrors.NewForbidden(DeploymentGVR.GroupResource(), "kueue-controller-manager", errors.New("forbidden")),
 	}
 
-	dep, installed, forbidden, err := probeKueueDeploymentWithClient(kc)
+	dep, installed, forbidden, err := ProbeDeployment(kc, kueueNamespace, kueueControllerDeployment)
 	if err != nil {
-		t.Fatalf("probeKueueDeploymentWithClient should succeed on 403 Forbidden, got err: %v", err)
+		t.Fatalf("ProbeDeployment should succeed on 403 Forbidden, got err: %v", err)
 	}
 	if dep != nil {
-		t.Errorf("probeKueueDeploymentWithClient on 403 Forbidden dep = %v; want nil", dep)
+		t.Errorf("ProbeDeployment on 403 Forbidden dep = %v; want nil", dep)
 	}
 	if !installed || !forbidden {
-		t.Errorf("probeKueueDeploymentWithClient on 403 Forbidden = (installed=%v, forbidden=%v); want (true, true)", installed, forbidden)
+		t.Errorf("ProbeDeployment on 403 Forbidden = (installed=%v, forbidden=%v); want (true, true)", installed, forbidden)
 	}
 }
 
@@ -1022,14 +1022,14 @@ func TestGetKueueDeployment_InvalidJSON(t *testing.T) {
 			}}},
 		},
 	}
-	dep, exists, _, err := probeKueueDeploymentWithClient(kc)
+	dep, exists, _, err := ProbeDeployment(kc, kueueNamespace, kueueControllerDeployment)
 	if err == nil {
 		t.Fatalf("expected error on invalid deployment schema, got nil (dep=%v, exists=%v)", dep, exists)
 	}
 	if !exists {
 		t.Errorf("expected exists=true when deployment read succeeded with malformed schema")
 	}
-	if !strings.Contains(err.Error(), "failed to decode kueue deployment") {
+	if !strings.Contains(err.Error(), "failed to decode deployment kueue-system/kueue-controller-manager") {
 		t.Errorf("expected decode error message, got: %v", err)
 	}
 }
@@ -1243,12 +1243,12 @@ func TestGetKueueVersion_SidecarInKueueRepoBeforeManager(t *testing.T) {
 		t.Fatalf("failed to unmarshal deployment JSON: %v", err)
 	}
 
-	ver, err := getKueueVersion(&dep)
+	ver, err := ExtractControllerVersion(&dep, "kueue")
 	if err != nil {
-		t.Fatalf("getKueueVersion failed: %v", err)
+		t.Fatalf("ExtractControllerVersion failed: %v", err)
 	}
 	if ver != "v0.16.1" {
-		t.Errorf("getKueueVersion() = %q, want %q (manager container version)", ver, "v0.16.1")
+		t.Errorf("ExtractControllerVersion() = %q, want %q (manager container version)", ver, "v0.16.1")
 	}
 }
 
@@ -1261,26 +1261,26 @@ func TestGetKueueVersion_ImageRefFormats(t *testing.T) {
 		wantErr string
 	}{
 		{name: "registry with port, tag, and digest", image: "localhost:5000/kueue/kueue:v0.16.1@sha256:abcdef", want: "v0.16.1"},
-		{name: "registry with port and no tag", image: "localhost:5000/kueue/kueue", wantErr: "no tag found in Kueue image"},
-		{name: "trailing colon empty tag", image: "registry.k8s.io/kueue/kueue:", wantErr: "no tag found in Kueue image"},
-		{name: "digest only", image: "registry.k8s.io/kueue/kueue@sha256:abcdef", wantErr: "no tag found in Kueue image"},
+		{name: "registry with port and no tag", image: "localhost:5000/kueue/kueue", wantErr: "no tag found in controller image"},
+		{name: "trailing colon empty tag", image: "registry.k8s.io/kueue/kueue:", wantErr: "no tag found in controller image"},
+		{name: "digest only", image: "registry.k8s.io/kueue/kueue@sha256:abcdef", wantErr: "no tag found in controller image"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dep := appsv1.Deployment{}
 			dep.Spec.Template.Spec.Containers = []corev1.Container{{Name: "manager", Image: tc.image}}
-			got, err := getKueueVersion(&dep)
+			got, err := ExtractControllerVersion(&dep, "kueue")
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("getKueueVersion(%q) err = %v, want substring %q", tc.image, err, tc.wantErr)
+					t.Fatalf("ExtractControllerVersion(%q) err = %v, want substring %q", tc.image, err, tc.wantErr)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("getKueueVersion(%q) unexpected err: %v", tc.image, err)
+				t.Fatalf("ExtractControllerVersion(%q) unexpected err: %v", tc.image, err)
 			}
 			if got != tc.want {
-				t.Errorf("getKueueVersion(%q) = %q, want %q", tc.image, got, tc.want)
+				t.Errorf("ExtractControllerVersion(%q) = %q, want %q", tc.image, got, tc.want)
 			}
 		})
 	}
@@ -1562,8 +1562,8 @@ func TestKueueProbes_DoNotMisclassifyExecPluginNotFoundOrTransportErrors(t *test
 		if _, _, err := ProbeGVRResourceExists(kc, CRDGVR, "Kueue CRD", KueueCRDName, ""); err == nil || !strings.Contains(err.Error(), "gke-gcloud-auth-plugin") {
 			t.Errorf("probeGVRResourceExists(missing exec plugin) = %v, want exec plugin error", err)
 		}
-		if _, _, _, err := probeKueueDeploymentWithClient(kc); err == nil || !strings.Contains(err.Error(), "gke-gcloud-auth-plugin") {
-			t.Errorf("probeKueueDeploymentWithClient(missing exec plugin) = %v, want exec plugin error", err)
+		if _, _, _, err := ProbeDeployment(kc, kueueNamespace, kueueControllerDeployment); err == nil || !strings.Contains(err.Error(), "gke-gcloud-auth-plugin") {
+			t.Errorf("ProbeDeployment(missing exec plugin) = %v, want exec plugin error", err)
 		}
 	})
 
@@ -1573,8 +1573,8 @@ func TestKueueProbes_DoNotMisclassifyExecPluginNotFoundOrTransportErrors(t *test
 		if _, _, err := ProbeGVRResourceExists(kc, CRDGVR, "Kueue CRD", KueueCRDName, ""); !errors.Is(err, transportErr) {
 			t.Errorf("probeGVRResourceExists() = %v, want wrapped %v", err, transportErr)
 		}
-		if _, _, _, err := probeKueueDeploymentWithClient(kc); !errors.Is(err, transportErr) {
-			t.Errorf("probeKueueDeploymentWithClient() = %v, want wrapped %v", err, transportErr)
+		if _, _, _, err := ProbeDeployment(kc, kueueNamespace, kueueControllerDeployment); !errors.Is(err, transportErr) {
+			t.Errorf("ProbeDeployment() = %v, want wrapped %v", err, transportErr)
 		}
 	})
 
