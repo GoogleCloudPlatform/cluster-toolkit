@@ -616,7 +616,7 @@ def _EnsureOutputDirectory(directory: str) -> None:
   if not os.path.lexists(normalized):
     parent = os.path.dirname(normalized)
     if parent and parent != normalized:
-      _EnsureOutputDirectory(parent)
+      os.makedirs(parent, mode=0o700, exist_ok=True)
     try:
       os.mkdir(normalized, 0o700)
       return
@@ -624,6 +624,7 @@ def _EnsureOutputDirectory(directory: str) -> None:
       pass
   if not stat.S_ISDIR(os.lstat(normalized).st_mode):
     raise ValueError(f"Output path must be a regular directory: {normalized}")
+  os.chmod(normalized, 0o700)
 
 
 def GenerateBugReport(

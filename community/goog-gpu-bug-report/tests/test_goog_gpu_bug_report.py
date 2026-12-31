@@ -509,14 +509,24 @@ class OutputDirectoryTest(unittest.TestCase):
       with self.assertRaisesRegex(ValueError, "must be a regular directory"):
         _APP._EnsureOutputDirectory(str(link_path))
 
-  def test_ensure_output_directory_rejects_link_ancestor(self):
+  def test_ensure_output_directory_allows_link_parent(self):
     with tempfile.TemporaryDirectory() as tmpdir:
       real_dir = Path(tmpdir) / "real"
       real_dir.mkdir()
       link_dir = Path(tmpdir) / "link"
       os.symlink(real_dir, link_dir)
-      with self.assertRaisesRegex(ValueError, "must be a regular directory"):
-        _APP._EnsureOutputDirectory(str(link_dir / "nested" / "leaf"))
+      target = link_dir / "nested" / "leaf"
+      _APP._EnsureOutputDirectory(str(target))
+      self.assertTrue(target.is_dir())
+      self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+
+  def test_ensure_output_directory_enforces_mode_on_existing_dir(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      existing = Path(tmpdir) / "existing"
+      existing.mkdir(mode=0o755)
+      existing.chmod(0o755)
+      _APP._EnsureOutputDirectory(str(existing))
+      self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o700)
 
   def test_ensure_output_directory_rejects_regular_file(self):
     with tempfile.TemporaryDirectory() as tmpdir:
