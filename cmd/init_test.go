@@ -66,6 +66,7 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 	origHome := initUserHomeDir
 	origLookPath := initLookPath
 	origExecPath := initExecPath
+	origGOOS := initGOOS
 	origWD, err := os.Getwd()
 	c.Assert(err, IsNil)
 
@@ -73,6 +74,7 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 	initUserHomeDir = func() (string, error) { return homeDir, nil }
 	initLookPath = func(file string) (string, error) { return filepath.Join(prefix, "bin", file), nil }
 	initExecPath = func() string { return "gcluster" }
+	initGOOS = "linux"
 	c.Assert(os.Chdir(projectDir), IsNil)
 
 	initFlags.skills = "project"
@@ -84,6 +86,7 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 		initUserHomeDir = origHome
 		initLookPath = origLookPath
 		initExecPath = origExecPath
+		initGOOS = origGOOS
 		initFlags.skills = "project"
 		initFlags.force = false
 		initFlags.appendInstructions = false
@@ -616,8 +619,6 @@ func (s *MySuite) TestInitWarnsOnDefaultEphemeralCachePaths(c *C) {
 func (s *MySuite) TestInitWarnSuggestsPathForPersistentBinaryOffPath(c *C) {
 	_, _, _, restore := setupInitEnv(c)
 	defer restore()
-	origGOOS := initGOOS
-	defer func() { initGOOS = origGOOS }()
 
 	bundleDir := c.MkDir()
 	bundleBin := filepath.Join(bundleDir, "gcluster")
@@ -672,6 +673,52 @@ func (s *MySuite) TestInitWarnSuggestsPathForPersistentBinaryOffPath(c *C) {
 	warnIfEphemeralInstall(&uv, "gcluster")
 	c.Check(strings.Contains(uv.String(), "uv tool install google-cloud-cluster-toolkit"), Equals, true)
 	c.Check(strings.Contains(uv.String(), "export PATH"), Equals, false)
+}
+
+func (s *MySuite) TestInitWarnHandlesSymlinkedToolBinAndVenv(c *C) {
+	_, _, _, restore := setupInitEnv(c)
+	defer restore()
+
+	venvDir := filepath.Join(c.MkDir(), ".venv")
+	venvBinDir := filepath.Join(venvDir, "bin")
+	venvBin := filepath.Join(venvBinDir, "gcluster")
+	c.Assert(os.MkdirAll(venvBinDir, 0o755), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(venvDir, "pyvenv.cfg"), []byte("home = /usr/bin\n"), 0o644), IsNil)
+	c.Assert(os.WriteFile(venvBin, []byte("venv"), 0o755), IsNil)
+
+	gclusterExecutable = func() string { return venvBin }
+	initLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+
+	// Unactivated project venv falls back to persistent-install hint instead of
+	// recommending adding .venv/bin to PATH.
+	var venvOut bytes.Buffer
+	warnIfEphemeralInstall(&venvOut, venvBin)
+	c.Check(strings.Contains(venvOut.String(), "uv tool install google-cloud-cluster-toolkit"), Equals, true)
+	c.Check(strings.Contains(venvOut.String(), "unactivated venv"), Equals, true)
+	c.Check(strings.Contains(venvOut.String(), "export PATH"), Equals, false)
+
+	// Double-quote metacharacters are escaped per shell, and paths with newlines
+	// fall back instead of emitting a multi-line command.
+	initGOOS = "linux"
+	c.Check(addToPathHint(`/tmp/my$dir`), Equals, `  export PATH="/tmp/my\$dir:$PATH"`)
+	initGOOS = "windows"
+	c.Check(addToPathHint(`C:\my$dir`), Equals, "  $env:Path = \"C:\\my`$dir;$env:Path\"   # PowerShell; or add the folder to your user Path environment variable")
+	initGOOS = "linux"
+	c.Check(persistentBinaryDir("/tmp/bad\ndir/gcluster", ""), Equals, "")
+
+	// Symlinked entrypoint (e.g. ~/.local/bin/gcluster -> uv/pipx tool venv)
+	// recommends the symlink's folder rather than the internal venv bin/.
+	localBinDir := filepath.Join(c.MkDir(), ".local", "bin")
+	localBin := filepath.Join(localBinDir, "gcluster")
+	c.Assert(os.MkdirAll(localBinDir, 0o755), IsNil)
+	if err := os.Symlink(venvBin, localBin); err != nil {
+		c.Skip("symlinks not supported: " + err.Error())
+	}
+	var linkOut bytes.Buffer
+	warnIfEphemeralInstall(&linkOut, localBin)
+	c.Check(strings.Contains(linkOut.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", localBinDir)), Equals, true)
+	c.Check(strings.Contains(linkOut.String(), venvBinDir), Equals, false)
+	c.Check(strings.Contains(linkOut.String(), "uv tool install"), Equals, false)
 }
 
 func (s *MySuite) TestInitSourceCheckoutRequiresToolkitModule(c *C) {

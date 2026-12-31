@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -837,38 +838,91 @@ func TestInferSchedulerOpenClusterScheduler(t *testing.T) {
 
 // TestLLMsTxtDocLinksResolveInsideReleaseBundle checks that llms.txt, which
 // ships in the release bundle and the PyPI package without README.md, cmd/,
-// modules/ or docs/, links to those repo-only files by absolute GitHub URL,
-// that each absolute link points at a file that exists in the repo, and that
-// files shipped with llms.txt stay relative.
+// modules/, docs/, or non-runtime skill files, links to repo-only files by
+// absolute GitHub URL, that each link target exists in the repo, and that files
+// shipped alongside llms.txt stay relative.
 func TestLLMsTxtDocLinksResolveInsideReleaseBundle(t *testing.T) {
-	root := testRepoRoot(t)
-	llms := RenderLLMsTxt(Catalog{})
-	shippedPrefixes := []string{"AGENTS.md", "skills/", "examples/", "community/examples/", "llms-full.txt"}
-	repoOnlyPrefixes := []string{"README.md", "cmd/", "modules/", "docs/"}
-	for _, m := range regexp.MustCompile(`\]\(([^)\s]+)\)`).FindAllStringSubmatch(llms, -1) {
+	root, blueprints := cachedScan(t)
+	llms := RenderLLMsTxt(Catalog{Blueprints: blueprints})
+	for _, err := range validateLLMsTxtLinks(root, llms) {
+		t.Error(err)
+	}
+
+	for _, bad := range []string{
+		"[Root README](README.md)",
+		"[Skills Catalog](skills/README.md)",
+		"[Skill Eval](skills/cluster-blueprint-assistant/EVAL.yaml)",
+		"[Traversal](examples/../README.md)",
+		"[Sibling File](AGENTS.md.bak)",
+		"[Sibling Dir](examples-extra/foo.yaml)",
+	} {
+		errs := validateLLMsTxtLinks(root, bad)
+		if !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, "doesn't ship it") }) {
+			t.Errorf("validateLLMsTxtLinks(%q) = %v; want unbundled-file error", bad, errs)
+		}
+	}
+	if errs := validateLLMsTxtLinks(root, "[Bundled via URL]("+githubBlobMainURL+"AGENTS.md)"); len(errs) == 0 {
+		t.Errorf("validateLLMsTxtLinks unexpectedly allowed bundled file via absolute URL")
+	}
+}
+
+func isBundledLLMsTarget(root, rel string) bool {
+	rel = path.Clean(rel)
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return false
+	}
+	switch rel {
+	case "AGENTS.md", "llms.txt", "llms-full.txt":
+		return true
+	}
+	if strings.HasPrefix(rel, "examples/") || strings.HasPrefix(rel, "community/examples/") {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(rel, "skills/"); ok {
+		skill, sub, hasSub := strings.Cut(rest, "/")
+		if !hasSub || skill == "" || sub == "" {
+			return false // e.g. skills/README.md is omitted from PyPI wheels
+		}
+		base := filepath.Base(filepath.FromSlash(rel))
+		if base == "EVAL.yaml" || strings.HasSuffix(base, "_test.py") {
+			return false
+		}
+		_, err := os.Stat(filepath.Join(root, "skills", skill, "SKILL.md"))
+		return err == nil
+	}
+	return false
+}
+
+func validateLLMsTxtLinks(root, llms string) []string {
+	matches := regexp.MustCompile(`\]\(([^)\s]+)\)`).FindAllStringSubmatch(llms, -1)
+	if len(matches) == 0 {
+		return []string{"no markdown links found in llms.txt"}
+	}
+	var errs []string
+	for _, m := range matches {
 		target := m[1]
-		// Drop any #fragment so os.Stat checks the file path itself.
 		targetPath, _, _ := strings.Cut(target, "#")
+		if targetPath == "" {
+			continue
+		}
 		if rel, ok := strings.CutPrefix(targetPath, githubBlobMainURL); ok {
 			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
-				t.Errorf("llms.txt links to %s, but %s does not exist in the repo", target, rel)
+				errs = append(errs, "llms.txt links to "+target+", but "+rel+" does not exist in the repo")
 			}
-			if slices.ContainsFunc(shippedPrefixes, func(p string) bool { return strings.HasPrefix(rel, p) }) {
-				t.Errorf("llms.txt links to bundled file %s by absolute URL; keep it relative", rel)
+			if isBundledLLMsTarget(root, rel) {
+				errs = append(errs, "llms.txt links to bundled file "+rel+" by absolute URL; keep it relative")
 			}
 			continue
 		}
 		if strings.Contains(targetPath, "://") {
 			continue
 		}
-		if slices.ContainsFunc(repoOnlyPrefixes, func(p string) bool { return strings.HasPrefix(targetPath, p) }) {
-			t.Errorf("llms.txt links to %s relatively, but the release bundle doesn't ship it; use githubBlobMainURL", target)
-		}
-		if !slices.ContainsFunc(shippedPrefixes, func(p string) bool { return strings.HasPrefix(targetPath, p) }) {
-			t.Errorf("llms.txt relative link %s is not in a known bundled path", target)
+		if !isBundledLLMsTarget(root, targetPath) {
+			errs = append(errs, "llms.txt links to "+target+" relatively, but the release bundle or PyPI package doesn't ship it; use githubBlobMainURL")
 		}
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(targetPath))); err != nil {
-			t.Errorf("llms.txt links to %s, but %s does not exist in the repo", target, targetPath)
+			errs = append(errs, "llms.txt links to "+target+", but "+targetPath+" does not exist in the repo")
 		}
 	}
+	return errs
 }
