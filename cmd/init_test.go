@@ -631,7 +631,7 @@ func (s *MySuite) TestInitWarnSuggestsPathForPersistentBinaryOffPath(c *C) {
 	var notOnPath bytes.Buffer
 	warnIfEphemeralInstall(&notOnPath, bundleBin)
 	c.Check(strings.Contains(notOnPath.String(), "WARNING:"), Equals, true)
-	c.Check(strings.Contains(notOnPath.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", bundleDir)), Equals, true)
+	c.Check(strings.Contains(notOnPath.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", posixExpectedPath(bundleDir))), Equals, true)
 	c.Check(strings.Contains(notOnPath.String(), "uv tool install"), Equals, false)
 	c.Check(strings.Contains(notOnPath.String(), "pip install"), Equals, false)
 
@@ -641,7 +641,7 @@ func (s *MySuite) TestInitWarnSuggestsPathForPersistentBinaryOffPath(c *C) {
 	initLookPath = func(string) (string, error) { return otherBin, nil }
 	var mismatch bytes.Buffer
 	warnIfEphemeralInstall(&mismatch, bundleBin)
-	c.Check(strings.Contains(mismatch.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", bundleDir)), Equals, true)
+	c.Check(strings.Contains(mismatch.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", posixExpectedPath(bundleDir))), Equals, true)
 	c.Check(strings.Contains(mismatch.String(), "uv tool install"), Equals, false)
 
 	// Windows gets a PowerShell Path hint instead of export.
@@ -661,7 +661,7 @@ func (s *MySuite) TestInitWarnSuggestsPathForPersistentBinaryOffPath(c *C) {
 	c.Assert(err, IsNil)
 	var rel bytes.Buffer
 	warnIfEphemeralInstall(&rel, "bin/gcluster")
-	c.Check(strings.Contains(rel.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", absBin)), Equals, true)
+	c.Check(strings.Contains(rel.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", posixExpectedPath(absBin))), Equals, true)
 	c.Check(strings.Contains(rel.String(), "export PATH=\"bin:"), Equals, false)
 
 	// Ephemeral uv cache paths keep the persistent-install hint even when PATH matches.
@@ -716,9 +716,15 @@ func (s *MySuite) TestInitWarnHandlesSymlinkedToolBinAndVenv(c *C) {
 	}
 	var linkOut bytes.Buffer
 	warnIfEphemeralInstall(&linkOut, localBin)
-	c.Check(strings.Contains(linkOut.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", localBinDir)), Equals, true)
-	c.Check(strings.Contains(linkOut.String(), venvBinDir), Equals, false)
+	c.Check(strings.Contains(linkOut.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", posixExpectedPath(localBinDir))), Equals, true)
+	c.Check(strings.Contains(linkOut.String(), posixExpectedPath(venvBinDir)), Equals, false)
 	c.Check(strings.Contains(linkOut.String(), "uv tool install"), Equals, false)
+}
+
+// posixExpectedPath escapes host backslashes the same way addToPathHint does
+// when initGOOS is pinned to "linux" on a Windows test runner.
+func posixExpectedPath(p string) string {
+	return strings.ReplaceAll(p, `\`, `\\`)
 }
 
 func (s *MySuite) TestInitSourceCheckoutRequiresToolkitModule(c *C) {
