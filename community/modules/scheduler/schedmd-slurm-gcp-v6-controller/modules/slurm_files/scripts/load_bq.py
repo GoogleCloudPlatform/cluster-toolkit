@@ -173,7 +173,7 @@ slurm_field_map = {
     "group": "Group",
     "gid": "Gid",
     "qos": "Qos",
-    "exit_code": "ExitCode",
+    "exitcode": "ExitCode",
     "alloc_cpus": "AllocCPUs",
     "alloc_nodes": "AllocNodes",
     "alloc_tres": "AllocTres",

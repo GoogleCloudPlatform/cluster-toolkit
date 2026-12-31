@@ -524,6 +524,12 @@ def test_job_without_start_time_is_loaded(sacct, no_time):
     assert rows[0]["start_time"] is None and rows[0]["job_name"] == "ok"
 
 
+def test_exit_code_is_loaded(sacct):
+    field = next(k for k, v in load_bq.slurm_field_map.items() if v == "ExitCode")
+    sacct.lines = [sacct_line(1, **{field: "1:0"})]
+    assert load_jobs()[0]["exitcode"] == "1:0"
+
+
 @pytest.mark.parametrize(
     "bad_json",
     [
