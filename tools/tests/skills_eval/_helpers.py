@@ -81,7 +81,7 @@ def make_fake_exec(
             return _FakeProc(0, status_all if "--untracked-files=all" in cmd else status_examples)
         elif cmd[0] == "find":
             return _FakeProc(0, find_out)
-        elif cmd[0] in ("gemini", "codex", "claude"):
+        elif cmd[0] in ("gemini", "codex", "claude", "rovo"):
             return _FakeProc(agent_rc, agent_out)
         return _FakeProc(0)
     return exec_fn

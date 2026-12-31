@@ -172,6 +172,29 @@ class TestLiveBackend(unittest.TestCase):
             cmd = self._backend(self._fake_exec(), agent=agent)._agent_command("do the thing")
             self.assertTrue(cmd[0] == tmpl[0] and "do the thing" in cmd and "{prompt}" not in " ".join(cmd))
 
+    def test_rovo_runs_one_instruction_with_default_permissions(self):
+        backend = self._backend(self._fake_exec(agent_out="PONG"), agent="rovo", require_gcluster=False)
+        self.assertTrue(backend.check_prerequisites()[0])
+        prompt = "--help with 'quoted' text\nand multiple lines"
+        self.assertEqual(backend._agent_command(prompt), ["rovo", "run", "--", prompt])
+
+    def test_rovo_oauth_failure_is_not_an_evaluation(self):
+        for prefix in ("", "[ERROR] "):
+            with self.subTest(prefix=prefix):
+                error = prefix + "OAuth authentication failed: Network error requesting device code"
+                backend = self._backend(self._fake_exec(agent_out=error, agent_rc=1), agent="rovo", require_gcluster=False)
+                ok, message = backend.check_prerequisites()
+                self.assertFalse(ok)
+                self.assertIn("is not usable", message)
+                backend.run_case("skill", "prompt", {"name": "auth"})
+                self.assertEqual(backend.oracles["auth"].agent_not_run, "OAuth authentication failed")
+
+    def test_rovo_success_can_quote_oauth_errors(self):
+        answer = "OAuth authentication failed: this message means you need to sign in."
+        backend = self._backend(self._fake_exec(agent_out=answer, agent_rc=0), agent="rovo", require_gcluster=False)
+        backend.run_case("skill", "Explain the error", {"name": "explain"})
+        self.assertFalse(backend.oracles["explain"].agent_not_run)
+
     def test_prerequisites_missing_agent_binary(self):
         ok, msg = self._backend(self._fake_exec(), which=lambda name: None if name == "gemini" else "/usr/bin/x").check_prerequisites()
         self.assertTrue(not ok and "gemini" in msg)
