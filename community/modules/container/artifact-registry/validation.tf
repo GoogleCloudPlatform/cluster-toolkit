@@ -37,6 +37,14 @@ resource "terraform_data" "input_validation" {
 
     precondition {
       condition = (
+        var.grant_secret_accessor != true ||
+        (var.use_upstream_credentials && var.repo_mode == "REMOTE_REPOSITORY")
+      )
+      error_message = "grant_secret_accessor may be set to true only when repo_mode=REMOTE_REPOSITORY and use_upstream_credentials=true."
+    }
+
+    precondition {
+      condition = (
         !var.use_upstream_credentials ||
         var.repo_mode == "REMOTE_REPOSITORY"
       )

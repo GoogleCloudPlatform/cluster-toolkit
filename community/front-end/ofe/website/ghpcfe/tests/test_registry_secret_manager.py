@@ -268,6 +268,7 @@ class RegistrySecretManagerTests(unittest.TestCase):
     def test_artifact_registry_template_and_clusterinfo_use_valid_fields(self):
         tmpl = ARTIFACT_REGISTRY_TEMPLATE_PATH.read_text(encoding="utf-8")
         self.assertIn("repo_password_secret_version", tmpl)
+        self.assertIn("grant_secret_accessor: true", tmpl)
         self.assertNotIn("repo_password:", tmpl)
         self.assertIn('exclude = ("repo_password",)', ADMIN_PATH.read_text(encoding="utf-8"))
 
@@ -283,9 +284,15 @@ class RegistrySecretManagerTests(unittest.TestCase):
             / "artifact-registry"
         )
         main_tf = (tf_dir / "main.tf").read_text(encoding="utf-8")
+        self.assertIn('resource "google_project_service_identity" "artifact_registry"', main_tf)
+        self.assertIn('service  = "artifactregistry.googleapis.com"', main_tf)
         self.assertIn("google_secret_manager_secret_iam_member", main_tf)
         self.assertIn('role      = "roles/secretmanager.secretAccessor"', main_tf)
-        self.assertIn("@gcp-sa-artifactregistry.iam.gserviceaccount.com", main_tf)
+        self.assertIn(
+            "serviceAccount:${google_project_service_identity.artifact_registry[0].email}",
+            main_tf,
+        )
+        self.assertIn("count = local.grant_secret_accessor ? 1 : 0", main_tf)
         self.assertIn(
             "google_secret_manager_secret_iam_member.artifact_registry_secret_accessor",
             main_tf,
@@ -296,6 +303,7 @@ class RegistrySecretManagerTests(unittest.TestCase):
             "^projects/[A-Za-z0-9._:-]+/secrets/[A-Za-z0-9_-]+/versions/([0-9]+|latest)$",
             vars_tf,
         )
+        self.assertIn('variable "grant_secret_accessor"', vars_tf)
 
     def test_cluster_update_view_sets_cluster_fk_and_cleans_up_orphans(self):
         views_src = (GHPCFE_DIR / "views" / "clusters.py").read_text(

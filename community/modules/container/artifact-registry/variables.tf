@@ -61,6 +61,17 @@ variable "repo_password_secret_version" {
   }
 }
 
+variable "grant_secret_accessor" {
+  description = <<-DOC
+    Whether to grant roles/secretmanager.secretAccessor to the Artifact Registry
+    service agent on the upstream credentials secret. Defaults to true when this
+    module creates the secret and false when repo_password_secret_version is
+    provided externally.
+  DOC
+  type        = bool
+  default     = null
+}
+
 variable "repository_kms_key_name" {
   description = <<-DOC
     The full resource name of a Cloud KMS CryptoKey used to encrypt the
