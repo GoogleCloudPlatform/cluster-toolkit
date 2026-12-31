@@ -13,7 +13,11 @@
 # limitations under the License.
 
 # Smoke test: verify GPUDirect Storage (/dev/nvidia-fs*) in an unprivileged GPU pod.
-#   kubectl apply -f a5x-gds-test.yaml && kubectl logs -f a5x-gds-test
+#   kubectl apply -f examples/gke-a5x-bm/a5x-gds-test.yaml
+#   kubectl wait --for=jsonpath='{.status.phase}'=Succeeded \
+#     pod/a5x-gds-test --timeout=300s
+#   kubectl logs a5x-gds-test
+#   kubectl delete -f examples/gke-a5x-bm/a5x-gds-test.yaml
 apiVersion: v1
 kind: Pod
 metadata:
