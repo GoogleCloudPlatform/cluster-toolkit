@@ -14,6 +14,7 @@
 
 import errno
 import fcntl
+import json
 import logging
 import os
 import shutil
@@ -21,6 +22,8 @@ import stat
 import subprocess
 import sys
 import textwrap
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest import mock
@@ -1246,3 +1249,63 @@ def test_open_pid_file_root_fchown(
         fchown_mock.assert_not_called()
     if fchown_err is not None:
         assert "Failed to adjust ownership" in caplog.text
+
+
+@pytest.fixture
+def local_tz_controller(monkeypatch):
+    """Run on a controller whose local time has DST (US Pacific)."""
+    with monkeypatch.context() as m:
+        m.setenv("TZ", "PST8PDT,M3.2.0,M11.1.0")
+        time.tzset()
+        yield
+    time.tzset()
+
+
+def _maintenance_lookup(window_start: str) -> mock.MagicMock:
+    lkp = mock.MagicMock()
+    lkp.scontrol = "scontrol"
+    inst = mock.MagicMock()
+    inst.resource_status.upcoming_maintenance.window_start_time = (
+        util.parse_gcp_timestamp(window_start)
+    )
+    lkp.instances.return_value = {"testcl-ns-0": inst}
+    nodeset = TstNodeset()
+    nodeset.enable_maintenance_reservation = True  # type: ignore[attr-defined]
+    lkp.node_nodeset.return_value = nodeset
+    return lkp
+
+
+def _sync_maintenance(lkp, reservations) -> List[Any]:
+    with mock.patch.object(util, "run") as mock_run:
+        mock_run.return_value.stdout = json.dumps({"reservations": reservations})
+        slurmsync.sync_maintenance_reservation(lkp)
+    return mock_run.call_args_list
+
+
+def test_sync_maintenance_reservation_uses_utc(local_tz_controller):
+    # 09:30 UTC is 01:30 local, which happens twice when DST ends
+    lkp = _maintenance_lookup("2026-11-01T01:30:00-08:00")
+
+    calls = _sync_maintenance(lkp, [])
+
+    create = next(c for c in calls if " create reservation " in c.args[0])
+    assert "starttime=2026-11-01T09:30:00 " in create.args[0]
+    assert create.kwargs["env"]["TZ"] == "UTC"
+
+
+def test_sync_maintenance_reservation_keeps_matching_reservation(local_tz_controller):
+    lkp = _maintenance_lookup("2026-12-30T02:00:00-08:00")
+    reservation = {
+        "name": "testcl-ns-0_maintenance",
+        "node_list": "testcl-ns-0",
+        "node_count": 1,
+        "start_time": {
+            "number": int(
+                datetime.fromisoformat("2026-12-30T10:00:00+00:00").timestamp()
+            )
+        },
+    }
+
+    calls = _sync_maintenance(lkp, [reservation])
+
+    assert [c.args[0] for c in calls] == ["scontrol show reservation --json"]
