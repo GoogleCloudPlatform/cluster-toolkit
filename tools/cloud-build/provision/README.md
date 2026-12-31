@@ -16,15 +16,16 @@ When prompted for project, use integration test project.
 
 ## PR Checks Logs Bucket
 
-Least-privilege PR check triggers that run PR code without Secret Manager
-access or GCP infrastructure provisioning (and post build logs inline to
-GitHub via `INCLUDE_BUILD_LOGS_WITH_STATUS`) write build logs to a dedicated
-GCS bucket `gs://<PROJECT_ID>-pr-checks-logs` instead of the shared project
-Cloud Build logs bucket:
+Dedicated-SA PR check triggers that run without Secret Manager access or GCP
+infrastructure provisioning write build logs to a dedicated GCS bucket
+`gs://<PROJECT_ID>-pr-checks-logs` instead of the shared project Cloud Build
+logs bucket:
 
 - **Use `gs://<PROJECT_ID>-pr-checks-logs`:** `PR-validation`,
-  `PR-Go-1-26-build-test`, `PR-ofe-venv`, `PR-skills-smoke-eval`, and
-  `PR-test-skills-full-eval`.
+  `PR-Go-1-26-build-test`, `PR-ofe-venv` (which also post build logs inline to
+  GitHub via `INCLUDE_BUILD_LOGS_WITH_STATUS`), `PR-skills-smoke-eval`, and
+  `PR-test-skills-full-eval` (which keep build logs in Cloud Build / GCS
+  without inlining them into GitHub status checks).
 - **Keep on the default/privileged Cloud Build logs buckets:** `DAILY-*`,
   `WEEKLY-*`, `PR-test-*`, `PR-OFE-test`, and `PR-k8s-kind-e2e` (builds that
   access Secret Manager or provision/clean up GCP infrastructure, so
@@ -198,6 +199,36 @@ Operators running `terraform apply` need `roles/iam.serviceAccountUser` on
 also grant `roles/storage.objectViewer` and `roles/storage.legacyBucketReader`
 on `gs://${PROJECT_ID}_cloudbuild`.
 
+## OFE Integration Test Service Account
+
+`PR-OFE-test` runs `tools/cloud-build/daily-tests/builds/ofe-deployment.yaml`
+with manual approval enabled (`approval_required = true`, matching `PR-test-*`)
+and omits `INCLUDE_BUILD_LOGS_WITH_STATUS`. `var.ofe_test_service_account`
+keeps `default = null` (using the project default Cloud Build service account)
+until a dedicated custom service account is provisioned and
+`tools/cloud-build/daily-tests/builds/ofe-deployment.yaml` configures
+`logsBucket` or `defaultLogsBucketBehavior`; once those prerequisites are in
+place, a follow-up can default via `coalesce(...)` so plain `terraform apply`
+does not revert to the default service account.
+
+To run `PR-OFE-test` under a dedicated custom IAM service account, set
+`TF_VAR_ofe_test_service_account="projects/<PROJECT_ID>/serviceAccounts/<SA_EMAIL>"`
+after creating the service account and granting the roles required by OFE
+deployment, `roles/secretmanager.secretAccessor` on the secrets in
+`availableSecrets` in `ofe-deployment.yaml` (`gcluster-develop-release-bucket`
+and `triage-*`), and either `roles/cloudbuild.builds.builder` or the minimal
+set (`roles/logging.logWriter`, `roles/cloudbuild.builds.viewer` for
+`check_running_build.sh`, repo-scoped `roles/artifactregistry.reader` on
+`us-central1/hpc-toolkit-repo`, and logs-bucket write access). Operators
+running `terraform apply` also need `roles/iam.serviceAccountUser` on the
+custom service account.
+
+**Rollout order:** `PR-OFE-test` matches `branch = ".*"` and loads
+`tools/cloud-build/daily-tests/builds/ofe-deployment.yaml` from each PR head
+commit. Merge the `logsBucket`/`defaultLogsBucketBehavior` update to `develop`
+(and rebase open PRs) before applying a custom service account; otherwise
+builds on branches without it will fail immediately.
+
 ## Hotfix Triggers
 
 **Rollout order:** `HOTFIX-test-*` triggers in `hotfix-tests.tf` match
@@ -276,6 +307,7 @@ the gated build YAMLs are merged onto `main` (and picked up by any active
 | <a name="input_daily_tests_dev_exceptions"></a> [daily\_tests\_dev\_exceptions](#input\_daily\_tests\_dev\_exceptions) | List of daily tests that must run in hpc-toolkit-dev in addition to hpc-toolkit-dev-2 (e.g. due to hardware reservations or quota constraints) | `set(string)` | <pre>[<br/>  "gke-g4-confidential",<br/>  "gke-tpu-7x"<br/>]</pre> | no |
 | <a name="input_daily_tests_project_id"></a> [daily\_tests\_project\_id](#input\_daily\_tests\_project\_id) | The GCP project for daily tests | `string` | `"hpc-toolkit-dev-2"` | no |
 | <a name="input_daily_tests_service_account"></a> [daily\_tests\_service\_account](#input\_daily\_tests\_service\_account) | The service account to run daily tests under. If null, the default Cloud Build service account is used. For projects enforcing BYOSA (like hpc-toolkit-dev-2), you must set this via environment variable, e.g. export TF\_VAR\_daily\_tests\_service\_account="projects/..." | `string` | `null` | no |
+| <a name="input_ofe_test_service_account"></a> [ofe\_test\_service\_account](#input\_ofe\_test\_service\_account) | Optional custom IAM service account resource name (`projects/<project>/serviceAccounts/<email>`) for `PR-OFE-test`. When `null`, uses the project default Cloud Build service account (matching `PR-test-*`). Setting a custom service account requires configuring a `logsBucket` or `defaultLogsBucketBehavior` in `tools/cloud-build/daily-tests/builds/ofe-deployment.yaml`; see `provision/README.md`. | `string` | `null` | no |
 | <a name="input_pr_validation_service_account"></a> [pr\_validation\_service\_account](#input\_pr\_validation\_service\_account) | Dedicated least-privilege service account resource name (`projects/<project>/serviceAccounts/<email>`) for the PR validation triggers (`PR-validation`, `PR-Go-1-26-build-test`, and `PR-ofe-venv`; excludes `PR-OFE-test` and `PR-test-*`). Defaults to `projects/<project_id>/serviceAccounts/pr-validation-runner@<project_id>.iam.gserviceaccount.com` when null. Requires project-level `roles/logging.logWriter`, repo-scoped `roles/artifactregistry.reader` on `us-central1/hpc-toolkit-repo` (needed by `PR-validation`), and bucket-scoped `roles/storage.objectUser` plus `roles/storage.legacyBucketReader` on `gs://<project_id>-pr-checks-logs`; see `provision/README.md`. | `string` | `null` | no |
 | <a name="input_project_id"></a> [project\_id](#input\_project\_id) | GCP project ID | `string` | `"hpc-toolkit-dev"` | no |
 | <a name="input_region"></a> [region](#input\_region) | GCP region | `string` | `"us-central1"` | no |

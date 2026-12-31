@@ -78,8 +78,6 @@ resource "google_cloudbuild_trigger" "pr_skills_smoke_eval" {
     _EVAL_CASES       = "smoke"
     _EVAL_CONCURRENCY = "4"
   }
-
-  include_build_logs = "INCLUDE_BUILD_LOGS_WITH_STATUS"
 }
 
 resource "google_cloudbuild_trigger" "pr_test_skills_full_eval" {
@@ -108,6 +106,4 @@ resource "google_cloudbuild_trigger" "pr_test_skills_full_eval" {
     _EVAL_CASES       = "all"
     _EVAL_CONCURRENCY = "4"
   }
-
-  include_build_logs = "INCLUDE_BUILD_LOGS_WITH_STATUS"
 }
