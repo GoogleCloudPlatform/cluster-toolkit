@@ -1960,7 +1960,8 @@ class Lookup:
         # Serializes first-call prefetch across mig_flex.resume_tpu_chunks() worker threads.
         self._prefetch_lock = threading.Lock()
         self._prefetch_attempted = False
-        # Retained in memory because file_cache is a no-op when user 'slurm' does not exist.
+        # Prefetched templates are kept in memory, so later lookups need no file read
+        # and the prefetch still helps when file_cache falls back to NoCache.
         self._prefetched_templates: Dict[str, NSDict] = {}
 
     @property
