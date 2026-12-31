@@ -214,9 +214,14 @@ does not revert to the default service account.
 To run `PR-OFE-test` under a dedicated custom IAM service account, set
 `TF_VAR_ofe_test_service_account="projects/<PROJECT_ID>/serviceAccounts/<SA_EMAIL>"`
 after creating the service account and granting the roles required by OFE
-deployment plus `roles/logging.logWriter` and logs-bucket write access (or
-`roles/cloudbuild.builds.builder`). Operators running `terraform apply` also
-need `roles/iam.serviceAccountUser` on the custom service account.
+deployment, `roles/secretmanager.secretAccessor` on the secrets in
+`availableSecrets` in `ofe-deployment.yaml` (`gcluster-develop-release-bucket`
+and `triage-*`), and either `roles/cloudbuild.builds.builder` or the minimal
+set (`roles/logging.logWriter`, `roles/cloudbuild.builds.viewer` for
+`check_running_build.sh`, repo-scoped `roles/artifactregistry.reader` on
+`us-central1/hpc-toolkit-repo`, and logs-bucket write access). Operators
+running `terraform apply` also need `roles/iam.serviceAccountUser` on the
+custom service account.
 
 **Rollout order:** `PR-OFE-test` matches `branch = ".*"` and loads
 `tools/cloud-build/daily-tests/builds/ofe-deployment.yaml` from each PR head
