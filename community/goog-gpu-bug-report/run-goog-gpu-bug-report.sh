@@ -52,6 +52,7 @@ set -euo pipefail
 
 readonly DEFAULT_IMAGE="us-central1-docker.pkg.dev/gce-ai-infra/goog-gpu-bug-report-repo/goog-gpu-bug-report:latest"
 readonly CONTAINER_NAME="goog-gpu-bug-report"
+readonly BUG_REPORT_OUTPUT_DIR="/tmp/goog_gpu_bug_reports"
 # NVIDIA Container Toolkit 1.18.0 made JIT-CDI the runtime's default ("auto")
 # mode. Older releases default to legacy mode, which leaves out nvidia-imex and
 # nvidia-imex-ctl.
@@ -130,20 +131,19 @@ main() {
 		exit 1
 	fi
 
-	local -r output_dir="/tmp/goog_gpu_bug_reports"
-	if [[ -L "${output_dir}" ]] || { [[ -e "${output_dir}" ]] && [[ ! -d "${output_dir}" ]]; }; then
-		echo "Output path must be a regular directory: ${output_dir}" >&2
+	if [[ -L "${BUG_REPORT_OUTPUT_DIR}" ]] || { [[ -e "${BUG_REPORT_OUTPUT_DIR}" ]] && [[ ! -d "${BUG_REPORT_OUTPUT_DIR}" ]]; }; then
+		echo "Output path must be a regular directory: ${BUG_REPORT_OUTPUT_DIR}" >&2
 		exit 1
 	fi
-	if [[ ! -d "${output_dir}" ]]; then
-		mkdir -m 0700 "${output_dir}"
+	if [[ ! -d "${BUG_REPORT_OUTPUT_DIR}" ]]; then
+		mkdir -m 0700 "${BUG_REPORT_OUTPUT_DIR}"
 	fi
 
 	local -a common_args=(
 		--rm --name "${CONTAINER_NAME}"
 		--privileged --network=host --uts=host --pid=host
 		-e SYSTEMD_IGNORE_CHROOT=1
-		-v "${output_dir}:${output_dir}" -v /dev:/dev -v /run:/run
+		-v "${BUG_REPORT_OUTPUT_DIR}:${BUG_REPORT_OUTPUT_DIR}" -v /dev:/dev -v /run:/run
 	)
 	# Host paths that are mounted at the same path if they exist. A ":ro" suffix
 	# mounts the path read-only.

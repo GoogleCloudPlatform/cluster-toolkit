@@ -613,35 +613,17 @@ def CollectNvidiaSmiTopo(output_directory: str) -> Artifact:
 def _EnsureOutputDirectory(directory: str) -> None:
   """Ensures directory exists as a regular 0700 directory."""
   normalized = os.path.normpath(directory)
-  if os.path.lexists(normalized):
-    st = os.lstat(normalized)
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-      raise ValueError(
-          f"Output path must be a regular directory: {normalized}"
-      )
-    return
-  parent = os.path.dirname(normalized)
-  if parent and parent != normalized:
-    _EnsureOutputDirectory(parent)
-  try:
-    os.mkdir(normalized, 0o700)
-  except FileExistsError:
-    st = os.lstat(normalized)
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-      raise ValueError(
-          f"Output path must be a regular directory: {normalized}"
-      ) from None
-
-
-def _CreateRunOutputDirectory(
-    base_directory: str, timestamp: str, instance_id: str
-) -> str:
-  """Creates a unique per-run output directory under base_directory."""
-  _EnsureOutputDirectory(base_directory)
-  return tempfile.mkdtemp(
-      prefix=f"{timestamp}_vm_id_{instance_id}_",
-      dir=base_directory,
-  )
+  if not os.path.lexists(normalized):
+    parent = os.path.dirname(normalized)
+    if parent and parent != normalized:
+      _EnsureOutputDirectory(parent)
+    try:
+      os.mkdir(normalized, 0o700)
+      return
+    except FileExistsError:
+      pass
+  if not stat.S_ISDIR(os.lstat(normalized).st_mode):
+    raise ValueError(f"Output path must be a regular directory: {normalized}")
 
 
 def GenerateBugReport(
@@ -1440,9 +1422,10 @@ def main(argv: Sequence[str]) -> None | int:
     # Drop any block left behind by an earlier run in a reused container.
     RemoveMftKernelModulesBlock()
 
-    mft_staging_dir = None
     mft_installer_path = None
-    try:
+    with tempfile.TemporaryDirectory(
+        prefix="mft-", dir=constants.MFT_STAGING_PARENT_DIR
+    ) as mft_staging_dir:
       if mft_mode == "never":
         # Force the driverless path even if the modules are already present.
         DisableMftKernelModules()
@@ -1471,9 +1454,6 @@ def main(argv: Sequence[str]) -> None | int:
       else:
         logging.info("Host OS is non-COS. Attempting DKMS kernel compilation.")
         try:
-          mft_staging_dir = tempfile.mkdtemp(
-              prefix="mft-", dir=constants.MFT_STAGING_PARENT_DIR
-          )
           mft_installer_path = DownloadAndUnpackMft(
               architecture=gce_instance_info.architecture,
               mft_version=mft_version,
@@ -1505,10 +1485,6 @@ def main(argv: Sequence[str]) -> None | int:
       if not IsMftInstalled():
         try:
           if mft_installer_path is None:
-            if mft_staging_dir is None:
-              mft_staging_dir = tempfile.mkdtemp(
-                  prefix="mft-", dir=constants.MFT_STAGING_PARENT_DIR
-              )
             mft_installer_path = DownloadAndUnpackMft(
                 architecture=gce_instance_info.architecture,
                 mft_version=mft_version,
@@ -1518,9 +1494,6 @@ def main(argv: Sequence[str]) -> None | int:
           InstallMftUserspaceSoftware(mft_installer_path=mft_installer_path)
         except Exception as e:  # pylint: disable=broad-exception-caught
           logging.warning("Failed to install MFT userspace software: %s", e)
-    finally:
-      if mft_staging_dir is not None:
-        shutil.rmtree(mft_staging_dir, ignore_errors=True)
     # Covers MFT installed by the DKMS build or already present, not just the
     # userspace install above.
     if IsMftInstalled():
@@ -1546,10 +1519,10 @@ def main(argv: Sequence[str]) -> None | int:
   timestamp = datetime.datetime.now(tz=datetime.timezone.utc).strftime(
       "utc_%Y_%m_%d_%H_%M_%S"
   )
-  local_bug_report_directory = _CreateRunOutputDirectory(
-      base_directory=constants.BUG_REPORT_OUTPUT_DIR,
-      timestamp=timestamp,
-      instance_id=gce_instance_info.instance_id,
+  _EnsureOutputDirectory(constants.BUG_REPORT_OUTPUT_DIR)
+  local_bug_report_directory = tempfile.mkdtemp(
+      prefix=f"{timestamp}_vm_id_{gce_instance_info.instance_id}_",
+      dir=constants.BUG_REPORT_OUTPUT_DIR,
   )
   # Generate GPU VM bug report artifacts.
   try:
