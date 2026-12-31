@@ -32,17 +32,25 @@ def main() -> None:
     - TRIAGE_CLOUD_RUN_URL: Target endpoint URL for the backend Triage service.
     - TRIAGE_PROJECT_NUMBER: GCP project number associated with the active pipeline.
     """
-    build_id = os.environ.get("TRIAGE_BUILD_ID")
-    project_number = os.environ.get("TRIAGE_PROJECT_NUMBER")
-    cloud_run_url = os.environ.get("TRIAGE_CLOUD_RUN_URL")
-    invoker_sa = os.environ.get("TRIAGE_INVOKER_SA")
-
-    if not build_id or not project_number or not cloud_run_url or not invoker_sa:
+    required_vars = (
+        "TRIAGE_BUILD_ID",
+        "TRIAGE_PROJECT_NUMBER",
+        "TRIAGE_CLOUD_RUN_URL",
+        "TRIAGE_INVOKER_SA",
+    )
+    env = {k: os.environ.get(k, "").strip() for k in required_vars}
+    missing = [k for k, v in env.items() if not v]
+    if missing:
         print(
-            "Missing required environment variables for Triage Agent Trigger.",
+            f"Missing required environment variable(s) for Triage Agent Trigger: {', '.join(missing)}",
             file=sys.stderr,
         )
         sys.exit(1)
+
+    build_id = env["TRIAGE_BUILD_ID"]
+    project_number = env["TRIAGE_PROJECT_NUMBER"]
+    cloud_run_url = env["TRIAGE_CLOUD_RUN_URL"]
+    invoker_sa = env["TRIAGE_INVOKER_SA"]
 
     try:
         proc = subprocess.run(

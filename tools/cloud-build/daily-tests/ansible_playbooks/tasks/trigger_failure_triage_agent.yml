@@ -19,13 +19,13 @@
     PROJECT_ID: "{{ project | default('') }}"
     TRIAGE_BUILD_ID: "{{ full_build_id | default('') }}"
   ansible.builtin.shell: |
-    if [ -z "$PROJECT_ID" ]; then
-      echo "ERROR: PROJECT_ID is empty or undefined." >&2
-      exit 1
-    fi
     if [ -z "$TRIAGE_BUILD_ID" ]; then
       echo "SKIPPED: full_build_id is empty or undefined." >&2
       exit 0
+    fi
+    if [ -z "$PROJECT_ID" ]; then
+      echo "ERROR: Ansible variable 'project' is empty or undefined (pass -e project=<project_id>)." >&2
+      exit 1
     fi
     if [ -f "/tmp/triage-agent-triggered-${TRIAGE_BUILD_ID}" ]; then
       echo "ALREADY_TRIGGERED"

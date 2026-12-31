@@ -16,6 +16,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -26,15 +27,24 @@ import urllib.request
 HYDRATION_TIMEOUT_SECONDS = 300
 POLL_TIMEOUT_SECONDS = 900
 
+_RFC3339_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}:\d{2})$"
+)
+
 
 def _parse_rfc3339(value: Optional[str]) -> Optional[datetime]:
     if not value or not isinstance(value, str):
         return None
+    match = _RFC3339_RE.fullmatch(value.strip())
+    if not match:
+        return None
+    date_part, time_part, frac_part, tz_part = match.groups()
+    frac_iso = f".{frac_part[:6].ljust(6, '0')}" if frac_part else ""
+    tz_iso = "+00:00" if tz_part.upper() == "Z" else tz_part
     try:
-        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
+        return datetime.fromisoformat(
+            f"{date_part}T{time_part}{frac_iso}{tz_iso}"
+        ).astimezone(timezone.utc)
     except ValueError:
         return None
 
@@ -44,7 +54,7 @@ def _is_fresh(doc: dict[str, Any], triggered_at: Optional[datetime]) -> bool:
         return True
     update_time = _parse_rfc3339(doc.get("updateTime"))
     if update_time is None:
-        return True
+        return False
     return update_time >= triggered_at
 
 
@@ -95,17 +105,24 @@ def main() -> None:
     - TRIAGE_TRIGGERED_AT: RFC 3339 UTC timestamp from when /trigger was called;
       documents with an older Firestore `updateTime` are ignored as stale retries.
     """
-    build_id = os.environ.get("TRIAGE_BUILD_ID")
-    firestore_url = os.environ.get("TRIAGE_FIRESTORE_URL")
-    invoker_sa = os.environ.get("TRIAGE_INVOKER_SA")
-    triggered_at = _parse_rfc3339(os.environ.get("TRIAGE_TRIGGERED_AT"))
-
-    if not build_id or not firestore_url or not invoker_sa:
+    required_vars = (
+        "TRIAGE_BUILD_ID",
+        "TRIAGE_FIRESTORE_URL",
+        "TRIAGE_INVOKER_SA",
+    )
+    env = {k: os.environ.get(k, "").strip() for k in required_vars}
+    missing = [k for k, v in env.items() if not v]
+    if missing:
         print(
-            "Missing required environment variables for Triage Agent verification.",
+            f"Missing required environment variable(s) for Triage Agent verification: {', '.join(missing)}",
             file=sys.stderr,
         )
         sys.exit(1)
+
+    build_id = env["TRIAGE_BUILD_ID"]
+    firestore_url = env["TRIAGE_FIRESTORE_URL"]
+    invoker_sa = env["TRIAGE_INVOKER_SA"]
+    triggered_at = _parse_rfc3339(os.environ.get("TRIAGE_TRIGGERED_AT"))
 
     try:
         proc = subprocess.run(
@@ -140,14 +157,17 @@ def main() -> None:
     # (26 runs, Oct 2026), so wait up to 5 minutes rather than 1.
     doc_hydrated = False
     last_error: Optional[str] = None
+    stale_update_time: Optional[str] = None
     hydration_deadline = time.monotonic() + HYDRATION_TIMEOUT_SECONDS
     while time.monotonic() < hydration_deadline:
         try:
             with urllib.request.urlopen(req, timeout=10) as response:
                 doc = json.loads(response.read().decode())
-            if isinstance(doc, dict) and "name" in doc and _is_fresh(doc, triggered_at):
-                doc_hydrated = True
-                break
+            if isinstance(doc, dict) and "name" in doc:
+                if _is_fresh(doc, triggered_at):
+                    doc_hydrated = True
+                    break
+                stale_update_time = str(doc.get("updateTime", "unknown"))
             last_error = None
         except urllib.error.HTTPError as e:
             last_error = _handle_http_error(e, (404, 408, 429))
@@ -159,14 +179,19 @@ def main() -> None:
 
     if not doc_hydrated:
         detail = f" (last error: {last_error})" if last_error else ""
-        print(
-            f"Agent failed to start: Database document was not created within 5 minutes{detail}.",
-            file=sys.stderr,
-        )
+        if stale_update_time is not None:
+            msg = (
+                f"Agent failed to start: Database document was not updated after trigger "
+                f"(found stale updateTime={stale_update_time}) within 5 minutes{detail}."
+            )
+        else:
+            msg = f"Agent failed to start: Database document was not created within 5 minutes{detail}."
+        print(msg, file=sys.stderr)
         sys.exit(1)
 
     # Poll for completion status
     last_error = None
+    last_status: Optional[str] = None
     poll_deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
     while time.monotonic() < poll_deadline:
         try:
@@ -174,6 +199,7 @@ def main() -> None:
                 doc = json.loads(response.read().decode())
             if isinstance(doc, dict) and _is_fresh(doc, triggered_at):
                 status = _get_status(doc)
+                last_status = status
                 if status == "failed":
                     # "failed" has two meanings. The agent writes the result of the
                     # build ("failed" or "success") into `status` for a moment just
@@ -183,6 +209,7 @@ def main() -> None:
                     with urllib.request.urlopen(req, timeout=10) as response:
                         doc = json.loads(response.read().decode())
                     status = _get_status(doc) if isinstance(doc, dict) else ""
+                    last_status = status
                 if status in ("completed", "failed"):
                     exec_sum = _get_executive_summary(doc)
                     print(
@@ -200,9 +227,14 @@ def main() -> None:
         if remaining > 0:
             time.sleep(min(30.0, remaining))
 
-    detail = f" (last error: {last_error})" if last_error else ""
+    details = []
+    if last_status is not None:
+        details.append(f"last status: {last_status!r}")
+    if last_error:
+        details.append(f"last error: {last_error}")
+    detail = f" ({', '.join(details)})" if details else ""
     print(
-        f"Agent failed to complete analysis within the time limit{detail}.",
+        f"Agent failed to complete analysis within 15 minutes{detail}.",
         file=sys.stderr,
     )
     sys.exit(1)

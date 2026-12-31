@@ -43,10 +43,10 @@ def _http_err(code: int, body: bytes = b"err") -> urllib.error.HTTPError:
 
 class TriggerTriageAgentTest(unittest.TestCase):
     ENV = {
-        "TRIAGE_BUILD_ID": "b-123",
-        "TRIAGE_PROJECT_NUMBER": "999",
-        "TRIAGE_CLOUD_RUN_URL": "https://agent.run.app/",
-        "TRIAGE_INVOKER_SA": "invoker@proj.iam.gserviceaccount.com",
+        "TRIAGE_BUILD_ID": " b-123 ",
+        "TRIAGE_PROJECT_NUMBER": " 999\n",
+        "TRIAGE_CLOUD_RUN_URL": " https://agent.run.app/ ",
+        "TRIAGE_INVOKER_SA": " invoker@proj.iam.gserviceaccount.com ",
     }
 
     def test_trigger_sends_identity_token_payload_and_prints_timestamp(self) -> None:
@@ -81,6 +81,8 @@ class TriggerTriageAgentTest(unittest.TestCase):
         self.assertEqual(run_mock.call_args.kwargs["timeout"], 30)
         req = url_mock.call_args[0][0]
         self.assertEqual(req.full_url, "https://agent.run.app/trigger")
+        self.assertEqual(req.get_header("Authorization"), "Bearer id-tok")
+        self.assertEqual(req.get_header("Content-type"), "application/json")
         self.assertEqual(
             json.loads(req.data.decode("utf-8")),
             {"build_id": "b-123", "project_number": "999"},
@@ -88,50 +90,97 @@ class TriggerTriageAgentTest(unittest.TestCase):
         ts = stdout.getvalue().strip()
         self.assertRegex(ts, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
-    def test_trigger_exits_on_missing_env(self) -> None:
+    def test_trigger_exits_on_missing_or_blank_env(self) -> None:
+        env = {"TRIAGE_BUILD_ID": "b-123", "TRIAGE_PROJECT_NUMBER": "   "}
+        stdout, stderr = io.StringIO(), io.StringIO()
         with (
-            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(sys, "stdout", stdout),
+            mock.patch.object(sys, "stderr", stderr),
             self.assertRaises(SystemExit) as ctx,
         ):
             trigger_triage_agent.main()
         self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("TRIAGE_PROJECT_NUMBER", stderr.getvalue())
+        self.assertIn("TRIAGE_CLOUD_RUN_URL", stderr.getvalue())
+        self.assertIn("TRIAGE_INVOKER_SA", stderr.getvalue())
 
-    def test_trigger_exits_on_gcloud_timeout(self) -> None:
-        with (
-            mock.patch.dict(os.environ, self.ENV, clear=True),
-            mock.patch.object(
-                trigger_triage_agent.subprocess,
-                "run",
-                side_effect=subprocess.TimeoutExpired(["gcloud"], 30),
+    def test_trigger_exits_on_gcloud_errors(self) -> None:
+        cases = [
+            (
+                "called_process_error",
+                subprocess.CalledProcessError(1, ["gcloud"], stderr="denied"),
+                "Failed to get identity token: denied",
             ),
-            self.assertRaises(SystemExit) as ctx,
-        ):
-            trigger_triage_agent.main()
-        self.assertEqual(ctx.exception.code, 1)
+            (
+                "timeout",
+                subprocess.TimeoutExpired(["gcloud"], 30),
+                "Timed out waiting for gcloud",
+            ),
+        ]
+        for name, err, expected_err in cases:
+            with self.subTest(case=name):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, self.ENV, clear=True),
+                    mock.patch.object(
+                        trigger_triage_agent.subprocess, "run", side_effect=err
+                    ),
+                    mock.patch.object(sys, "stdout", stdout),
+                    mock.patch.object(sys, "stderr", stderr),
+                    self.assertRaises(SystemExit) as ctx,
+                ):
+                    trigger_triage_agent.main()
+                self.assertEqual(ctx.exception.code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn(expected_err, stderr.getvalue())
 
-    def test_trigger_exits_on_non_202(self) -> None:
+    def test_trigger_exits_on_http_and_network_errors(self) -> None:
         tok = subprocess.CompletedProcess(["gcloud"], 0, stdout="id-tok\n", stderr="")
-        with (
-            mock.patch.dict(os.environ, self.ENV, clear=True),
-            mock.patch.object(
-                trigger_triage_agent.subprocess, "run", return_value=tok
+        cases: list[tuple[str, dict[str, object], str]] = [
+            (
+                "unexpected_200",
+                {"return_value": _resp({"ok": True}, status=200)},
+                "HTTP Status: 200",
             ),
-            mock.patch.object(
-                trigger_triage_agent.urllib.request,
-                "urlopen",
-                return_value=_resp({"error": "bad"}, status=500),
+            (
+                "http_500",
+                {"side_effect": _http_err(500, b"boom")},
+                "HTTP Status: 500",
             ),
-            self.assertRaises(SystemExit) as ctx,
-        ):
-            trigger_triage_agent.main()
-        self.assertEqual(ctx.exception.code, 1)
+            (
+                "network_err",
+                {"side_effect": urllib.error.URLError("dns fail")},
+                "Network error: dns fail",
+            ),
+        ]
+        for name, url_kwargs, expected_err in cases:
+            with self.subTest(case=name):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, self.ENV, clear=True),
+                    mock.patch.object(
+                        trigger_triage_agent.subprocess, "run", return_value=tok
+                    ),
+                    mock.patch.object(
+                        trigger_triage_agent.urllib.request, "urlopen", **url_kwargs
+                    ),
+                    mock.patch.object(sys, "stdout", stdout),
+                    mock.patch.object(sys, "stderr", stderr),
+                    self.assertRaises(SystemExit) as ctx,
+                ):
+                    trigger_triage_agent.main()
+                self.assertEqual(ctx.exception.code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn(expected_err, stderr.getvalue())
 
 
 class WaitForTriageAgentTest(unittest.TestCase):
     ENV = {
-        "TRIAGE_BUILD_ID": "b-123",
-        "TRIAGE_FIRESTORE_URL": "https://firestore.googleapis.com/v1/docs/",
-        "TRIAGE_INVOKER_SA": "invoker@proj.iam.gserviceaccount.com",
+        "TRIAGE_BUILD_ID": " b-123 ",
+        "TRIAGE_FIRESTORE_URL": " https://firestore.googleapis.com/v1/docs/ ",
+        "TRIAGE_INVOKER_SA": " invoker@proj.iam.gserviceaccount.com ",
     }
 
     def test_disambiguates_transient_failed_and_handles_null_fields(self) -> None:
@@ -166,14 +215,27 @@ class WaitForTriageAgentTest(unittest.TestCase):
             ) as run_mock,
             mock.patch.object(
                 wait_for_triage_agent.urllib.request, "urlopen", side_effect=responses
-            ),
+            ) as url_mock,
             mock.patch.object(wait_for_triage_agent.time, "sleep"),
             mock.patch.object(sys, "stdout", stdout),
             self.assertRaises(SystemExit) as ctx,
         ):
             wait_for_triage_agent.main()
 
+        self.assertEqual(
+            run_mock.call_args[0][0],
+            [
+                "gcloud",
+                "auth",
+                "print-access-token",
+                "--impersonate-service-account",
+                "invoker@proj.iam.gserviceaccount.com",
+            ],
+        )
         self.assertEqual(run_mock.call_args.kwargs["timeout"], 30)
+        req = url_mock.call_args[0][0]
+        self.assertEqual(req.full_url, "https://firestore.googleapis.com/v1/docs/b-123")
+        self.assertEqual(req.get_header("Authorization"), "Bearer acc-tok")
         self.assertEqual(ctx.exception.code, 0)
         self.assertEqual(
             json.loads(stdout.getvalue()),
@@ -208,12 +270,14 @@ class WaitForTriageAgentTest(unittest.TestCase):
             {"status": "failed", "executive_summary": ""},
         )
 
-    def test_ignores_stale_doc_from_previous_retry(self) -> None:
+    def test_ignores_stale_and_unparseable_update_time_and_handles_nanoseconds(
+        self,
+    ) -> None:
         env = dict(self.ENV, TRIAGE_TRIGGERED_AT="2026-12-23T10:20:00Z")
         tok = subprocess.CompletedProcess(["gcloud"], 0, stdout="acc-tok\n", stderr="")
         stale_doc = {
             "name": "doc",
-            "updateTime": "2026-12-23T10:05:00.123456Z",
+            "updateTime": "2026-12-23T10:05:00.123456789Z",
             "fields": {
                 "status": {"stringValue": "completed"},
                 "report": {
@@ -225,9 +289,13 @@ class WaitForTriageAgentTest(unittest.TestCase):
                 },
             },
         }
+        missing_ts_doc = {
+            "name": "doc",
+            "fields": {"status": {"stringValue": "completed"}},
+        }
         fresh_doc = {
             "name": "doc",
-            "updateTime": "2026-12-23T10:22:10.000000Z",
+            "updateTime": "2026-12-23T10:22:10.5Z",
             "fields": {
                 "status": {"stringValue": "completed"},
                 "report": {
@@ -240,8 +308,9 @@ class WaitForTriageAgentTest(unittest.TestCase):
             },
         }
         responses = [
-            _resp(stale_doc),  # ignored during hydration
-            _resp(fresh_doc),  # hydrates
+            _resp(stale_doc),  # ignored during hydration (nanosecond precision)
+            _resp(missing_ts_doc),  # fails closed when updateTime is missing
+            _resp(fresh_doc),  # hydrates (1-digit fractional second)
             _resp(fresh_doc),  # completes
         ]
         stdout = io.StringIO()
@@ -313,7 +382,7 @@ class WaitForTriageAgentTest(unittest.TestCase):
     def test_hydration_timeout_uses_monotonic_clock_and_reports_last_error(self) -> None:
         tok = subprocess.CompletedProcess(["gcloud"], 0, stdout="acc-tok\n", stderr="")
         clock = iter([0.0, 1.0, 2.0, 301.0])
-        stderr = io.StringIO()
+        stdout, stderr = io.StringIO(), io.StringIO()
         with (
             mock.patch.dict(os.environ, self.ENV, clear=True),
             mock.patch.object(
@@ -328,26 +397,129 @@ class WaitForTriageAgentTest(unittest.TestCase):
                 wait_for_triage_agent.time, "monotonic", side_effect=lambda: next(clock)
             ),
             mock.patch.object(wait_for_triage_agent.time, "sleep"),
+            mock.patch.object(sys, "stdout", stdout),
             mock.patch.object(sys, "stderr", stderr),
             self.assertRaises(SystemExit) as ctx,
         ):
             wait_for_triage_agent.main()
 
         self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(stdout.getvalue(), "")
         self.assertIn("HTTP 503", stderr.getvalue())
 
-    def test_wait_exits_on_gcloud_timeout(self) -> None:
+    def test_hydration_timeout_reports_stale_update_time(self) -> None:
+        env = dict(self.ENV, TRIAGE_TRIGGERED_AT="2026-12-23T10:20:00Z")
+        tok = subprocess.CompletedProcess(["gcloud"], 0, stdout="acc-tok\n", stderr="")
+        clock = iter([0.0, 1.0, 2.0, 301.0])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        stale_doc = {"name": "doc", "updateTime": "2026-12-23T10:05:00Z"}
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(
+                wait_for_triage_agent.subprocess, "run", return_value=tok
+            ),
+            mock.patch.object(
+                wait_for_triage_agent.urllib.request,
+                "urlopen",
+                return_value=_resp(stale_doc),
+            ),
+            mock.patch.object(
+                wait_for_triage_agent.time, "monotonic", side_effect=lambda: next(clock)
+            ),
+            mock.patch.object(wait_for_triage_agent.time, "sleep"),
+            mock.patch.object(sys, "stdout", stdout),
+            mock.patch.object(sys, "stderr", stderr),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            wait_for_triage_agent.main()
+
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("stale updateTime=2026-12-23T10:05:00Z", stderr.getvalue())
+
+    def test_poll_timeout_reports_last_status_and_error(self) -> None:
+        tok = subprocess.CompletedProcess(["gcloud"], 0, stdout="acc-tok\n", stderr="")
+        clock = iter([0.0, 1.0, 10.0, 11.0, 12.0, 13.0, 14.0, 911.0])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        running_doc = {
+            "name": "doc",
+            "fields": {"status": {"stringValue": "running"}},
+        }
         with (
             mock.patch.dict(os.environ, self.ENV, clear=True),
             mock.patch.object(
-                wait_for_triage_agent.subprocess,
-                "run",
-                side_effect=subprocess.TimeoutExpired(["gcloud"], 30),
+                wait_for_triage_agent.subprocess, "run", return_value=tok
             ),
+            mock.patch.object(
+                wait_for_triage_agent.urllib.request,
+                "urlopen",
+                side_effect=[
+                    _resp({"name": "doc"}),
+                    _resp(running_doc),
+                    _http_err(503, b"busy"),
+                ],
+            ),
+            mock.patch.object(
+                wait_for_triage_agent.time, "monotonic", side_effect=lambda: next(clock)
+            ),
+            mock.patch.object(wait_for_triage_agent.time, "sleep"),
+            mock.patch.object(sys, "stdout", stdout),
+            mock.patch.object(sys, "stderr", stderr),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            wait_for_triage_agent.main()
+
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("within 15 minutes", stderr.getvalue())
+        self.assertIn("last status: 'running'", stderr.getvalue())
+        self.assertIn("last error: HTTP 503", stderr.getvalue())
+
+    def test_wait_exits_on_missing_or_blank_env(self) -> None:
+        env = {"TRIAGE_BUILD_ID": "   "}
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(sys, "stdout", stdout),
+            mock.patch.object(sys, "stderr", stderr),
             self.assertRaises(SystemExit) as ctx,
         ):
             wait_for_triage_agent.main()
         self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("TRIAGE_BUILD_ID", stderr.getvalue())
+        self.assertIn("TRIAGE_FIRESTORE_URL", stderr.getvalue())
+        self.assertIn("TRIAGE_INVOKER_SA", stderr.getvalue())
+
+    def test_wait_exits_on_gcloud_errors(self) -> None:
+        cases = [
+            (
+                "called_process_error",
+                subprocess.CalledProcessError(1, ["gcloud"], stderr="denied"),
+                "Failed to get access token: denied",
+            ),
+            (
+                "timeout",
+                subprocess.TimeoutExpired(["gcloud"], 30),
+                "Timed out waiting for gcloud",
+            ),
+        ]
+        for name, err, expected_err in cases:
+            with self.subTest(case=name):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, self.ENV, clear=True),
+                    mock.patch.object(
+                        wait_for_triage_agent.subprocess, "run", side_effect=err
+                    ),
+                    mock.patch.object(sys, "stdout", stdout),
+                    mock.patch.object(sys, "stderr", stderr),
+                    self.assertRaises(SystemExit) as ctx,
+                ):
+                    wait_for_triage_agent.main()
+                self.assertEqual(ctx.exception.code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn(expected_err, stderr.getvalue())
 
 
 if __name__ == "__main__":
