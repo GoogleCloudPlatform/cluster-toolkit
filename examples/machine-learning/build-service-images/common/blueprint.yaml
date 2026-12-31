@@ -32,6 +32,18 @@ deployment_groups:
       runners:
       - $(vars.runner_write_gcluster_build_info)
       - $(vars.runner_install_cluster_health_scanner)
+      # Allow non-root users to access NVIDIA GPU performance counters for profiling (e.g. Nsight)
+      - type: data
+        destination: /etc/modprobe.d/zz-nvidia-profiling.conf
+        content: |
+          options nvidia NVreg_RestrictProfilingToAdminUsers=0
+      # Rebuild initramfs so early boot picks up zz-nvidia-profiling.conf if nvidia.ko is bundled
+      - type: shell
+        destination: update_initramfs_nvidia_profiling.sh
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          update-initramfs -u -k all
       - type: data  # see https://github.com/GoogleCloudPlatform/cluster-toolkit/pull/4152
         destination: /etc/apt/preferences.d/block-broken-nvidia-container
         content: |
