@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -108,6 +109,17 @@ class DDNExascalerClientInstallScriptTests(unittest.TestCase):
         self.payload_file.write_bytes(payload)
         self.payload_sha256 = hashlib.sha256(payload).hexdigest()
         _write_executable(self.mock_bin / "sleep", "#!/bin/sh\nexit 0\n")
+        if shutil.which("sha256sum") is None:
+            _write_executable(
+                self.mock_bin / "sha256sum",
+                "#!/usr/bin/env python3\n"
+                "import hashlib, pathlib, sys\n"
+                "for line in sys.stdin:\n"
+                "    expected, path = line.rstrip('\\r\\n').split('  ', 1)\n"
+                "    if hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest() != expected:\n"
+                "        sys.stderr.write('sha256sum: WARNING: 1 computed checksum did NOT match\\n')\n"
+                "        sys.exit(1)\n",
+            )
         self._install_curl_mock(fail=False)
 
     def _install_curl_mock(self, *, fail: bool) -> None:
@@ -170,10 +182,10 @@ class DDNExascalerClientInstallScriptTests(unittest.TestCase):
     def test_install_variants(self) -> None:
         ca_path = "/etc/ssl/certs/org's $(id) ca.pem"
         cases = [
-            ("https_default", {}, {"--proto": "=https", "--proto-redir": "=https"}, ("--tlsv1.2",), ("--cacert",)),
+            ("https_default", {}, {"--connect-timeout": "10", "--max-time": "30", "--proto": "=https", "--proto-redir": "=https"}, ("--tlsv1.2",), ("--cacert",)),
             ("https_custom_ca_quotes", {"ca_cert_path": ca_path}, {"--cacert": ca_path}, ("--tlsv1.2",), ()),
             ("https_matching_sha256", {"client_setup_tool_sha256": self.payload_sha256}, {}, ("--tlsv1.2",), ()),
-            ("http_opt_in", {"installer_protocol": "http"}, {}, (), ("--proto", "--cacert")),
+            ("http_opt_in", {"installer_protocol": "http"}, {"--connect-timeout": "10", "--max-time": "30"}, (), ("--proto", "--cacert")),
         ]
         for name, kwargs, flag_values, present_flags, absent_flags in cases:
             with self.subTest(name=name):
@@ -198,8 +210,8 @@ class DDNExascalerClientInstallScriptTests(unittest.TestCase):
 
     def test_install_failures_block_execution(self) -> None:
         cases = [
-            ("sha256_mismatch", False, {"client_setup_tool_sha256": "0" * 64}, 1, ""),
-            ("retry_exhaustion", True, {}, 10, "lustre_options.ca_cert_path"),
+            ("sha256_mismatch", False, {"client_setup_tool_sha256": "0" * 64}, 1, "did NOT match"),
+            ("retry_exhaustion", True, {}, 10, "host CA trust store"),
         ]
         for name, fail_curl, kwargs, expected_attempts, stderr_hint in cases:
             with self.subTest(name=name):
@@ -281,10 +293,16 @@ class WekaClientInstallTemplateTests(unittest.TestCase):
         pattern_match = re.search(r"match\('([^']+)'\)", match_clause)
         self.assertIsNotNone(pattern_match)
         version_re = re.compile(pattern_match.group(1))
-        for valid in ("4.4.1", "4", "4.2.10.1"):
+        for valid in ("4.4.1", "4", "4.2.10.1", "4.2.7.64-hotfix1", "4.3.5-rc1", "4.2.7-patch_1.2"):
             self.assertIsNotNone(version_re.match(valid))
-        for invalid in ("", "4.4.1;id", "4.4.1\n", "v4.4.1", "4.4..1"):
+        for invalid in ("", "4.4.1;id", "4.4.1\n", "v4.4.1", "4.4..1", "-4.4.1", "4.4.1-hotfix..1", "4.4.1-"):
             self.assertIsNone(version_re.match(invalid))
+
+        self.assertIs(by_name["Read metadata network_storage information"]["ansible.builtin.uri"]["return_content"], True)
+        self.assertEqual(
+            by_name["Set WEKA version from metadata server"]["ansible.builtin.set_fact"]["weka_version"],
+            "{{ get_weka_version.content | trim }}",
+        )
 
         expected_argv = {
             "Run WEKA installation script": ["{{ install_script.path }}"],
@@ -334,6 +352,19 @@ class WekaMountScriptTests(unittest.TestCase):
         _write_executable(self.mock_bin / "hostname", "#!/bin/sh\necho testhost\n")
         _write_executable(self.mock_bin / "service", "#!/bin/sh\nexit 0\n")
         _write_executable(self.mock_bin / "mount", f"#!/bin/sh\n{_LOG_ARGV_SH}")
+        if sys.platform != "linux":
+            _write_executable(
+                self.mock_bin / "sed",
+                "#!/usr/bin/env python3\n"
+                "import pathlib, re, sys\n"
+                "if '-i' in sys.argv:\n"
+                "    _, host, _, _, repl, _ = sys.argv[-2].split('/')\n"
+                "    path = pathlib.Path(sys.argv[-1])\n"
+                "    path.write_text(re.sub(rf'^[0-9.]+ {re.escape(host)}', repl, path.read_text(encoding='utf-8'), flags=re.M), encoding='utf-8')\n"
+                "else:\n"
+                "    m = re.search(r'inet ([0-9.]+)/', sys.stdin.read())\n"
+                "    sys.stdout.write((m.group(1) + '\\n') if m else '')\n",
+            )
 
     @staticmethod
     def _meta(
@@ -394,11 +425,11 @@ class WekaMountScriptTests(unittest.TestCase):
         }
         res = self._run_mount_script(
             self._meta("dpdk", mgmt=" 00 ", data="01, 02", opts="num_cores=4", extra=nic_meta),
-            mount_options="-o\tro",
+            mount_options="ro,noatime",
         )
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         argv = _read_argv_log(self.mount_log)[0]
-        for expected in ("ro", "mgmt_ip=10.0.0.5", "net=eth1/10.1.0.5/24/10.1.0.1", "net=eth2/10.2.0.5/16/10.2.0.1", "num_cores=4"):
+        for expected in ("-o", "ro,noatime", "mgmt_ip=10.0.0.5", "net=eth1/10.1.0.5/24/10.1.0.1", "net=eth2/10.2.0.5/16/10.2.0.1", "num_cores=4"):
             self.assertIn(expected, argv)
 
     def test_rejects_invalid_interface_metadata(self) -> None:
@@ -412,6 +443,15 @@ class WekaMountScriptTests(unittest.TestCase):
             ("non_numeric_mgmt", self._meta("udp", mgmt=f"a[$(touch {mgmt_marker})]"), mgmt_marker),
             ("non_numeric_data", self._meta("dpdk", data=f"1,a[$(touch {data_marker})]", extra=nic1), data_marker),
             ("empty_dpdk_data_interfaces", self._meta("dpdk", data=""), None),
+            (
+                "missing_dpdk_subnetmask",
+                self._meta(
+                    "dpdk",
+                    data="1",
+                    extra={"/network-interfaces/1/ip": "10.1.0.5", "/network-interfaces/1/gateway": "10.1.0.1"},
+                ),
+                None,
+            ),
         ]
         for name, metadata, marker in cases:
             with self.subTest(name=name):

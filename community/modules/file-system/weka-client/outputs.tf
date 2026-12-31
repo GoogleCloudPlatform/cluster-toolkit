@@ -17,7 +17,7 @@
 locals {
   template_args = {
     local_mount        = var.local_mount
-    mount_options      = var.mount_options == "" ? "" : "-o ${var.mount_options}"
+    mount_options      = var.mount_options
     remote_mount       = var.remote_mount
     server_ip          = var.server_ip
     service_name       = "weka-mount${replace(var.local_mount, "/", "-")}"

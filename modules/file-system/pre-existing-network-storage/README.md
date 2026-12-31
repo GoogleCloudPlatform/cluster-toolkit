@@ -65,6 +65,13 @@ filesystem:
 Note the use of the MGS NID (Network ID) in the `server_ip` field - in
 particular, note the `@tcp` suffix.
 
+By default, the DDN EXAScaler client installer downloads `client-setup-tool`
+and `client-packages` over HTTPS with TLS certificate verification. When the
+EXAScaler server uses a private CA (for example, with a private IP SAN),
+install that CA in the client VM's host CA trust store (and optionally set
+`lustre_options.ca_cert_path` for `client-setup-tool`). For HTTP-only
+EXAScaler backends, set `lustre_options.installer_protocol: http`.
+
 The following is an example of using `pre-existing-network-storage` with the
 `managed_lustre` filesystem:
 

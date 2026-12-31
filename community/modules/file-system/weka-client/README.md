@@ -24,6 +24,12 @@ For deploying Weka cluster please consult [WEKA installation on GCP].
     * interfaces dedicated for DPDK client
   * if dedicated VPCs are in use for clients, then those VPCs needs to be peered
     with each other
+* HTTPS installer transport: by default, the client installer downloads from the
+  WEKA backend over HTTPS with TLS certificate verification. If the backend uses
+  a private CA (for example, with a private IP SAN), install that CA in the
+  client VM's host CA trust store (and optionally set `ca_cert_path` for the
+  initial installer download). For HTTP-only backends, set
+  `installer_protocol: http`.
 
 ## Mounting
 This example creates mount scripts that will mount `default` filesystem from

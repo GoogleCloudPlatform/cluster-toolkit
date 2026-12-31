@@ -98,9 +98,7 @@ MOUNT_OPTIONS="${mount_options}"
 # shellcheck disable=SC2034
 MOUNT_ARGS=(-t wekafs)
 if [[ -n "$MOUNT_OPTIONS" ]]; then
-    # shellcheck disable=SC2034
-    read -r -a MOUNT_OPTS_ARR <<< "$MOUNT_OPTIONS"
-    MOUNT_ARGS+=("$${MOUNT_OPTS_ARR[@]}")
+    MOUNT_ARGS+=(-o "$MOUNT_OPTIONS")
 fi
 
 if [[ "$WEKA_MODE" == "udp" ]] ; then
@@ -122,7 +120,8 @@ elif [[ "$WEKA_MODE" == "dpdk" ]] ; then
     for interface in "$${DATA_INTERFACES[@]}" ; do
         interface=$(parse_interface_index "$interface" "weka-data_interfaces entry")
         INTERFACE_IP=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/ip")
-        INTERFACE_MASK=$(netmask_to_cidr "$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/subnetmask")")
+        INTERFACE_SUBNETMASK=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/subnetmask")
+        INTERFACE_MASK=$(netmask_to_cidr "$INTERFACE_SUBNETMASK")
         INTERFACE_GATEWAY=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/gateway")
 
         DATA_OPTIONS+=(-o "net=$DEVICE_NAME$((DEVICE_INDEX_BASE + interface))/$INTERFACE_IP/$INTERFACE_MASK/$INTERFACE_GATEWAY")

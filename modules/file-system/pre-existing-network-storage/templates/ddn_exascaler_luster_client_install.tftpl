@@ -43,7 +43,7 @@ tmp_tool=$(mktemp /tmp/esc-client.XXXXXX)
 trap 'if [ -n "$tmp_tool" ]; then rm -f "$tmp_tool"; fi' EXIT
 trap 'exit 1' INT TERM
 
-set -- -fsSL
+set -- -fsSL --connect-timeout 10 --max-time 30
 %{ if installer_protocol == "https" ~}
 set -- "$@" --proto '=https' --proto-redir '=https' --tlsv1.2
 %{ if ca_cert_path != "" ~}
@@ -63,7 +63,7 @@ done
 if [ "$downloaded" -ne 1 ]; then
   echo "ERROR: Failed to download client-setup-tool from ${installer_protocol}://${server_ip}/client-setup-tool" >&2
 %{ if installer_protocol == "https" ~}
-  echo "Hint: If the server uses a private CA, set lustre_options.ca_cert_path; for HTTP-only backends, set lustre_options.installer_protocol = \"http\"." >&2
+  echo "Hint: If the server uses a private CA, install it in the host CA trust store (and optionally set lustre_options.ca_cert_path); for HTTP-only backends, set lustre_options.installer_protocol = \"http\"." >&2
 %{ endif ~}
   exit 1
 fi
