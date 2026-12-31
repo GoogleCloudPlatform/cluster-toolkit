@@ -16,7 +16,7 @@ import json
 import re
 import shelve
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -317,9 +317,33 @@ def sacct(tmp_path, monkeypatch):
     return fake
 
 
+WINDOW_START = datetime(2026, 1, 1)
+WINDOW_END = datetime(2026, 1, 1, 0, 15)
+
+
 def load_jobs():
-    start = datetime(2026, 1, 1)
-    return load_bq.load_slurm_jobs(start, start)
+    return load_bq.load_slurm_jobs(WINDOW_START, WINDOW_END)
+
+
+@pytest.fixture
+def local_tz_controller(monkeypatch):
+    """Run on a controller whose local time has DST (US Pacific)."""
+    with monkeypatch.context() as m:
+        m.setenv("TZ", "PST8PDT,M3.2.0,M11.1.0")
+        time.tzset()
+        yield
+    time.tzset()
+
+
+@pytest.fixture
+def loader(sacct, tmp_path, monkeypatch):
+    """The sacct fake plus what main() needs. .submitted collects the rows sent to BigQuery."""
+    sacct.submitted = []
+    sacct.timestamp_file = tmp_path / "bq_timestamp"
+    monkeypatch.setattr(load_bq, "timestamp_file", sacct.timestamp_file)
+    monkeypatch.setattr(load_bq, "init_table", lambda: None)
+    monkeypatch.setattr(load_bq, "bq_submit", sacct.submitted.extend)
+    return sacct
 
 
 def requested_ids(cmd):
@@ -359,8 +383,10 @@ def test_both_sacct_calls_use_the_same_filters(sacct):
     filters, _, output_flags = sacct.cmd.partition(" --format=")
     assert output_flags.endswith(" --parsable2 --noheader")
     assert sacct.json_cmds == [f"{filters} -j 1 --json"]
-    assert {"--start", "--end", "-X", "-D", "--allusers", "--duplicates"} <= set(
-        filters.split()
+    assert filters == (
+        "sacct --start 2026-01-01T00:00:00 --end 2026-01-01T00:15:00 -X "
+        "--state=BOOT_FAIL,CANCELLED,COMPLETED,DEADLINE,FAILED,NODE_FAIL,"
+        "OUT_OF_MEMORY,PREEMPTED,REQUEUED,REVOKED,TIMEOUT --allusers --duplicates"
     )
     assert sacct.json_kwargs["timeout"] == load_bq.JSON_TIMEOUT
     assert sacct.json_kwargs["encoding"] == "utf-8"
@@ -383,15 +409,29 @@ def test_json_is_read_in_batches_of_new_job_ids(sacct, monkeypatch):
 
 
 def test_array_tasks_are_requested_by_task_id(sacct):
-    sacct.lines = [
-        sacct_line(6, job_id="4_0"),
-        sacct_line(4, job_id="4_1"),
-        sacct_line(16, job_id="16_[0-3]"),
-    ]
-    sacct.json = [json_job(6, "a"), json_job(4, "a"), json_job(16, "b")]
+    sacct.lines = [sacct_line(6, job_id="4_0"), sacct_line(4, job_id="4_1")]
+    sacct.json = [json_job(6, "a"), json_job(4, "a")]
     rows = load_jobs()
-    assert requested_ids(sacct.json_cmds[0]) == ["16", "4_0", "4_1"]
-    assert [r["job_name"] for r in rows] == ["a", "a", "b"]
+    assert requested_ids(sacct.json_cmds[0]) == ["4_0", "4_1"]
+    assert [r["job_name"] for r in rows] == ["a", "a"]
+
+
+def test_grouped_array_record_is_loaded_without_text(sacct):
+    with shelve.open(sacct.cache) as cache:
+        cache["1017"] = datetime.now()
+    sacct.lines = [
+        sacct_line(17, job_id="16_1"),
+        sacct_line(16, job_id="16_[2-3]"),
+        sacct_line(20),
+    ]
+    sacct.json = lambda cmd: [json_job(int(i), f"name{i}") for i in requested_ids(cmd)]
+    rows = load_jobs()
+    assert [requested_ids(cmd) for cmd in sacct.json_cmds] == [["20"]]
+    assert [(r["job_id"], r.get("job_name")) for r in rows] == [
+        ("16_[2-3]", None),
+        ("20", "name20"),
+    ]
+    assert "not loaded for 1 of 2 jobs" in sacct.log.warning.call_args.args[0]
 
 
 def test_json_is_not_called_when_nothing_is_new(sacct):
@@ -424,11 +464,55 @@ def test_load_fails_when_no_line_can_be_read(sacct, lines):
     assert sacct.json_cmds == []
 
 
-def test_load_does_not_fail_when_other_jobs_are_already_loaded(sacct):
+def test_load_fails_when_only_already_loaded_jobs_can_be_read(sacct):
     with shelve.open(sacct.cache) as cache:
         cache["1001"] = datetime.now()
     sacct.lines = [sacct_line(1), sacct_line(2, submit_time="not-a-date")]
+    with pytest.raises(RuntimeError, match="none of the 1 sacct lines could be loaded"):
+        load_jobs()
+
+
+def test_load_passes_when_every_job_is_already_loaded(sacct):
+    with shelve.open(sacct.cache) as cache:
+        cache["1001"] = datetime.now()
+    sacct.lines = [sacct_line(1)]
     assert load_jobs() == []
+
+
+def test_main_keeps_the_checkpoint_until_a_new_job_can_be_read(loader):
+    loader.timestamp_file.write_text("2026-01-01T00:10:00")
+    with shelve.open(loader.cache) as cache:
+        cache["1001"] = datetime.now()
+    loader.lines = [sacct_line(1), sacct_line(2, end_time="not-a-date")]
+    with pytest.raises(RuntimeError):
+        load_bq.main()
+    assert loader.timestamp_file.read_text() == "2026-01-01T00:10:00"
+    assert loader.submitted == []
+
+    loader.lines = [sacct_line(1), sacct_line(2)]
+    loader.json = [json_job(2, "ok")]
+    load_bq.main()
+    assert [r["job_id_raw"] for r in loader.submitted] == [2]
+    assert loader.timestamp_file.read_text() != "2026-01-01T00:10:00"
+
+
+def test_jobs_are_not_loaded_twice_after_a_long_run(loader):
+    loader.lines = [sacct_line(1), sacct_line(2)]
+    loader.json = [json_job(1, "a"), json_job(2, "b")]
+    load_bq.main()
+    assert [r["job_id_raw"] for r in loader.submitted] == [1, 2]
+
+    # the first run took long: by the next one its window ended 35 minutes ago
+    window_end = datetime.now().replace(microsecond=0) - timedelta(minutes=35)
+    loader.timestamp_file.write_text(window_end.isoformat(timespec="seconds"))
+    with shelve.open(loader.cache) as cache:
+        for job_idx in list(cache):
+            cache[job_idx] = window_end
+        cache["older"] = window_end - timedelta(hours=2)
+    load_bq.main()
+    assert [r["job_id_raw"] for r in loader.submitted] == [1, 2]
+    with shelve.open(loader.cache) as cache:
+        assert sorted(cache) == ["1001", "1002"]
 
 
 @pytest.mark.parametrize("no_time", ["None", "Unknown", ""])
@@ -566,12 +650,38 @@ def test_submit_time_is_matched_in_the_local_time_zone(sacct, monkeypatch):
         time.tzset()
 
 
-def test_sacct_time_format_is_forced_to_standard(sacct, monkeypatch):
+def test_sacct_time_format_does_not_follow_the_environment(sacct, monkeypatch):
     monkeypatch.setenv("SLURM_TIME_FORMAT", "relative")
     sacct.lines = [sacct_line(1)]
     sacct.json = [json_job(1, "ok")]
     assert len(load_jobs()) == 1
-    assert sacct.env["SLURM_TIME_FORMAT"] == "standard"
+    assert sacct.env["SLURM_TIME_FORMAT"] == "%Y-%m-%dT%H:%M:%S%z"
+
+
+def test_both_runs_in_the_repeated_dst_hour_get_their_own_text(sacct, local_tz_controller):
+    first = datetime(2026, 11, 1, 8, 30, tzinfo=timezone.utc)  # 01:30 PDT
+    second = datetime(2026, 11, 1, 9, 30, tzinfo=timezone.utc)  # 01:30 PST
+    sacct.lines = [
+        sacct_line(5, submit_time="2026-11-01T01:30:00-0700"),
+        sacct_line(5, job_db_uuid="2005", submit_time="2026-11-01T01:30:00-0800"),
+    ]
+    jobs = [json_job(5, "n", comment="first run"), json_job(5, "n", comment="second run")]
+    jobs[0]["time"]["submission"] = int(first.timestamp())
+    jobs[1]["time"]["submission"] = int(second.timestamp())
+    sacct.json = jobs
+    rows = load_jobs()
+    assert [r["comment"] for r in rows] == ["first run", "second run"]
+    # BigQuery still gets the local time of the controller
+    local = datetime(2026, 11, 1, 1, 30, tzinfo=timezone.utc)
+    assert [r["submit_time"] for r in rows] == [local, local]
+
+
+@pytest.mark.parametrize(
+    "time_string",
+    ["2026-01-01T00:00:00", "2026-01-01T00:00:00+0000", "2026-01-01T00:00:00-0800"],
+)
+def test_make_datetime_keeps_the_local_time(time_string):
+    assert load_bq.make_datetime(time_string) == datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 def test_default_wckey_keeps_its_prefix(sacct):

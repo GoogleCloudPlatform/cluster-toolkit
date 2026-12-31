@@ -51,6 +51,8 @@ BQ_ROW_BATCH_SIZE = 5000
 job_idx_cache_path = script.parent / "bq_job_idx_cache"
 
 SLURM_TIME_FORMAT = r"%Y-%m-%dT%H:%M:%S"
+# Format sacct is asked to print job times in: the local time with its UTC offset.
+SACCT_TIME_FORMAT = SLURM_TIME_FORMAT + "%z"
 
 # Settings for the `sacct --json` calls that read job name, comment and wckey.
 JSON_ATTEMPTS = 3
@@ -59,12 +61,19 @@ JSON_RETRY_DELAY = 5  # seconds
 JSON_BATCH_SIZE = 1000  # job IDs per call
 
 
+def parse_sacct_time(time_string: str) -> datetime:
+    """Parses a sacct job time; it is offset-aware if sacct printed the offset."""
+    try:
+        return datetime.strptime(time_string, SACCT_TIME_FORMAT)
+    except ValueError:
+        return datetime.strptime(time_string, SLURM_TIME_FORMAT)
+
+
 def make_datetime(time_string):
     if not time_string or time_string in ("None", "Unknown"):
         return None
-    return datetime.strptime(time_string, SLURM_TIME_FORMAT).replace(
-        tzinfo=timezone.utc
-    )
+    # BigQuery gets the controller's local time, as before
+    return parse_sacct_time(time_string).replace(tzinfo=timezone.utc)
 
 
 def make_time_interval(seconds):
@@ -216,17 +225,23 @@ def job_text_key(job_id: Any, submit: Any) -> Optional[JobTextKey]:
     """
     try:
         if isinstance(submit, str):
-            submit = datetime.strptime(submit, SLURM_TIME_FORMAT).timestamp()
+            submit = parse_sacct_time(submit).timestamp()
         return int(job_id), int(submit)
     except (ValueError, TypeError):
         return None
 
 
-def sacct_job_id(job: Dict[str, str]) -> str:
-    """Returns the ID that selects only this job in `sacct -j`."""
-    # The raw ID of an array's first task selects the whole array, "<array>_<task>" does not.
+def sacct_job_id(job: Dict[str, str]) -> Optional[str]:
+    """Returns the ID to select this job with in `sacct -j`, or None.
+
+    `-j <raw ID>` also returns every task of the array with that ID, so an
+    array task is selected as "<array>_<task>". A grouped array record such
+    as "16_[0-3]" cannot be selected without its array, so it has no ID here.
+    """
     if re.fullmatch(r"\d+_\d+", job["job_id"]):
         return job["job_id"]
+    if "[" in job["job_id"]:
+        return None
     return job["job_id_raw"]
 
 
@@ -258,8 +273,8 @@ def fetch_job_text(
 ) -> Dict[JobTextKey, Dict[str, str]]:
     """Best-effort: returns {job_text_key: free-text fields} for the given job IDs."""
     text: Dict[JobTextKey, Dict[str, str]] = {}
-    for i in range(0, len(job_ids), JSON_BATCH_SIZE):
-        batch = ",".join(job_ids[i : i + JSON_BATCH_SIZE])
+    for ids in util.chunked(job_ids, n=JSON_BATCH_SIZE):
+        batch = ",".join(ids)
         jobs = sacct_json_jobs(f"{sacct_filters} -j {batch}")
         if jobs is None:
             util.log.error("sacct --json failed, not reading the remaining job text")
@@ -317,12 +332,12 @@ def load_slurm_jobs(start, end):
     slurm_fields = ",".join(slurm_field_map.values())
     bq_fields = slurm_field_map.keys()
     filters = (
-        f"--start {start_iso} --end {end_iso} -X -D "
+        f"--start {start_iso} --end {end_iso} -X "
         f"--state={states} --allusers --duplicates"
     )
     cmd = f"{SACCT} {filters} --format={slurm_fields} --parsable2 --noheader"
-    # sacct follows SLURM_TIME_FORMAT; make_datetime needs the standard format
-    env = {**os.environ, "SLURM_TIME_FORMAT": "standard"}
+    # sacct follows SLURM_TIME_FORMAT
+    env = {**os.environ, "SLURM_TIME_FORMAT": SACCT_TIME_FORMAT}
     text = run(cmd, env=env).stdout.splitlines()
     # zip pairs bq_fields with the value from sacct
     jobs = []
@@ -348,11 +363,13 @@ def load_slurm_jobs(start, end):
             util.log.error(f"skipping job {job.get('job_id')!r}: {e!r}")
             continue
         loadable.append((job, row, job_text_key(job["job_id_raw"], job["submit_time"])))
-    if unreadable and not loadable and len(new_jobs) == len(jobs):
-        # nothing in this window could be read: fail so that it is tried again
+    if unreadable and not loadable:
+        # no new job in this window could be read: fail so that it is tried again
         raise RuntimeError(f"none of the {unreadable} sacct lines could be loaded")
 
-    job_ids = sorted({sacct_job_id(job) for job, _, key in loadable if key})
+    job_ids = sorted(
+        {job_id for job, _, key in loadable if key and (job_id := sacct_job_id(job))}
+    )
     job_text = fetch_job_text(filters, job_ids)
     no_text = 0
     for _, row, key in loadable:
@@ -409,8 +426,9 @@ def init_table():
     table = client.update_table(table, ["schema"])
 
 
-def purge_job_idx_cache():
-    purge_time = datetime.now() - timedelta(minutes=30)
+def purge_job_idx_cache(start):
+    # keep the jobs that the window starting at `start` can still return
+    purge_time = min(start, datetime.now() - timedelta(minutes=30))
     with shelve.open(str(job_idx_cache_path), writeback=True) as cache:
         to_delete = []
         for idx, stamp in cache.items():
@@ -472,10 +490,10 @@ def main():
     if not lookup().cfg.enable_bigquery_load:
         print("bigquery load is not currently enabled")
         exit(0)
-    purge_job_idx_cache()
+    start, end = get_time_window()
+    purge_job_idx_cache(start)
     init_table()
 
-    start, end = get_time_window()
     jobs = load_slurm_jobs(start, end)
     # on failure, an exception will cause the timestamp not to be rewritten. So
     # it will try again next time. If some writes succeed, we don't currently
