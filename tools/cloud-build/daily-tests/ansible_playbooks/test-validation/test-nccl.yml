@@ -13,17 +13,30 @@
 # limitations under the License.
 
 ---
+- name: Remove any previous NCCL test directory
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/cluster-toolkit/{{ nccl_test_path }}"
+    state: absent
+
+- name: Create NCCL test directory on login node
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/cluster-toolkit/{{ nccl_test_path }}"
+    state: directory
+    mode: "0755"
+
+- name: Copy NCCL test scripts from workspace
+  ansible.builtin.copy:
+    src: "{{ workspace }}/{{ nccl_test_path }}/"
+    dest: "{{ ansible_user_dir }}/cluster-toolkit/{{ nccl_test_path }}/"
+    mode: preserve
+
 - name: Run prerequisite NCCL scripts
   shell: |
     set -x -e
-    cd {{ ansible_user_dir }}
-    rm -rf cluster-toolkit
-    git clone https://github.com/GoogleCloudPlatform/cluster-toolkit.git
-    cd cluster-toolkit/{{ nccl_test_path }}
     bash import_pytorch_container.sh
     sbatch --wait build-nccl-tests.sh
   args:
-    chdir: "{{ ansible_user_dir }}"
+    chdir: "{{ ansible_user_dir }}/cluster-toolkit/{{ nccl_test_path }}"
     executable: /bin/bash
   register: build_result
 

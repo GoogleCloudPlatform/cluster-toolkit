@@ -2,7 +2,7 @@
 
 This directory provides a Cluster Toolkit blueprint ([`a3mega-slurm-blueprint.yaml`](a3mega-slurm-blueprint.yaml)) and deployment configuration ([`a3mega-slurm-deployment.yaml`](a3mega-slurm-deployment.yaml)) for provisioning a Slurm cluster with `a3-megagpu-8g` (8x NVIDIA H100) compute nodes, GPUDirect-TCPXO multi-NIC networking (8 GPU VPCs), and a **36 TiB Google Cloud Managed Lustre** filesystem (`lustre_size_gib: 36000`) mounted at `/home`.
 
-For additional details, see [Deploy an A3 Mega Slurm cluster](https://cloud.google.com/cluster-toolkit/docs/deploy/deploy-a3-mega-cluster). Selective deployment and teardown across the 4 deployment groups (`primary`, `build_script`, `slurm-build`, and `cluster`) are documented centrally in [examples/machine-learning/README.md](../README.md).
+For additional details, see [Deploy an A3 Mega Slurm cluster](https://cloud.google.com/cluster-toolkit/docs/deploy/deploy-a3-mega-cluster). Selective deployment and teardown across the 2 deployment groups (`primary` and `cluster`) are documented centrally in [examples/machine-learning/README.md](../README.md).
 
 ## Quickstart (`a3mega-slurm-blueprint.yaml`)
 
@@ -17,7 +17,7 @@ gcloud services enable \
   servicenetworking.googleapis.com \
   lustre.googleapis.com \
   storage.googleapis.com \
-  --project=<PROJECT_ID> # logging & monitoring used by Ops Agent (enable_ops_agent: true)
+  --project=<PROJECT_ID> # logging & monitoring used by Ops Agent
 ```
 
 ### 2. Build the `gcluster` Binary
@@ -46,10 +46,6 @@ vars:
   zone: <ZONE>
   network_name_system: a3mega-sys-net
   subnetwork_name_system: a3mega-sys-subnet
-  enable_ops_agent: true
-  enable_nvidia_dcgm: true
-  enable_nvidia_persistenced: true
-  final_image_family: slurm-a3mega
   slurm_cluster_name: a3megaslurm
   a3mega_cluster_size: <CLUSTER_SIZE>
   a3mega_reservation_name: <RESERVATION_NAME>
@@ -60,7 +56,7 @@ vars:
 
 ### 4. Deploy (and Destroy) the Slurm Cluster
 
-Deploy all 4 deployment groups (`primary`, `build_script`, `slurm-build`, `cluster`):
+Deploy both deployment groups (`primary`, `cluster`):
 
 ```bash
 ./gcluster deploy \
@@ -82,6 +78,14 @@ To tear down the cluster when finished:
 ```bash
 ./gcluster destroy <DEPLOYMENT_NAME>
 ```
+
+**Upgrading from an earlier 4-group deployment:** Earlier versions of this blueprint included the `build_script` and `slurm-build` deployment groups. Because those groups were removed, redeploying in place with `-w` fails, and passing `--force` directly orphans their resources. Before redeploying with `-w --force`, destroy the removed groups, note the previously built Packer VM image listed in the printed `packer-manifest.json` (`gcluster destroy` does not delete Packer-built images), and remove the obsolete variables (`final_image_family`, `image_build_machine_type`, `base_image`, `build_slurm_from_git_ref`, `enable_ops_agent`, `enable_nvidia_dcgm`, and `enable_nvidia_persistenced`) from your deployment file:
+
+```bash
+./gcluster destroy <DEPLOYMENT_NAME> --only slurm-build,build_script
+```
+
+Switching `vars.instance_image` replaces the controller and login VMs (along with controller-hosted `/opt/apps`) without automatically recreating running compute nodes (including static nodes from `a3mega_cluster_size`), leaving `/opt/apps` NFS mounts stale on active nodes. Back up anything needed from `/opt/apps` and drain running jobs first, run `./gcluster deploy -d examples/machine-learning/a3-megagpu-8g/a3mega-slurm-deployment.yaml examples/machine-learning/a3-megagpu-8g/a3mega-slurm-blueprint.yaml -w --force`, and then recreate existing compute nodes from the new controller (`sudo $(which scontrol) update nodename=ALL state=power_down_force reason="controller-update"`) and remove any maintenance reservation (see [Move to a different image family](../../../docs/slurm-image-upgrade.md#6-move-to-a-different-image-family)). Manually delete that old Packer VM image only **after** the redeploy succeeds and existing compute nodes have been recreated (static nodes back in `idle` on the new image); deleting it beforehand breaks dynamic or Spot scale-up and rollback if the upgrade fails partway.
 
 ## Managed Lustre & GCSFuse with Local SSD Cache
 

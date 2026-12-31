@@ -71,9 +71,6 @@ Now let's review the `topological_pytorch.sh` batch job submission script.
 First we set the requisite GPUDirect-TCPXO environment variables:
 
     NCCL_LIB_DIR="/var/lib/tcpxo/lib64" source /var/lib/tcpxo/lib64/nccl-env-profile.sh
-    export NCCL_FASTRAK_CTRL_DEV=enp0s12
-    export NCCL_FASTRAK_IFNAME=enp6s0,enp7s0,enp13s0,enp14s0,enp134s0,enp135s0,enp141s0,enp142s0
-    export NCCL_SOCKET_IFNAME=enp0s12
     export NCCL_FASTRAK_LLCM_DEVICE_DIRECTORY=/dev/aperture_devices
 
 and activate our python environment:
