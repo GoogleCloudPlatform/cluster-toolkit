@@ -1089,13 +1089,14 @@ class ContainerRegistry(models.Model):
         help_text="Cluster associated with this container registry"
     )
 
-    # Todo: clear this field after deployment and retrieve from Secret Manager?
+    # Retained for schema compatibility; upstream passwords are stored in
+    # Secret Manager (referenced via secret_id) and cleared from this column.
     repo_password = models.CharField(
         max_length=100,
         blank=True,
         null=True,
         default='',
-        help_text="Optional repo password"
+        help_text="Deprecated; upstream credentials are stored in Secret Manager"
     )
 
     format = models.CharField(

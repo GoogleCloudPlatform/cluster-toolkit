@@ -234,6 +234,7 @@ No modules.
 | <a name="input_repo_mirror_url"></a> [repo\_mirror\_url](#input\_repo\_mirror\_url) | For REMOTE\_REPOSITORY, URL for a custom or common mirror. | `string` | `null` | no |
 | <a name="input_repo_mode"></a> [repo\_mode](#input\_repo\_mode) | Artifact Registry mode (STANDARD\_REPOSITORY, REMOTE\_REPOSITORY, etc.). | `string` | `"STANDARD_REPOSITORY"` | no |
 | <a name="input_repo_password"></a> [repo\_password](#input\_repo\_password) | Optional password/API key. If null, one will be randomly generated. | `string` | `null` | no |
+| <a name="input_repo_password_secret_version"></a> [repo\_password\_secret\_version](#input\_repo\_password\_secret\_version) | Optional existing Secret Manager secret version resource name (projects/<project>/secrets/<secret>/versions/<version>) for upstream repository credentials. When set, Terraform references it directly instead of creating a new secret from repo\_password. | `string` | `null` | no |
 | <a name="input_repo_public_repository"></a> [repo\_public\_repository](#input\_repo\_public\_repository) | For REMOTE\_REPOSITORY, name of a known public repo as per the Terraform module<br/>(e.g., DOCKER\_HUB) or null for custom repo. | `string` | `null` | no |
 | <a name="input_repo_username"></a> [repo\_username](#input\_repo\_username) | Username for external repository. | `string` | `null` | no |
 | <a name="input_repository_base"></a> [repository\_base](#input\_repository\_base) | For APT/YUM public repos, repository\_base (e.g., 'DEBIAN', 'UBUNTU'). | `string` | `null` | no |

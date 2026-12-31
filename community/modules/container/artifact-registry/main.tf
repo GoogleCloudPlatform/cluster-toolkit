@@ -46,6 +46,8 @@ locals {
   # The secret name is derived from the repository name
   # with a suffix like "-secret".
   derived_secret_name = format("%s-secret", local.repository_name)
+
+  create_repo_password_secret = var.use_upstream_credentials && var.repo_password_secret_version == null
 }
 
 ##############################
@@ -54,14 +56,14 @@ locals {
 
 # Only create a random password if user didn't supply one
 resource "random_password" "repo_password" {
-  count            = var.use_upstream_credentials && var.repo_password == null ? 1 : 0
+  count            = local.create_repo_password_secret && var.repo_password == null ? 1 : 0
   length           = 24
   special          = true
   override_special = "_-#=."
 }
 
 resource "google_secret_manager_secret" "repo_password_secret" {
-  count   = var.use_upstream_credentials ? 1 : 0
+  count   = local.create_repo_password_secret ? 1 : 0
   project = var.project_id
 
   # Derive the secret ID from the repository name
@@ -95,7 +97,7 @@ resource "google_secret_manager_secret" "repo_password_secret" {
 }
 
 resource "google_secret_manager_secret_version" "repo_password_secret_version" {
-  count  = var.use_upstream_credentials ? 1 : 0
+  count  = local.create_repo_password_secret ? 1 : 0
   secret = google_secret_manager_secret.repo_password_secret[0].id
 
   # If user provided a password, use it. Otherwise use the random password.
@@ -244,8 +246,12 @@ resource "google_artifact_registry_repository" "artifact_registry" {
         for_each = var.use_upstream_credentials ? [1] : []
         content {
           username_password_credentials {
-            username                = var.repo_username
-            password_secret_version = google_secret_manager_secret_version.repo_password_secret_version[0].name
+            username = var.repo_username
+            password_secret_version = (
+              var.repo_password_secret_version != null
+              ? var.repo_password_secret_version
+              : one(google_secret_manager_secret_version.repo_password_secret_version[*].name)
+            )
           }
         }
       }

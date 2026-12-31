@@ -24,6 +24,19 @@ resource "terraform_data" "input_validation" {
 
     precondition {
       condition = (
+        var.repo_password_secret_version == null ||
+        (var.use_upstream_credentials && var.repo_mode == "REMOTE_REPOSITORY")
+      )
+      error_message = "repo_password_secret_version may be set only when repo_mode=REMOTE_REPOSITORY and use_upstream_credentials=true."
+    }
+
+    precondition {
+      condition     = !(var.repo_password != null && var.repo_password_secret_version != null)
+      error_message = "repo_password and repo_password_secret_version are mutually exclusive."
+    }
+
+    precondition {
+      condition = (
         !var.use_upstream_credentials ||
         var.repo_mode == "REMOTE_REPOSITORY"
       )

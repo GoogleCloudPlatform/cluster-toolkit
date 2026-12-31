@@ -247,8 +247,32 @@ class ClusterInfo:
 
         for registry in registries:
             registry.status = "i"
-            registry.cloud_state = "nm"
-            registry.save(update_fields=["status"])
+            update_fields = ["status"]
+
+            repo_password_secret_version = None
+            if (
+                registry.repo_mode == "REMOTE_REPOSITORY"
+                and registry.use_upstream_credentials
+            ):
+                if registry.repo_password:
+                    registry.secret_id = utils.store_registry_password_secret(
+                        self.cluster, registry, registry.repo_password
+                    )
+                    registry.repo_password = ""
+                    update_fields.extend(["secret_id", "repo_password"])
+                if utils.is_ofe_managed_registry_secret(registry.secret_id):
+                    project_id = (
+                        registry.get_project_id() or self.cluster.project_id
+                    )
+                    repo_password_secret_version = (
+                        f"projects/{project_id}/secrets/"
+                        f"{registry.secret_id}/versions/latest"
+                    )
+            elif registry.repo_password:
+                registry.repo_password = ""
+                update_fields.append("repo_password")
+
+            registry.save(update_fields=update_fields)
 
             context = {
                 "registry_id": f"registry_{registry.id}",
@@ -257,7 +281,7 @@ class ClusterInfo:
                 "use_public_repository": registry.use_public_repository,
                 "repo_mirror_url": registry.repo_mirror_url,
                 "repo_username": registry.repo_username,
-                "repo_password": registry.repo_password,
+                "repo_password_secret_version": repo_password_secret_version,
                 "use_upstream_credentials": registry.use_upstream_credentials,
             }
 
@@ -737,19 +761,29 @@ class ClusterInfo:
                             # Update repository_id if missing or different
                             if not registry.repository_id or registry.repository_id != repo_id:
                                 registry.repository_id = repo_id  # Full name with unique identifier
-                                registry.cloud_state = "nm"
                                 registry.status = "i"
-                                registry.save(update_fields=["status"])
 
-                            # Update secret_id if missing or different
-                            if secret_id and (not registry.secret_id or registry.secret_id != secret_id):
+                            needs_secret = (
+                                registry.repo_mode == "REMOTE_REPOSITORY"
+                                and registry.use_upstream_credentials
+                            )
+
+                            # Preserve an existing Secret Manager secret_id; only
+                            # fall back to the Terraform-derived name when
+                            # upstream credentials are enabled.
+                            if secret_id and not registry.secret_id and needs_secret:
                                 registry.secret_id = secret_id
 
-                            # Set status to ready if both repository_id and secret_id are available
-                            if registry.repository_id and registry.secret_id:
-                                registry.cloud_state = "m"
+                            if registry.repo_password:
+                                registry.repo_password = ""
+
+                            # Set status to ready when repository_id (and
+                            # secret_id if upstream credentials are enabled) is
+                            # available.
+                            if registry.repository_id and (
+                                not needs_secret or registry.secret_id
+                            ):
                                 registry.status = "r"
-                                registry.save(update_fields=["status"])
 
                             # Save updates
                             registry.save()

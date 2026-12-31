@@ -50,6 +50,17 @@ variable "repo_password" {
   default     = null
 }
 
+variable "repo_password_secret_version" {
+  description = "Optional existing Secret Manager secret version resource name (projects/<project>/secrets/<secret>/versions/<version>) for upstream repository credentials. When set, Terraform references it directly instead of creating a new secret from repo_password."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.repo_password_secret_version == null ? true : can(regex("^projects/[A-Za-z0-9._-]+/secrets/[A-Za-z0-9_-]+/versions/([0-9]+|latest)$", var.repo_password_secret_version))
+    error_message = "repo_password_secret_version must have the format projects/<project>/secrets/<secret>/versions/<version>."
+  }
+}
+
 variable "repository_kms_key_name" {
   description = <<-DOC
     The full resource name of a Cloud KMS CryptoKey used to encrypt the

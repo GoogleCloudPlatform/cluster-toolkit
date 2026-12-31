@@ -911,3 +911,75 @@ def copy_file(source_file, destination_file):
         logger.exception(f"Error occurred while copying the file: {e}")
     except IOError as e:
         logger.exception(f"Error occurred while reading or writing the file: {e}")
+
+
+OFE_REGISTRY_SECRET_PREFIX = "ofe-reg-"
+_SECRET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,255}\Z")
+
+
+def is_ofe_managed_registry_secret(secret_id):
+    """Return True if secret_id is a valid OFE-managed Secret Manager secret ID."""
+    return bool(
+        isinstance(secret_id, str)
+        and secret_id.startswith(OFE_REGISTRY_SECRET_PREFIX)
+        and _SECRET_ID_RE.fullmatch(secret_id)
+    )
+
+
+def store_registry_password_secret(cluster, registry, password):
+    """Store a container registry upstream password in GCP Secret Manager.
+
+    Reuses ``registry.secret_id`` when it is an existing OFE-managed secret
+    (adding a new version); otherwise creates a new OFE-managed secret and
+    returns its secret ID.
+    """
+    if not password:
+        raise ValueError("Registry password must be non-empty.")
+
+    from google.cloud import secretmanager
+    from google.oauth2 import service_account
+
+    credential_info = json.loads(cluster.cloud_credential.detail)
+    credentials = service_account.Credentials.from_service_account_info(
+        credential_info
+    ).with_scopes(["https://www.googleapis.com/auth/cloud-platform"])
+    project_id = cluster.project_id or credential_info.get("project_id")
+    if not project_id:
+        raise ValueError("Project ID is required to store registry secret.")
+
+    sm_client = secretmanager.SecretManagerServiceClient(
+        credentials=credentials
+    )
+    existing_secret_id = getattr(registry, "secret_id", None)
+    reuse_existing = is_ofe_managed_registry_secret(existing_secret_id)
+    secret_id = (
+        existing_secret_id
+        if reuse_existing
+        else f"{OFE_REGISTRY_SECRET_PREFIX}{secrets.token_hex(8)}"
+    )
+    secret_name = f"projects/{project_id}/secrets/{secret_id}"
+    created_new = False
+    if not reuse_existing:
+        created = sm_client.create_secret(
+            parent=f"projects/{project_id}",
+            secret_id=secret_id,
+            secret={"replication": {"automatic": {}}},
+        )
+        secret_name = created.name
+        created_new = True
+    try:
+        sm_client.add_secret_version(
+            parent=secret_name,
+            payload={"data": password.encode("utf-8")},
+        )
+    except Exception:
+        if created_new:
+            try:
+                sm_client.delete_secret(name=secret_name)
+            except Exception:  # pylint: disable=broad-except
+                logger.warning(
+                    "Failed to clean up empty Secret Manager secret %s",
+                    secret_name,
+                )
+        raise
+    return secret_id

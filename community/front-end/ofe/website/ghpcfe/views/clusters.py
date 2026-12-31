@@ -602,6 +602,35 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
             )
             return self.form_invalid(form)
 
+        # Store any submitted upstream registry passwords in Secret Manager
+        # before opening the database transaction so network I/O never holds
+        # a DB lock open.
+        pending_registry_secrets = {}
+        if container_registry_formset is not None:
+            for reg_form in container_registry_formset.forms:
+                reg_data = getattr(reg_form, "cleaned_data", None)
+                if not reg_data or reg_data.get("DELETE", False):
+                    continue
+                raw_password = reg_data.get("repo_password")
+                if (
+                    reg_data.get("repo_mode") == "REMOTE_REPOSITORY"
+                    and reg_data.get("use_upstream_credentials")
+                    and raw_password
+                ):
+                    try:
+                        pending_registry_secrets[reg_form] = (
+                            utils.store_registry_password_secret(
+                                self.object, reg_form.instance, raw_password
+                            )
+                        )
+                    except Exception as err:
+                        form.add_error(
+                            None,
+                            "Failed to store registry credentials in "
+                            f"Secret Manager: {err}",
+                        )
+                        return self.form_invalid(form)
+
         try:
             with transaction.atomic():
                 # Deletes run in the transaction so a validation error undoes them.
@@ -649,12 +678,22 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                 partitions.instance = self.object
                 parts = partitions.save()
                 
-                # If containers are enabled, persist them and set project IDs
+                # If containers are enabled, persist them and attach any
+                # Secret Manager secret IDs stored before the transaction.
                 if container_registry_formset is not None:
                     container_registry_formset.instance = self.object
-                    regs = container_registry_formset.save()
+                    regs = container_registry_formset.save(commit=False)
+                    for obj in container_registry_formset.deleted_objects:
+                        obj.delete()
+                    saved_instance_ids = {id(r) for r in regs}
+                    for reg_form, secret_id in pending_registry_secrets.items():
+                        inst = reg_form.instance
+                        inst.secret_id = secret_id
+                        if id(inst) not in saved_instance_ids:
+                            regs.append(inst)
+                            saved_instance_ids.add(id(inst))
                     for registry in regs:
-                        registry.project_id = self.object.project_id
+                        registry.repo_password = ""
                         registry.save()
 
                 try:

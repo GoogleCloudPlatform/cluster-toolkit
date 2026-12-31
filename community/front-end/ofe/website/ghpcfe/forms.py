@@ -1343,6 +1343,12 @@ class ImageImportForm(forms.ModelForm):
 
 
 class ContainerRegistryForm(forms.ModelForm):
+    repo_password = forms.CharField(
+        required=False,
+        max_length=1024,
+        widget=forms.PasswordInput(attrs={"class": "form-control"}),
+    )
+
     class Meta:
         model = ContainerRegistry
         fields = [
@@ -1350,12 +1356,10 @@ class ContainerRegistryForm(forms.ModelForm):
             'repo_mode',
             'repo_mirror_url',
             'repo_username',
-            'repo_password',
             'use_public_repository',
             'use_upstream_credentials',
         ]
         widgets = {
-            'repo_password': forms.PasswordInput(attrs={'class': 'form-control'}),
             'format': forms.Select(attrs={'class': 'form-control'}),
             'repo_mode': forms.Select(attrs={'class': 'form-control'}),
             'use_public_repository': forms.CheckboxInput(),
@@ -1390,8 +1394,14 @@ class ContainerRegistryForm(forms.ModelForm):
                         "repo_username is required when using upstream credentials."
                     )
 
-            # Allow repo_password to exist in cleaned_data even if not saved to the model
-            if cleaned_data.get("use_upstream_credentials") and not cleaned_data.get("repo_password"):
+            has_existing_secret = bool(
+                getattr(self.instance, "secret_id", None)
+            )
+            if (
+                cleaned_data.get("use_upstream_credentials")
+                and not cleaned_data.get("repo_password")
+                and not has_existing_secret
+            ):
                 self.add_error("repo_password", "Password is required when using upstream credentials.")
                 raise ValidationError(
                         "repo_password is required when using upstream credentials."

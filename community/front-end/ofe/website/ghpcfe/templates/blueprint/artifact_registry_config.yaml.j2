@@ -24,5 +24,5 @@ limitations under the License.
     use_upstream_credentials: {{ use_upstream_credentials }}
     {% if use_public_repository == True %}repo_public_repository: DOCKER_HUB{% else %}repo_mirror_url: {{ repo_mirror_url }}{% endif %}
     {% if use_upstream_credentials == True %}repo_username: {{ repo_username }}
-    repo_password: {{ repo_password }}
-    {% endif %}{% endif %}
+    {% if repo_password_secret_version %}repo_password_secret_version: {{ repo_password_secret_version }}
+    {% endif %}{% endif %}{% endif %}
