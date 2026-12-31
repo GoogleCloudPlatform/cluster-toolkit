@@ -337,30 +337,35 @@ def load_slurm_jobs(start, end):
     with shelve.open(str(job_idx_cache_path), flag="r") as job_idx_cache:
         new_jobs = [j for j in jobs if str(j["job_db_uuid"]) not in job_idx_cache]
 
-    job_text = fetch_job_text(filters, sorted({sacct_job_id(j) for j in new_jobs}))
-    job_rows = []
-    no_text = 0
+    # (sacct job, BigQuery row, job_text_key) of the jobs that can be loaded
+    loadable = []
     unreadable = len(text) - len(jobs)
     for job in new_jobs:
-        key = job_text_key(job["job_id_raw"], job["submit_time"])
-        fields = job_text.get(key) if key else None
-        if fields:
-            job.update(fields)
-        else:
-            no_text += 1
         try:
-            job_rows.append(make_job_row(job))
+            row = make_job_row(job)
         except (ValueError, KeyError, TypeError) as e:
             unreadable += 1
             util.log.error(f"skipping job {job.get('job_id')!r}: {e!r}")
-    if no_text:
-        util.log.warning(
-            f"job name, comment and wckey not loaded for {no_text} of {len(new_jobs)} jobs"
-        )
-    if unreadable and not job_rows and len(new_jobs) == len(jobs):
+            continue
+        loadable.append((job, row, job_text_key(job["job_id_raw"], job["submit_time"])))
+    if unreadable and not loadable and len(new_jobs) == len(jobs):
         # nothing in this window could be read: fail so that it is tried again
         raise RuntimeError(f"none of the {unreadable} sacct lines could be loaded")
-    return job_rows
+
+    job_ids = sorted({sacct_job_id(job) for job, _, key in loadable if key})
+    job_text = fetch_job_text(filters, job_ids)
+    no_text = 0
+    for _, row, key in loadable:
+        fields = job_text.get(key) if key else None
+        if fields:
+            row.update(fields)
+        else:
+            no_text += 1
+    if no_text:
+        util.log.warning(
+            f"job name, comment and wckey not loaded for {no_text} of {len(loadable)} jobs"
+        )
+    return [row for _, row, _ in loadable]
 
 
 def get_controller_region() -> Optional[str]:

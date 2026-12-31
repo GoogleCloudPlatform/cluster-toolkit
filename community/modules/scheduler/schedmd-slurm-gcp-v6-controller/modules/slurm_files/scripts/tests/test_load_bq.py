@@ -281,7 +281,11 @@ def json_job(
 
 @pytest.fixture
 def sacct(tmp_path, monkeypatch):
-    """Fakes both sacct calls. Set .lines and .json (a list, or an exception)."""
+    """Fakes both sacct calls.
+
+    Set .lines, and .json to a list of jobs, an exception, or a function of the
+    sacct --json command that returns one of those.
+    """
     fake = SimpleNamespace(
         lines=[], json=[], env=None, cmd=None, json_cmds=[], json_kwargs=None
     )
@@ -293,9 +297,10 @@ def sacct(tmp_path, monkeypatch):
             return SimpleNamespace(stdout="".join(f"{line}\n" for line in fake.lines))
         fake.json_cmds.append(cmd)
         fake.json_kwargs = kwargs
-        if isinstance(fake.json, Exception):
-            raise fake.json
-        return SimpleNamespace(stdout=json.dumps({"jobs": fake.json}))
+        res = fake.json(cmd) if callable(fake.json) else fake.json
+        if isinstance(res, Exception):
+            raise res
+        return SimpleNamespace(stdout=json.dumps({"jobs": res}))
 
     cache = str(tmp_path / "cache")
     shelve.open(cache).close()
@@ -367,7 +372,7 @@ def test_json_is_read_in_batches_of_new_job_ids(sacct, monkeypatch):
         cache["1001"] = datetime.now()
     monkeypatch.setattr(load_bq, "JSON_BATCH_SIZE", 2)
     sacct.lines = [sacct_line(i) for i in range(1, 7)]
-    sacct.json = [json_job(i, f"name{i}") for i in range(1, 7)]
+    sacct.json = lambda cmd: [json_job(int(i), f"name{i}") for i in requested_ids(cmd)]
     rows = load_jobs()
     assert [requested_ids(cmd) for cmd in sacct.json_cmds] == [
         ["2", "3"],
@@ -403,6 +408,9 @@ def test_unexpected_lines_are_skipped(sacct):
     ]
     sacct.json = [json_job(3, "ok")]
     assert [r["job_id_raw"] for r in load_jobs()] == [3]
+    assert sacct.log.error.call_count == 3
+    assert requested_ids(sacct.json_cmds[0]) == ["3"]
+    assert not sacct.log.warning.called
 
 
 @pytest.mark.parametrize(
@@ -411,8 +419,9 @@ def test_unexpected_lines_are_skipped(sacct):
 )
 def test_load_fails_when_no_line_can_be_read(sacct, lines):
     sacct.lines = lines
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="none of the 1 sacct lines could be loaded"):
         load_jobs()
+    assert sacct.json_cmds == []
 
 
 def test_load_does_not_fail_when_other_jobs_are_already_loaded(sacct):
@@ -466,6 +475,35 @@ def test_json_is_retried_and_later_batches_are_not_read(sacct, monkeypatch):
     assert sacct.log.error.call_count == 1
 
 
+def test_json_retry_recovers_and_a_failed_batch_keeps_earlier_text(sacct, monkeypatch):
+    sleeps: list[int] = []
+    monkeypatch.setattr(load_bq, "JSON_BATCH_SIZE", 1)
+    monkeypatch.setattr(load_bq.time, "sleep", sleeps.append)
+    sacct.lines = [sacct_line(1), sacct_line(2), sacct_line(3)]
+    responses = iter(
+        [RuntimeError("transient"), [json_job(1, "ok")]]
+        + [RuntimeError("sacct failed")] * load_bq.JSON_ATTEMPTS
+    )
+    sacct.json = lambda _cmd: next(responses)
+    rows = load_jobs()
+    assert [r.get("job_name") for r in rows] == ["ok", None, None]
+    assert [requested_ids(cmd) for cmd in sacct.json_cmds] == [
+        ["1"],
+        ["1"],
+        *([["2"]] * load_bq.JSON_ATTEMPTS),
+    ]
+    assert sleeps == [load_bq.JSON_RETRY_DELAY] * load_bq.JSON_ATTEMPTS
+    assert "not loaded for 2 of 3 jobs" in sacct.log.warning.call_args.args[0]
+
+
+def test_row_with_unusable_job_id_is_not_requested(sacct):
+    sacct.lines = [sacct_line(1), sacct_line(2, job_id_raw="", job_id="")]
+    sacct.json = lambda cmd: [json_job(int(i), f"name{i}") for i in requested_ids(cmd)]
+    rows = load_jobs()
+    assert requested_ids(sacct.json_cmds[0]) == ["1"]
+    assert [r.get("job_name") for r in rows] == ["name1", None]
+
+
 def test_jobs_missing_from_json_are_counted_in_a_warning(sacct):
     sacct.lines = [sacct_line(1), sacct_line(2), sacct_line(3)]
     sacct.json = [json_job(1, "ok")]
@@ -515,16 +553,16 @@ def test_identical_duplicate_records_keep_their_text(sacct):
 
 
 def test_submit_time_is_matched_in_the_local_time_zone(sacct, monkeypatch):
-    monkeypatch.setenv("TZ", "America/New_York")
-    time.tzset()
     try:
-        sacct.lines = [sacct_line(1, submit_time="2026-01-01T00:00:00")]
-        job = json_job(1, "ok")
-        job["time"]["submission"] = 1767243600  # 2026-01-01T05:00:00Z
-        sacct.json = [job]
-        assert [r["job_name"] for r in load_jobs()] == ["ok"]
+        with monkeypatch.context() as mp:
+            mp.setenv("TZ", "EST+5")
+            time.tzset()
+            sacct.lines = [sacct_line(1, submit_time="2026-01-01T00:00:00")]
+            job = json_job(1, "ok")
+            job["time"]["submission"] = 1767243600  # 2026-01-01T05:00:00Z
+            sacct.json = [job]
+            assert [r["job_name"] for r in load_jobs()] == ["ok"]
     finally:
-        monkeypatch.undo()
         time.tzset()
 
 
