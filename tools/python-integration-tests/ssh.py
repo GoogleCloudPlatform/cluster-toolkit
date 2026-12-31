@@ -20,19 +20,11 @@ import paramiko
 
 class SSHManager:
     # Manages tunnel and SSH connection.
-    _instance = None
-
-    def __new__(cls, *args, **kwargs):
-       if not cls._instance:
-           cls._instance = super(SSHManager, cls).__new__(cls)
-       return cls._instance
-
     def __init__(self):
-        if not hasattr(self, 'ssh_client'):
-            self.tunnel = None
-            self.key = None
-            self.ssh_client = None
-            self.local_port = None
+        self.tunnel = None
+        self.key = None
+        self.ssh_client = None
+        self.local_port = None
 
     def run_command(self, cmd: str) -> subprocess.CompletedProcess:
         res = subprocess.run(cmd, text=True, check=True, capture_output=True)

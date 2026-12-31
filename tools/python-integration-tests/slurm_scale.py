@@ -29,7 +29,7 @@ import yaml
 
 import ssh
 import test
-from slurm_test_helpers import cluster_name, compute_instances, open_ssh, wait_until
+from slurm_test_helpers import cluster_name, compute_instances, open_ssh, try_exec, wait_until
 
 log = logging.getLogger()
 
@@ -59,6 +59,8 @@ class SlurmScaleTest(test.SlurmTest):
         controller = open_ssh(f"{cluster_name(self.deployment.deployment_name)}-controller", self.deployment)
         self.addCleanup(controller.close)
 
+        # With this many nodesets, controller setup can take longer than the fixed wait after deploy.
+        wait_until(lambda: "UP" in try_exec(self.ssh_client, "scontrol ping"), timeout=900, what="slurmctld to answer")
         self.check_slurm_config(cloud_parameters, len(nodesets))
         self.check_controller_files(controller.ssh_client)
         self.check_nodes_and_dry_run(total_nodes)
@@ -97,9 +99,10 @@ class SlurmScaleTest(test.SlurmTest):
             controller, "sudo grep -c '^NodeSet=' /usr/local/etc/slurm/cloud.conf || true")
         self.assertEqual(int(nodeset_lines), 0, "cloud.conf still has NodeSet lines")
 
-        # setup raises the nfsd threads above the default 8 for this many clients
-        threads = int(ssh.exec_and_check(controller, "sudo cat /proc/fs/nfsd/threads"))
-        self.assertGreater(threads, 8, "nfsd threads were not raised")
+        # setup raises the nfsd threads above the default 8 for this many clients, as its last step
+        wait_until(
+            lambda: int(ssh.exec_and_check(controller, "sudo cat /proc/fs/nfsd/threads")) > 8,
+            timeout=600, what="the nfsd threads to be raised above 8")
 
     def check_nodes_and_dry_run(self, total_nodes: int):
         """Slurm knows every node, and accepts a job that uses all of them."""

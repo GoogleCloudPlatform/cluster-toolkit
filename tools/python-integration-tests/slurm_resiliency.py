@@ -106,26 +106,26 @@ class SlurmResiliencyTest(test.SlurmTest):
                 timeout=120, what=f"{unit} to restart", interval=5)
 
         wait_until(lambda: "UP" in try_exec(self.ssh_client, "scontrol ping"), timeout=120, what="slurmctld to answer")
-        self.exec("sacctmgr -n show cluster")
+        wait_until(
+            lambda: try_exec(self.ssh_client, "sacctmgr -n show cluster").strip(), timeout=120, what="slurmdbd to answer")
         self.wait_running(self.submit("-N 1 --wrap 'sleep 60'"))
         self.assertEqual(self.job_state(job), "RUNNING", "the running job did not survive the restarts")
         self.cancel_all()
 
     def jobs_cancelled_during_resume(self):
         """Jobs cancelled while their nodes boot leave no VM and no node stuck in a power state."""
+        before = set(compute_instances(self.deployment))
         self.submit("--array=1-6 -N 1 --wrap 'sleep 600'")
         wait_until(
-            lambda: any(s.endswith("#") for s in self.exec("sinfo -h -o %t").split()),
-            timeout=180, what="a node to start powering up", interval=5)
+            lambda: set(compute_instances(self.deployment)) - before,
+            timeout=300, what="a VM of the array job to be created", interval=5)
         self.cancel_all()
 
-        wait_until(
-            lambda: not compute_instances(self.deployment),
-            timeout=1500, what="all compute VMs to be deleted", interval=30)
         # '#' is powering up, '%' is powering down. '%' stays until SuspendTimeout or the next slurmsync run.
         wait_until(
-            lambda: not any(s.endswith(("#", "%")) for s in self.exec("sinfo -h -o %t").split()),
-            timeout=300, what="no node powering up or down")
+            lambda: not compute_instances(self.deployment)
+            and not any(s.endswith(("#", "%")) for s in self.exec("sinfo -h -o %t").split()),
+            timeout=1500, what="all compute VMs to be deleted and no node powering up or down", interval=30)
 
 
 if __name__ == "__main__":

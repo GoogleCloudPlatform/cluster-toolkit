@@ -33,10 +33,7 @@ def cluster_name(deployment_name: str) -> str:
 
 
 def open_ssh(hostname: str, deployment) -> ssh.SSHManager:
-    """Connect to a VM of the deployment. The caller closes the returned manager.
-
-    SSHManager is a singleton: this replaces its tunnel and client, and clients opened before keep working.
-    """
+    """Connect to a VM of the deployment. The caller closes the returned manager."""
     manager = ssh.SSHManager()
     manager.setup_connection(hostname, deployment.project_id, deployment.zone)
     manager.ssh_client.connect(
