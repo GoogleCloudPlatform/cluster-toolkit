@@ -32,6 +32,7 @@ WEKA_OPTIONS=$(curl --fail -s -H "Metadata-Flavor: Google" "$${ATTR_URL}options"
 
 if [[ "$WEKA_MGMT_INTERFACE" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]]; then
     WEKA_MGMT_INTERFACE="$${BASH_REMATCH[1]}"
+    WEKA_MGMT_INTERFACE=$((10#$WEKA_MGMT_INTERFACE))
 else
     echo "Invalid weka-mgmt_interface metadata value: $WEKA_MGMT_INTERFACE (expected non-negative integer)" >&2
     exit 1
@@ -117,6 +118,7 @@ elif [[ "$WEKA_MODE" == "dpdk" ]] ; then
     for interface in "$${DATA_INTERFACES[@]}" ; do
         if [[ "$interface" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]]; then
             interface="$${BASH_REMATCH[1]}"
+            interface=$((10#$interface))
         else
             echo "Invalid weka-data_interfaces entry: $interface (expected non-negative integer)" >&2
             exit 1

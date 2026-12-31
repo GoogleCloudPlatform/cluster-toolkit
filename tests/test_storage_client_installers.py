@@ -489,8 +489,8 @@ sys.exit(22)
         res = self._run_mount_script(
             {
                 "/attributes/weka-mode": "dpdk",
-                "/attributes/weka-mgmt_interface": " 0 ",
-                "/attributes/weka-data_interfaces": "1, 2",
+                "/attributes/weka-mgmt_interface": " 00 ",
+                "/attributes/weka-data_interfaces": "01, 02",
                 "/attributes/weka-options": "num_cores=4",
                 "/network-interfaces/0/ip": "10.0.0.5",
                 "/network-interfaces/1/ip": "10.1.0.5",
