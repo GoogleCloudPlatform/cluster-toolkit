@@ -19,6 +19,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tarfile
@@ -32,129 +33,71 @@ _APP_DIR = _COMPONENT_DIR / "app"
 
 
 def _load_bug_report_modules():
-  """Loads constants.py and goog-gpu-bug-report.py with minimal stubs if needed."""
-  added_stubs = []
-
-  def _register(name: str, mod: types.ModuleType) -> types.ModuleType:
-    if name not in sys.modules:
-      sys.modules[name] = mod
-      added_stubs.append(name)
-    return sys.modules[name]
-
-  def _ensure_stub(name: str, builder) -> None:
-    if name in sys.modules:
-      return
-    try:
-      __import__(name)
-    except ImportError:
-      _register(name, builder())
-
-  def _build_absl():
-    absl_mod = types.ModuleType("absl")
-    app_mod = _register("absl.app", types.ModuleType("absl.app"))
-    app_mod.UsageError = type("UsageError", (Exception,), {})
-    app_mod.run = lambda fn: fn([])
-    flags_mod = _register("absl.flags", types.ModuleType("absl.flags"))
-    flags_mod.DEFINE_string = lambda _n, default, _h: types.SimpleNamespace(
-        value=default
-    )
-    flags_mod.DEFINE_enum = lambda _n, default, _e, _h: types.SimpleNamespace(
-        value=default
-    )
-    logging_mod = _register("absl.logging", types.ModuleType("absl.logging"))
-    for level in ("debug", "info", "warning", "error"):
-      setattr(logging_mod, level, lambda *args, **kwargs: None)
-    absl_mod.app = app_mod
-    absl_mod.flags = flags_mod
-    absl_mod.logging = logging_mod
-    return absl_mod
-
-  def _build_immutabledict():
-    mod = types.ModuleType("immutabledict")
-    mod.immutabledict = dict
-    return mod
-
-  def _build_packaging():
-    mod = types.ModuleType("packaging")
-    ver_mod = _register(
-        "packaging.version", types.ModuleType("packaging.version")
-    )
-    ver_mod.parse = lambda s: tuple(int(p) for p in s.split("."))
-    mod.version = ver_mod
-    return mod
-
-  def _build_retry():
-    mod = types.ModuleType("retry")
-    mod.retry = lambda *args, **kwargs: (lambda fn: fn)
-    return mod
-
-  def _build_google_cloud():
-    google_mod = _register("google", types.ModuleType("google"))
-    api_core_mod = _register(
-        "google.api_core", types.ModuleType("google.api_core")
-    )
-    exceptions_mod = _register(
-        "google.api_core.exceptions",
-        types.ModuleType("google.api_core.exceptions"),
-    )
-    exceptions_mod.GoogleAPIError = type("GoogleAPIError", (Exception,), {})
-    api_core_mod.exceptions = exceptions_mod
-    cloud_mod = _register("google.cloud", types.ModuleType("google.cloud"))
-    storage_mod = _register(
-        "google.cloud.storage", types.ModuleType("google.cloud.storage")
-    )
-    for attr in ("Blob", "Bucket", "Client"):
-      setattr(storage_mod, attr, type(attr, (), {}))
-    cloud_mod.storage = storage_mod
-    google_mod.api_core = api_core_mod
-    google_mod.cloud = cloud_mod
-    return storage_mod
-
-  def _build_requests():
-    mod = types.ModuleType("requests")
-    exc_mod = _register(
-        "requests.exceptions", types.ModuleType("requests.exceptions")
-    )
-    exc_mod.RequestException = type("RequestException", (Exception,), {})
-    mod.exceptions = exc_mod
-    return mod
-
-  _ensure_stub("absl", _build_absl)
-  _ensure_stub("immutabledict", _build_immutabledict)
-  _ensure_stub("packaging", _build_packaging)
-  _ensure_stub("retry", _build_retry)
-  _ensure_stub("google.cloud.storage", _build_google_cloud)
-  _ensure_stub("requests", _build_requests)
-
-  app_dir_str = str(_APP_DIR)
-  added_sys_path = app_dir_str not in sys.path
-  if added_sys_path:
-    sys.path.insert(0, app_dir_str)
-
-  prev_constants = sys.modules.get("constants")
-  try:
-    const_spec = importlib.util.spec_from_file_location(
-        "constants", _APP_DIR / "constants.py"
-    )
-    constants_mod = importlib.util.module_from_spec(const_spec)
-    sys.modules["constants"] = constants_mod
+  """Loads constants.py and goog-gpu-bug-report.py with isolated stubs."""
+  app_mod = types.SimpleNamespace(
+      UsageError=type("UsageError", (Exception,), {}),
+      run=lambda fn: fn([]),
+  )
+  flags_mod = types.SimpleNamespace(
+      DEFINE_string=lambda _n, default, _h: types.SimpleNamespace(
+          value=default
+      ),
+      DEFINE_enum=lambda _n, default, _e, _h: types.SimpleNamespace(
+          value=default
+      ),
+  )
+  logging_mod = types.SimpleNamespace(
+      **{
+          level: (lambda *args, **kwargs: None)
+          for level in ("debug", "info", "warning", "error")
+      }
+  )
+  ver_mod = types.SimpleNamespace(
+      parse=lambda s: tuple(int(p) for p in s.split("."))
+  )
+  exceptions_mod = types.SimpleNamespace(
+      GoogleAPIError=type("GoogleAPIError", (Exception,), {})
+  )
+  api_core_mod = types.SimpleNamespace(exceptions=exceptions_mod)
+  storage_mod = types.SimpleNamespace(
+      **{attr: type(attr, (), {}) for attr in ("Blob", "Bucket", "Client")}
+  )
+  cloud_mod = types.SimpleNamespace(storage=storage_mod)
+  requests_exc_mod = types.SimpleNamespace(
+      RequestException=type("RequestException", (Exception,), {})
+  )
+  const_spec = importlib.util.spec_from_file_location(
+      "constants", _APP_DIR / "constants.py"
+  )
+  constants_mod = importlib.util.module_from_spec(const_spec)
+  stubs = {
+      "absl": types.SimpleNamespace(
+          app=app_mod, flags=flags_mod, logging=logging_mod
+      ),
+      "absl.app": app_mod,
+      "absl.flags": flags_mod,
+      "absl.logging": logging_mod,
+      "constants": constants_mod,
+      "immutabledict": types.SimpleNamespace(immutabledict=dict),
+      "packaging": types.SimpleNamespace(version=ver_mod),
+      "packaging.version": ver_mod,
+      "retry": types.SimpleNamespace(retry=lambda *a, **kw: (lambda fn: fn)),
+      "google": types.SimpleNamespace(api_core=api_core_mod, cloud=cloud_mod),
+      "google.api_core": api_core_mod,
+      "google.api_core.exceptions": exceptions_mod,
+      "google.cloud": cloud_mod,
+      "google.cloud.storage": storage_mod,
+      "requests": types.SimpleNamespace(exceptions=requests_exc_mod),
+      "requests.exceptions": requests_exc_mod,
+  }
+  with mock.patch.dict(sys.modules, stubs):
     const_spec.loader.exec_module(constants_mod)
-
     app_spec = importlib.util.spec_from_file_location(
         "goog_gpu_bug_report", _APP_DIR / "goog-gpu-bug-report.py"
     )
-    app_mod = importlib.util.module_from_spec(app_spec)
-    app_spec.loader.exec_module(app_mod)
-    return constants_mod, app_mod
-  finally:
-    if added_sys_path:
-      sys.path.remove(app_dir_str)
-    if prev_constants is None:
-      sys.modules.pop("constants", None)
-    else:
-      sys.modules["constants"] = prev_constants
-    for mod_name in added_stubs:
-      sys.modules.pop(mod_name, None)
+    app_mod_loaded = importlib.util.module_from_spec(app_spec)
+    app_spec.loader.exec_module(app_mod_loaded)
+  return constants_mod, app_mod_loaded
 
 
 _CONSTANTS, _APP = _load_bug_report_modules()
@@ -193,11 +136,14 @@ def _extract_tar_command(command, **_kwargs):
 
 
 @contextlib.contextmanager
-def _patch_main_mft_env(staging_parent: str, mft_mode: str):
+def _patch_main_mft_env(staging_parent: str, output_base: str, mft_mode: str):
   """Patches common host dependencies for main() MFT staging tests."""
   with contextlib.ExitStack() as stack:
     stack.enter_context(
         mock.patch.object(_CONSTANTS, "MFT_STAGING_PARENT_DIR", staging_parent)
+    )
+    stack.enter_context(
+        mock.patch.object(_CONSTANTS, "BUG_REPORT_OUTPUT_DIR", output_base)
     )
     stack.enter_context(
         mock.patch.object(
@@ -328,6 +274,38 @@ class MftStagingAndInstallerTest(unittest.TestCase):
           )
       mock_run.assert_not_called()
 
+  def test_default_mft_version_has_pinned_sha256_for_all_architectures(self):
+    for arch in _APP.Architecture:
+      with self.subTest(architecture=arch):
+        filename = "-".join([
+            _CONSTANTS.MFT_FILENAME_PREFIX,
+            _CONSTANTS.MFT_DEFAULT_VERSION,
+            _CONSTANTS.MFT_DEFAULT_BUILD_VERSION,
+            arch.value,
+            _CONSTANTS.MFT_FILENAME_SUFFIX,
+        ])
+        self.assertIn(filename, _CONSTANTS.MFT_ARCHIVE_SHA256)
+        self.assertRegex(
+            _CONSTANTS.MFT_ARCHIVE_SHA256[filename], r"^[0-9a-fA-F]{64}$"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+          with (
+              mock.patch.object(
+                  _APP,
+                  "DownloadFileFromUrl",
+                  side_effect=lambda _u, dst: Path(dst).write_bytes(b"bad"),
+              ),
+              mock.patch.object(_APP, "RunCommand") as mock_run,
+          ):
+            with self.assertRaisesRegex(ValueError, "SHA-256 checksum mismatch"):
+              _APP.DownloadAndUnpackMft(
+                  architecture=arch,
+                  mft_version=_CONSTANTS.MFT_DEFAULT_VERSION,
+                  mft_build_version=_CONSTANTS.MFT_DEFAULT_BUILD_VERSION,
+                  staging_dir=tmpdir,
+              )
+          mock_run.assert_not_called()
+
   def test_download_and_unpack_mft_unpinned_version_unpacks(self):
     with tempfile.TemporaryDirectory() as tmpdir:
       staging_dir = Path(tmpdir) / "staging"
@@ -392,8 +370,8 @@ class MftStagingAndInstallerTest(unittest.TestCase):
     ):
       output_base = os.path.join(output_parent, "goog_gpu_bug_reports")
       with (
-          _patch_main_mft_env(staging_parent, "auto") as mock_download,
-          mock.patch.object(_CONSTANTS, "BUG_REPORT_OUTPUT_DIR", output_base),
+          _patch_main_mft_env(staging_parent, output_base, "auto")
+          as mock_download,
           mock.patch.object(_APP, "IsMftInstalled", return_value=False),
           mock.patch.object(_APP, "InstallMftUserspaceSoftware") as mock_install,
           mock.patch.object(_APP, "AreMftKernelModulesLoaded", return_value=False),
@@ -420,9 +398,75 @@ class MftStagingAndInstallerTest(unittest.TestCase):
       self.assertTrue(run_dir.startswith(output_base + os.sep))
       self.assertEqual(stat.S_IMODE(os.stat(run_dir).st_mode), 0o700)
 
+  def test_main_downloads_userspace_mft_when_installer_not_yet_staged(self):
+    with (
+        tempfile.TemporaryDirectory() as staging_parent,
+        tempfile.TemporaryDirectory() as output_parent,
+    ):
+      output_base = os.path.join(output_parent, "goog_gpu_bug_reports")
+      with (
+          _patch_main_mft_env(staging_parent, output_base, "never")
+          as mock_download,
+          mock.patch.object(_APP, "DisableMftKernelModules"),
+          mock.patch.object(_APP, "IsMftInstalled", return_value=False),
+          mock.patch.object(_APP, "InstallMftUserspaceSoftware") as mock_install,
+          mock.patch.object(_APP, "AreMftKernelModulesLoaded", return_value=False),
+          mock.patch.object(_APP, "LinkUnversionedLibraryAliases"),
+          mock.patch.object(_APP, "IsNvidiaDriverInstalled", return_value=True),
+          mock.patch.object(_APP, "GenerateBugReport", return_value=[]),
+          mock.patch.object(
+              _APP,
+              "CreateMasterBugReportArchive",
+              return_value=_APP.Artifact(filepath="/tmp/fake.tar.gz"),
+          ),
+      ):
+        _APP.main(["goog-gpu-bug-report.py"])
+
+      mock_download.assert_called_once()
+      staging_dir = mock_download.call_args.kwargs["staging_dir"]
+      self.assertTrue(staging_dir.startswith(staging_parent + os.sep))
+      self.assertFalse(os.path.exists(staging_dir))
+      mock_install.assert_called_once_with(
+          mft_installer_path="/var/tmp/mft-test/install.sh"
+      )
+
+  def test_main_skips_userspace_mft_download_after_dkms_download_failure(self):
+    with (
+        tempfile.TemporaryDirectory() as staging_parent,
+        tempfile.TemporaryDirectory() as output_parent,
+    ):
+      output_base = os.path.join(output_parent, "goog_gpu_bug_reports")
+      with (
+          _patch_main_mft_env(staging_parent, output_base, "auto")
+          as mock_download,
+          mock.patch.object(_APP, "IsMftInstalled", return_value=False),
+          mock.patch.object(_APP, "InstallMftUserspaceSoftware") as mock_install,
+          mock.patch.object(_APP, "AreMftKernelModulesLoaded", return_value=False),
+          mock.patch.object(_APP, "LinkUnversionedLibraryAliases"),
+          mock.patch.object(_APP, "IsNvidiaDriverInstalled", return_value=True),
+          mock.patch.object(_APP, "GenerateBugReport", return_value=[]),
+          mock.patch.object(
+              _APP,
+              "CreateMasterBugReportArchive",
+              return_value=_APP.Artifact(filepath="/tmp/fake.tar.gz"),
+          ),
+      ):
+        mock_download.side_effect = RuntimeError("download failed")
+        _APP.main(["goog-gpu-bug-report.py"])
+
+      mock_download.assert_called_once()
+      mock_install.assert_not_called()
+      self.assertEqual(os.listdir(staging_parent), [])
+
   def test_main_cleans_up_mft_staging_dir_on_required_failure(self):
-    with tempfile.TemporaryDirectory() as staging_parent:
-      with _patch_main_mft_env(staging_parent, "required") as mock_download:
+    with (
+        tempfile.TemporaryDirectory() as staging_parent,
+        tempfile.TemporaryDirectory() as output_parent,
+    ):
+      output_base = os.path.join(output_parent, "goog_gpu_bug_reports")
+      with _patch_main_mft_env(
+          staging_parent, output_base, "required"
+      ) as mock_download:
         with self.assertRaises(_APP.MftKernelModulesError):
           _APP.main(["goog-gpu-bug-report.py"])
 
@@ -430,6 +474,22 @@ class MftStagingAndInstallerTest(unittest.TestCase):
       self.assertTrue(staging_dir.startswith(staging_parent + os.sep))
       self.assertFalse(os.path.exists(staging_dir))
       self.assertEqual(os.listdir(staging_parent), [])
+
+  def test_main_validates_output_directory_before_mft_setup(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      not_a_dir = Path(tmpdir) / "not_a_dir"
+      not_a_dir.write_text("data", encoding="utf-8")
+      with (
+          mock.patch.object(
+              _CONSTANTS, "BUG_REPORT_OUTPUT_DIR", str(not_a_dir)
+          ),
+          mock.patch.object(_APP, "GetGceInstanceInformationOrDie") as mock_gce,
+          mock.patch.object(_APP, "DownloadAndUnpackMft") as mock_download,
+      ):
+        with self.assertRaisesRegex(ValueError, "must be a regular directory"):
+          _APP.main(["goog-gpu-bug-report.py"])
+      mock_gce.assert_not_called()
+      mock_download.assert_not_called()
 
 
 class OutputDirectoryTest(unittest.TestCase):
@@ -514,7 +574,8 @@ class LauncherAndPodConfigTest(unittest.TestCase):
     )
     self.assertNotIn("-v /tmp:/tmp", script)
     self.assertIn(
-        'readonly BUG_REPORT_OUTPUT_DIR="/tmp/goog_gpu_bug_reports"', script
+        f'readonly BUG_REPORT_OUTPUT_DIR="{_CONSTANTS.BUG_REPORT_OUTPUT_DIR}"',
+        script,
     )
     self.assertIn('[[ -L "${BUG_REPORT_OUTPUT_DIR}" ]]', script)
     self.assertIn('mkdir -m 0700 "${BUG_REPORT_OUTPUT_DIR}"', script)
@@ -526,9 +587,24 @@ class LauncherAndPodConfigTest(unittest.TestCase):
     manifest = (_COMPONENT_DIR / "bug-report-pod.yaml").read_text(
         encoding="utf-8"
     )
-    self.assertNotIn("mountPath: /tmp\n", manifest)
-    self.assertIn("mountPath: /tmp/goog_gpu_bug_reports", manifest)
-    self.assertIn("path: /tmp/goog_gpu_bug_reports", manifest)
+    self.assertNotRegex(
+        manifest, r"(?m)^\s*(?:mountPath|path):\s*/tmp(?:\s+#.*)?$"
+    )
+    mount_match = re.search(
+        r"(?m)^\s*-\s*name:\s*(\S+)\s*\n\s*mountPath:\s*"
+        + re.escape(_CONSTANTS.BUG_REPORT_OUTPUT_DIR)
+        + r"(?:\s+#.*)?$",
+        manifest,
+    )
+    self.assertIsNotNone(mount_match)
+    self.assertRegex(
+        manifest,
+        r"(?m)^\s*-\s*name:\s*"
+        + re.escape(mount_match.group(1))
+        + r"\s*\n\s*hostPath:\s*\n\s*path:\s*"
+        + re.escape(_CONSTANTS.BUG_REPORT_OUTPUT_DIR)
+        + r"\s*\n\s*type:\s*DirectoryOrCreate(?:\s+#.*)?$",
+    )
 
 
 if __name__ == "__main__":

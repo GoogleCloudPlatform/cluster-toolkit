@@ -646,7 +646,7 @@ def _EnsureOutputDirectory(directory: str) -> None:
 
 def GenerateBugReport(
     gce_instance_info: GceInstanceInfo,
-    output_directory: str | None = None,
+    output_directory: str,
 ) -> Sequence[Artifact]:
   """Generates NVIDIA bug report and additional hardware diagnostic log artifacts.
 
@@ -657,8 +657,6 @@ def GenerateBugReport(
   Args:
     gce_instance_info: Information about the running GCE VM instance.
     output_directory: Directory path where generated artifact files are stored.
-      When omitted, a unique per-run directory is created under
-      constants.BUG_REPORT_OUTPUT_DIR.
 
   Returns:
     A sequence of Artifact objects representing generated log files.
@@ -674,13 +672,7 @@ def GenerateBugReport(
         default_nvidia_bug_report_output_path,
     )
     os.remove(default_nvidia_bug_report_output_path)
-  if output_directory is None:
-    _EnsureOutputDirectory(constants.BUG_REPORT_OUTPUT_DIR)
-    output_directory = tempfile.mkdtemp(
-        prefix="run_", dir=constants.BUG_REPORT_OUTPUT_DIR
-    )
-  else:
-    _EnsureOutputDirectory(output_directory)
+  _EnsureOutputDirectory(output_directory)
   nvidia_bug_report_script_path = shutil.which(
       constants.NVIDIA_BUG_REPORT_SCRIPT
   )
@@ -1415,6 +1407,8 @@ def main(argv: Sequence[str]) -> None | int:
       )
       return constants.EXIT_CDI_INCOMPLETE
 
+  _EnsureOutputDirectory(constants.BUG_REPORT_OUTPUT_DIR)
+
   gce_instance_info: GceInstanceInfo = GetGceInstanceInformationOrDie()
   gce_instance_info.driver_userspace = driver_userspace
 
@@ -1428,6 +1422,7 @@ def main(argv: Sequence[str]) -> None | int:
     RemoveMftKernelModulesBlock()
 
     mft_installer_path = None
+    mft_download_failed = False
     with tempfile.TemporaryDirectory(
         prefix="mft-", dir=constants.MFT_STAGING_PARENT_DIR
     ) as mft_staging_dir:
@@ -1474,6 +1469,8 @@ def main(argv: Sequence[str]) -> None | int:
         except MftKernelModulesError:
           raise
         except Exception as e:  # pylint: disable=broad-exception-caught
+          if mft_installer_path is None:
+            mft_download_failed = True
           if mft_mode == "required":
             raise MftKernelModulesError(
                 f"Failed to prepare MFT installer for DKMS: {e}"
@@ -1487,7 +1484,7 @@ def main(argv: Sequence[str]) -> None | int:
         )
 
       # Install MFT userspace software inside container for ALL OSes.
-      if not IsMftInstalled():
+      if not IsMftInstalled() and not mft_download_failed:
         try:
           if mft_installer_path is None:
             mft_installer_path = DownloadAndUnpackMft(
@@ -1524,13 +1521,13 @@ def main(argv: Sequence[str]) -> None | int:
   timestamp = datetime.datetime.now(tz=datetime.timezone.utc).strftime(
       "utc_%Y_%m_%d_%H_%M_%S"
   )
-  _EnsureOutputDirectory(constants.BUG_REPORT_OUTPUT_DIR)
-  local_bug_report_directory = tempfile.mkdtemp(
-      prefix=f"{timestamp}_vm_id_{gce_instance_info.instance_id}_",
-      dir=constants.BUG_REPORT_OUTPUT_DIR,
-  )
   # Generate GPU VM bug report artifacts.
   try:
+    _EnsureOutputDirectory(constants.BUG_REPORT_OUTPUT_DIR)
+    local_bug_report_directory = tempfile.mkdtemp(
+        prefix=f"{timestamp}_vm_id_{gce_instance_info.instance_id}_",
+        dir=constants.BUG_REPORT_OUTPUT_DIR,
+    )
     artifacts = GenerateBugReport(
         gce_instance_info=gce_instance_info,
         output_directory=local_bug_report_directory,
