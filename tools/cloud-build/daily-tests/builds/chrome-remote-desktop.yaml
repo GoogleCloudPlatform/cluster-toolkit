@@ -133,6 +133,7 @@ steps:
               bash tools/get_binary.sh "${_TEST_PREFIX}"
               bash tools/add_ttl_label.sh \$$BLUEPRINT
 
+              set +x
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/base-integration-test.yml \
                 --user="$$OSLOGIN_USER" --extra-vars="project=$PROJECT_ID build=$$BUILD_ID_SHORT full_build_id=$BUILD_ID os=default" \
                 --extra-vars="@tools/cloud-build/daily-tests/tests/chrome-remote-desktop.yml" \
@@ -141,6 +142,7 @@ steps:
                 --extra-vars="triage_invoker_sa_override=$$TRIAGE_INVOKER_SA" \
                 --extra-vars="triage_cloud_run_url_override=$$TRIAGE_CLOUD_RUN_URL" &
               ANSIBLE_PID=\$$!
+              set -x
 
               wait \$$ANSIBLE_PID
               RUN_CLEANUP=false

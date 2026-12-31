@@ -188,6 +188,7 @@ steps:
               bash tools/add_ttl_label.sh \$$BLUEPRINT
               python3 tools/fix_vpc_name.py \$$BLUEPRINT "${_TEST_PREFIX}"
 
+              set +x
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/slurm-integration-test.yml \
                 --extra-vars="test_prefix=${_TEST_PREFIX}" --extra-vars="use_fixed_vpc=true" \
                 --user="$$OSLOGIN_USER" \
@@ -200,6 +201,7 @@ steps:
                 --extra-vars="triage_invoker_sa_override=$$TRIAGE_INVOKER_SA" \
                 --extra-vars="triage_cloud_run_url_override=$$TRIAGE_CLOUD_RUN_URL" &
               ANSIBLE_PID=\$$!
+              set -x
 
               wait \$$ANSIBLE_PID
               RUN_CLEANUP=false
