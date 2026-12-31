@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# NOTE: community/modules/compute/schedmd-slurm-gcp-v6-nodeset/main.tf has an inlined
+# copy of these checks; update both together.
 check "disk_type_c4_compatibility" {
   assert {
     condition     = !(can(regex("^c4-", var.machine_type)) && var.disk_type == "pd-ssd")

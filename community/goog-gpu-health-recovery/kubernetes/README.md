@@ -69,7 +69,7 @@ Run the following from the top of your `cluster-toolkit` checkout. The later com
 
 ### Non-GKE Kubernetes Clusters
 
-The sample manifest targets GKE Container-Optimized OS nodes by default. On a self-managed Kubernetes cluster running on Compute Engine (such as Ubuntu), update [`deploy/gpu-health-recovery/a4x-diagnostic-passive.yaml`](deploy/gpu-health-recovery/a4x-diagnostic-passive.yaml) before applying:
+The sample manifest targets GKE Container-Optimized OS nodes by default. On a self-managed Kubernetes cluster running on Compute Engine (such as Ubuntu), update [`deploy/gpu-health-recovery/diagnostic-passive.yaml`](deploy/gpu-health-recovery/diagnostic-passive.yaml) before applying:
 
 - **NVIDIA driver path:** Point the `nvidia-install-dir` volume `hostPath` at a driver-only directory on your host instead of `/home/kubernetes/bin/nvidia`, or append the host driver paths to the end of `PATH` and `LD_LIBRARY_PATH` (for example `/host/usr/bin` and `/host/usr/lib/aarch64-linux-gnu`) so they do not shadow the container's `/usr/local/bin/journalctl` wrapper or container libraries.
 - **Node selector:** Update `DiagnosticJob.spec.target.nodeSelector` from `cloud.google.com/gke-accelerator` to the label identifying your GPU nodes.
@@ -79,18 +79,18 @@ The sample manifest targets GKE Container-Optimized OS nodes by default. On a se
 
 ## Quick Start
 
-1. **Start the health check.** Replace the image placeholders in [`deploy/gpu-health-recovery/a4x-diagnostic-passive.yaml`](deploy/gpu-health-recovery/a4x-diagnostic-passive.yaml), apply it, and inspect the job, DaemonSet, pods, and per-node reports:
+1. **Start the health check.** Replace the image placeholders in [`deploy/gpu-health-recovery/diagnostic-passive.yaml`](deploy/gpu-health-recovery/diagnostic-passive.yaml), apply it, and inspect the job, DaemonSet, pods, and per-node reports:
 
    ```bash
    sed "s|<YOUR_REGISTRY>/<YOUR_REPO>|$REPO|; s|<TAG>|$TAG|" \
-     deploy/gpu-health-recovery/a4x-diagnostic-passive.yaml | kubectl apply -f -
+     deploy/gpu-health-recovery/diagnostic-passive.yaml | kubectl apply -f -
    kubectl get diag,djob,drep
    kubectl get ds,pods -n accelhealth-system -l accelhealth.google.com/diagnostic-job -o wide
    ```
 
    This creates:
    - `Diagnostic` `gpu-health-tests-3m`: runs `gpu-health-recovery` in a loop with a 3-minute interval (`INTERVAL_SECONDS=180`) by default.
-   - `DiagnosticJob` `gpu-health-test-run`: a `Passive` job targeting `nvidia-gb200` and `nvidia-gb300` nodes in `Recommend` mode with `Label` quarantine.
+   - `DiagnosticJob` `gpu-health-test-run`: a `Passive` job targeting `nvidia-gb200`, `nvidia-gb300`, and `nvidia-vr200` nodes in `Recommend` mode with `Label` quarantine.
 
 2. **Read the results.** Each node gets a `DiagnosticReport` named after the node with per-`Diagnostic` outcomes and a `RecoveryRecommended` condition. The first result appears within a few minutes:
 
@@ -144,7 +144,7 @@ When a `DiagnosticJob` sets `spec.remediation.quarantineActions` and one of its 
 Delete the sample first, and wait until the second command lists no nodes, so that the operator can lift its quarantines. Then remove the operator and the CRDs.
 
 ```bash
-kubectl delete -f deploy/gpu-health-recovery/a4x-diagnostic-passive.yaml
+kubectl delete -f deploy/gpu-health-recovery/diagnostic-passive.yaml
 kubectl get nodes -l accelhealth.google.com/unhealthy=true
 kubectl delete -f deploy/health-diag-operator/operator.yaml
 kubectl delete -f apis/config/crd/bases/

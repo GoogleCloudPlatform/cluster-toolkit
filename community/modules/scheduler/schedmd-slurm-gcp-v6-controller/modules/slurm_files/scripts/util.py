@@ -15,12 +15,13 @@
 # limitations under the License.
 
 from __future__ import annotations
-from typing import Iterable, List, Tuple, Optional, Any, Dict, Sequence, Type, Callable, Union, Set
+from typing import Iterable, List, Tuple, Optional, Any, Dict, Sequence, Type, Callable, Union, Set, TypeGuard
 import argparse
 import base64
 import copy
 from dataclasses import dataclass, field
 from datetime import timedelta, datetime, timezone
+import errno
 import hashlib
 import inspect
 import json
@@ -29,12 +30,14 @@ import logging.config
 import logging.handlers
 import math
 import os
+import random
 import re
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 from enum import Enum
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -495,8 +498,9 @@ def get_template_gpu(template):
         tma = template.machine_type.accelerators[0]
         if gpu_keyword in tma.type.lower():
             gpu = tma
-    elif template.guestAccelerators:
-        tga = template.guestAccelerators[0]
+    # Use .get() so AttrDict does not auto-vivify {} when absent.
+    elif guest_accels := template.get("guestAccelerators"):
+        tga = guest_accels[0]
         if gpu_keyword in tga.acceleratorType.lower():
             gpu = AcceleratorInfo(
                 type=tga.acceleratorType,
@@ -1390,8 +1394,34 @@ METADATA_TIMEOUT = 2
 # one, an on-prem controller, does not wait for the same failure on every key.
 _metadata_unreachable = False
 
+
 class MetadataNotFoundError(Exception):
     pass
+
+
+def _is_ephemeral_port_exhaustion(exc: BaseException) -> bool:
+    """Return True if an exception stems from local EADDRNOTAVAIL rather than a missing server."""
+    visited: set[int] = set()
+    stack: List[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in visited:
+            continue
+        visited.add(id(cur))
+        if (isinstance(cur, OSError) and cur.errno == errno.EADDRNOTAVAIL) or (
+            "Cannot assign requested address" in str(cur)
+        ):
+            return True
+        for child in (
+            getattr(cur, "reason", None),
+            getattr(cur, "__cause__", None),
+            getattr(cur, "__context__", None),
+            *getattr(cur, "args", ()),
+        ):
+            if isinstance(child, BaseException):
+                stack.append(child)
+    return False
+
 
 def get_metadata(path:str, silent=False) -> str:
     """Get metadata relative to metadata/computeMetadata/v1"""
@@ -1404,13 +1434,13 @@ def get_metadata(path:str, silent=False) -> str:
         resp = requests_lib.get(url, headers=HEADERS, timeout=METADATA_TIMEOUT)
         resp.raise_for_status()
         return resp.text
-    except requests_lib.exceptions.ConnectionError:
-        # Nothing listening at all, an on-prem controller, so stop asking it for
-        # anything else. A timeout does not qualify, there the server is up and
-        # just slow, and poisoning the process would break a cloud node.
-        _metadata_unreachable = True
+    except requests_lib.exceptions.ConnectionError as e:
+        # Local ephemeral port exhaustion (EADDRNOTAVAIL / Errno 99) is transient
+        # and must not permanently poison _metadata_unreachable on a cloud VM.
+        if not _is_ephemeral_port_exhaustion(e):
+            _metadata_unreachable = True
         if not silent:
-            log.warning(f"metadata server unreachable ({url})")
+            log.warning(f"metadata server unreachable ({url}): {e}")
         raise MetadataNotFoundError(f"failed to get_metadata from {url}")
     except (requests_lib.exceptions.Timeout, requests_lib.exceptions.HTTPError):
         if not silent:
@@ -1512,45 +1542,133 @@ def to_hostnames(nodelist: str) -> List[str]:
     return hostnames
 
 
+_RATE_LIMIT_ERRORS = (
+    "Rate Limit Exceeded",
+    "rateLimitExceeded",
+    "Quota Exceeded",
+    "Quota exceeded",
+)
+_TRANSIENT_RETRY_ERRORS = (
+    "backendError",
+    "Backend Error",
+    "Internal Error",
+    "Service Unavailable",
+)
+_TRANSIENT_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0)
+
+
+def _http_status(exc: Any) -> Optional[int]:
+    status = getattr(getattr(exc, "resp", None), "status", None)
+    if status is None:
+        return None
+    try:
+        return int(status)
+    except (ValueError, TypeError):
+        return None
+
+
+def _is_rate_limit_exception(exc: Any) -> bool:
+    status = _http_status(exc)
+    if status in (400, 404, 409):
+        return False
+    if status == 429:
+        return True
+    msg = str(exc)
+    return any(err in msg for err in _RATE_LIMIT_ERRORS)
+
+
 def retry_exception(exc) -> bool:
     """return true for exceptions that should always be retried"""
+    if not isinstance(exc, HttpError) and _is_ephemeral_port_exhaustion(exc):
+        return True
+    status = _http_status(exc)
     msg = str(exc)
-    retry_errors = (
-        "Rate Limit Exceeded",
-        "Quota Exceeded",
-        "Quota exceeded",
+    msg_lower = msg.lower()
+    # Do not retry GCE capacity stockouts on HTTP 503; let callers handle them
+    # (aligned with error_handler.py & slurmsync.py capacity codes, excluding
+    # rate/quota limits such as rate_limit_exceeded and resource_exhausted).
+    non_retryable_capacity = (
+        "insufficientcapacity",
+        "insufficient_capacity",
+        "insufficient_resource_capacity",
+        "sufficient capacity",
+        "resourcepoolexhausted",
+        "resource_pool_exhausted",
+        "vm_min_count_not_reached",
+        "does not have enough resources available",
+        "resource pool is exhausted",
     )
-    return any(err in msg for err in retry_errors)
+    if any(tok in msg_lower for tok in non_retryable_capacity):
+        return False
+
+    if status is not None and 400 <= status < 500:
+        # A 4xx is permanent, except a rate limit (429, or 403 with rate-limit text).
+        if status == 429:
+            return True
+        return status == 403 and any(err in msg for err in _RATE_LIMIT_ERRORS)
+    if status in (500, 502, 503, 504):
+        return True
+    return any(err in msg for err in _RATE_LIMIT_ERRORS + _TRANSIENT_RETRY_ERRORS)
 
 
 def ensure_execute(request):
-    """Handle rate limits and socket time outs"""
-
+    """Handle rate limits, transient 5xx/port exhaustion, and socket timeouts."""
+    last_exc: Optional[BaseException] = None
+    transient_retries = 0
     for retry, wait in enumerate(backoff_delay(0.5, timeout=10 * 60, count=20)):
         try:
             return request.execute()
-        except googleapiclient.errors.HttpError as e:
-            if retry_exception(e):
-                log.error(f"retry:{retry} '{e}'")
-                sleep(wait)
+        except HttpError as e:
+            if not retry_exception(e):
+                raise
+            last_exc = e
+            if _is_rate_limit_exception(e):
+                delay = wait * random.uniform(0.75, 1.25) if wait > 0 else 0
+                log.warning(f"retry:{retry} '{e}'")
+                if delay > 0:
+                    sleep(delay)
                 continue
-            raise
+            if wait == 0 or transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
+                raise
+            delay = _TRANSIENT_RETRY_DELAYS[transient_retries] * random.uniform(0.75, 1.25)
+            transient_retries += 1
+            log.warning(f"retry:{retry} '{e}'")
+            sleep(delay)
+            continue
 
         except socket.timeout as e:
-            # socket timed out, try again
-            log.debug(e)
+            last_exc = e
+            if wait == 0 or transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
+                raise
+            delay = _TRANSIENT_RETRY_DELAYS[transient_retries] * random.uniform(0.75, 1.25)
+            transient_retries += 1
+            log.warning(f"retry:{retry} socket timeout: {e}")
+            sleep(delay)
+            continue
 
         except Exception as e:
+            if _is_ephemeral_port_exhaustion(e):
+                last_exc = e
+                if wait == 0 or transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
+                    raise
+                delay = _TRANSIENT_RETRY_DELAYS[transient_retries] * random.uniform(0.75, 1.25)
+                transient_retries += 1
+                log.warning(f"retry:{retry} transient local port exhaustion: {e}")
+                sleep(delay)
+                continue
             log.error(e, exc_info=True)
             raise
 
-        break
+    assert last_exc is not None
+    raise last_exc
 
 
-def batch_execute(requests, retry_cb=None, log_err=log.error):
+def batch_execute(requests, retry_cb=None, log_err=log.error, retry=True):
     """execute list or dict<req_id, request> as batch requests
     retry if retry_cb returns true
+    with retry=False a failed request is not tried again
     """
+    run_request = ensure_execute if retry else (lambda req: req.execute())
     # Custom universe domains (GCD / Sovereign Cloud) do not support BatchHttpRequest.
     if universe_domain() != DEFAULT_UNIVERSE_DOMAIN:
         assert retry_cb is None, "retry_cb not supported for non-default universe domains"
@@ -1558,7 +1676,7 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
             requests = {str(k): v for k, v in enumerate(requests)}
         done, failed = {}, {}
         with ThreadPoolExecutor(max_workers=32) as exe:
-            future_to_rid = {exe.submit(ensure_execute, req): rid for rid, req in requests.items()}
+            future_to_rid = {exe.submit(run_request, req): rid for rid, req in requests.items()}
             for future in as_completed(future_to_rid):
                 rid = future_to_rid[future]
                 try:
@@ -1569,27 +1687,64 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
         return done, failed
 
     BATCH_LIMIT = 1000
+    MAX_BATCH_RETRIES = 12
+    MAX_TRANSIENT_BATCH_RETRIES = 3
     if not isinstance(requests, dict):
         requests = {str(k): v for k, v in enumerate(requests)}  # rid generated here
+    else:
+        requests = dict(requests)
     done = {}
     failed = {}
+    attempts: Dict[str, int] = defaultdict(int)
+    transient_attempts: Dict[str, int] = defaultdict(int)
+    cb_lock = threading.Lock()
     timestamps: List[float] = []
     rate_limited = False
+    transient_error = False
+    transient_wave = 0
 
     def batch_callback(rid, resp, exc):
-        nonlocal rate_limited
+        nonlocal rate_limited, transient_error
         if exc is not None:
-            log_err(f"compute request exception {rid}: {exc}")
-            if retry_exception(exc):
-                rate_limited = True
-            else:
-                req = requests.pop(rid)
-                failed[rid] = (req, exc)
+            is_retryable = retry_exception(exc)
+            is_rate_limit = is_retryable and _is_rate_limit_exception(exc)
+            retry_attempt = None
+            max_retries = MAX_BATCH_RETRIES if is_rate_limit else MAX_TRANSIENT_BATCH_RETRIES
+            failed_now = False
+            with cb_lock:
+                can_retry = (
+                    retry
+                    and is_retryable
+                    and attempts[rid] < MAX_BATCH_RETRIES
+                    and (is_rate_limit or transient_attempts[rid] < MAX_TRANSIENT_BATCH_RETRIES)
+                )
+                if can_retry:
+                    attempts[rid] += 1
+                    if is_rate_limit:
+                        rate_limited = True
+                        retry_attempt = attempts[rid]
+                    else:
+                        transient_attempts[rid] += 1
+                        transient_error = True
+                        retry_attempt = transient_attempts[rid]
+                else:
+                    req = requests.pop(rid, None)
+                    if req is not None:
+                        failed[rid] = (req, exc)
+                        failed_now = True
+            if retry_attempt is not None:
+                log.debug(
+                    f"retrying compute request {rid} "
+                    f"(attempt {retry_attempt}/{max_retries}): {exc}"
+                )
+            elif failed_now:
+                log_err(f"compute request exception {rid}: {exc}")
         else:
             # if retry_cb is set, don't move to done until it returns false
             if retry_cb is None or not retry_cb(resp):
-                requests.pop(rid)
-                done[rid] = resp
+                with cb_lock:
+                    requests.pop(rid, None)
+                    done[rid] = resp
 
     def batch_request(reqs):
         batch = lookup().compute.new_batch_http_request(callback=batch_callback)
@@ -1597,29 +1752,51 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
             batch.add(req, request_id=rid)
         return batch
 
-    while requests:
-        if timestamps:
-            timestamps = [stamp for stamp in timestamps if stamp > time()]
-        if rate_limited and timestamps:
-            stamp = next(iter(timestamps))
-            sleep(max(stamp - time(), 0))
-            rate_limited = False
-        # up to API_REQ_LIMIT (2000) requests
-        # in chunks of up to BATCH_LIMIT (1000)
-        batches = [
-            batch_request(chunk)
-            for chunk in chunked(islice(requests.items(), API_REQ_LIMIT), BATCH_LIMIT)
-        ]
-        timestamps.append(time() + 100)
-        with ThreadPoolExecutor() as exe:
-            futures = []
-            for batch in batches:
-                future = exe.submit(ensure_execute, batch)
-                futures.append(future)
-            for future in futures:
-                result = future.exception()
-                if result is not None:
-                    raise result
+    with ThreadPoolExecutor() as exe:
+        while requests:
+            if timestamps:
+                timestamps = [stamp for stamp in timestamps if stamp > time()]
+            if rate_limited:
+                rate_limited = False
+                transient_error = False
+                transient_wave = 0
+                if timestamps:
+                    stamp = next(iter(timestamps))
+                    wait = max(stamp - time(), 0)
+                    log.warning(
+                        f"batch_execute rate-limited; retrying {len(requests)} requests "
+                        f"after {wait:.1f}s"
+                    )
+                    sleep(wait)
+            elif transient_error:
+                transient_error = False
+                transient_wave += 1
+                wait = 2.0 * (2 ** min(transient_wave - 1, 2))
+                log.warning(
+                    f"batch_execute retrying {len(requests)} requests after transient error; "
+                    f"sleeping {wait:.1f}s"
+                )
+                sleep(wait)
+            else:
+                transient_wave = 0
+            # up to API_REQ_LIMIT (2000) requests
+            # in chunks of up to BATCH_LIMIT (1000)
+            chunks = list(chunked(islice(requests.items(), API_REQ_LIMIT), BATCH_LIMIT))
+            timestamps.append(time() + 100)
+            futures = [exe.submit(run_request, batch_request(chunk)) for chunk in chunks]
+            for chunk, future in zip(chunks, futures):
+                exc = future.exception()
+                if exc is None:
+                    continue
+                if not isinstance(exc, Exception):
+                    raise exc
+                # The whole batch call failed. Fail the requests of this batch that got
+                # no response and keep going, so the caller still gets the other results.
+                with cb_lock:
+                    lost = [(rid, requests.pop(rid)) for rid, _ in chunk if rid in requests]
+                    for rid, req in lost:
+                        failed[rid] = (req, exc)
+                log_err(f"compute batch request failed for {len(lost)} requests: {exc}")
 
     return done, failed
 
@@ -1780,6 +1957,12 @@ class Lookup:
     def __init__(self, cfg):
         self._cfg = cfg
         self.hybrid_setup = False
+        # Serializes first-call prefetch across mig_flex.resume_tpu_chunks() worker threads.
+        self._prefetch_lock = threading.Lock()
+        self._prefetch_attempted = False
+        # Prefetched templates are kept in memory, so later lookups need no file read
+        # and the prefetch still helps when file_cache falls back to NoCache.
+        self._prefetched_templates: Dict[str, NSDict] = {}
 
     @property
     def cfg(self):
@@ -2197,8 +2380,8 @@ class Lookup:
     @lru_cache()
     def _get_reservation(self, project: str, zone: str, name: str) -> Any:
         """See https://cloud.google.com/compute/docs/reference/rest/v1/reservations"""
-        return self.compute.reservations().get(
-            project=project, zone=zone, reservation=name).execute()
+        req = self.compute.reservations().get(project=project, zone=zone, reservation=name)
+        return ensure_execute(req)
 
     @lru_cache()
     def get_mig(self, project: str, region: str, self_link: str) -> Any:
@@ -2342,7 +2525,8 @@ class Lookup:
     @lru_cache()
     def _get_future_reservation(self, project:str, zone:str, name: str) -> Any:
         """See https://cloud.google.com/compute/docs/reference/rest/v1/futureReservations"""
-        return self.compute.futureReservations().get(project=project, zone=zone, futureReservation=name).execute()
+        req = self.compute.futureReservations().get(project=project, zone=zone, futureReservation=name)
+        return ensure_execute(req)
 
     def get_reservation_details(self, project:str, zone:str, name:str, bulk_insert_name:str) -> ReservationDetails:
         try:
@@ -2588,34 +2772,154 @@ class Lookup:
         smallest.memory = min(c.memory for c in confs)
         return smallest
 
-    @lru_cache(maxsize=None)
-    def template_info(self, template_link):
-        template_name = trim_self_link(template_link)
-        cache = file_cache.cache("template_cache")
+    @staticmethod
+    def _restore_cached_template(cached: Any) -> Optional[NSDict]:
+        """Validate a cached JSON template dict and restore typed fields, or return None."""
+        def _pos_int(v: Any) -> TypeGuard[int]:
+            return isinstance(v, int) and not isinstance(v, bool) and v > 0
 
-        if cached := cache.get(template_name):
-            return NSDict(cached)
+        if not isinstance(cached, dict):
+            return None
+        mt = cached.get("machine_type")
+        if (
+            not isinstance(mt, dict)
+            or not isinstance(cached.get("machineType"), str)
+            or not cached["machineType"]
+        ):
+            return None
+        mt_name = mt.get("name")
+        guest_cpus = mt.get("guest_cpus")
+        memory_mb = mt.get("memory_mb")
+        raw_accels = mt.get("accelerators", [])
+        if (
+            not isinstance(mt_name, str)
+            or not mt_name
+            or not _pos_int(guest_cpus)
+            or not _pos_int(memory_mb)
+            or not isinstance(raw_accels, list)
+        ):
+            return None
+        guest_accels = cached.get("guestAccelerators")
+        if guest_accels is not None and (
+            not isinstance(guest_accels, list)
+            or any(
+                not isinstance(ga, dict)
+                or not isinstance(ga.get("acceleratorType"), str)
+                or not _pos_int(ga.get("acceleratorCount"))
+                for ga in guest_accels
+            )
+        ):
+            return None
+        accelerators = []
+        for a in raw_accels:
+            if (
+                not isinstance(a, dict)
+                or not isinstance(a.get("type"), str)
+                or not _pos_int(a.get("count"))
+            ):
+                return None
+            accelerators.append(AcceleratorInfo(type=a["type"], count=a["count"]))
+        template = NSDict(cached)
+        template.machine_type = MachineType(
+            name=mt_name,
+            guest_cpus=guest_cpus,
+            memory_mb=memory_mb,
+            accelerators=accelerators,
+        )
+        template.gpu = get_template_gpu(template)
+        return template
 
-        region = get_self_link_component(template_link, "regions")
-
-        template = ensure_execute(
-            self.compute.instanceTemplates().get(
-                project=self.project, instanceTemplate=template_name
-            ) if region is None else 
-            self.compute.regionInstanceTemplates().get(
-                project=self.project, region=region, instanceTemplate=template_name
-            ) 
-        ).get("properties")
-        template = NSDict(template)
+    def _hydrate_template_props(self, template_name: str, template_link: str, props: dict) -> NSDict:
+        cleaned = dict(props)
+        # metadata is not read by any script, drop it to keep the cached template small
+        cleaned.pop("metadata", None)
+        template = NSDict(cleaned)
         # name and link are not in properties, so stick them in
         template.name = template_name
         template.link = template_link
         template.machine_type = self.machine_type(template.machineType)
-        # TODO delete metadata to reduce memory footprint?
-        # del template.metadata
-
         template.gpu = get_template_gpu(template)
+        return template
 
+    def _template_get_req(self, template_name: str, template_link: str):
+        region = get_self_link_component(template_link, "regions")
+        if region is None:
+            return self.compute.instanceTemplates().get(
+                project=self.project, instanceTemplate=template_name
+            )
+        return self.compute.regionInstanceTemplates().get(
+            project=self.project, region=region, instanceTemplate=template_name
+        )
+
+    def _prefetch_nodeset_templates(self, cache) -> None:
+        """Fetch all uncached nodeset templates in one batch request.
+
+        Runs once per Lookup and is best effort: a template that could not be
+        fetched here is fetched on its own by template_info().
+        """
+        if self._prefetch_attempted:
+            return
+        with self._prefetch_lock:
+            if self._prefetch_attempted:
+                return
+            try:
+                nodesets = self.cfg.nodeset or {}
+                if len(nodesets) <= 1:
+                    return
+                missing: Dict[str, str] = {}
+                for ns in nodesets.values():
+                    link = (
+                        ns.get("instance_template")
+                        if isinstance(ns, dict)
+                        else getattr(ns, "instance_template", None)
+                    )
+                    if not isinstance(link, str) or not link:
+                        continue
+                    tname = trim_self_link(link)
+                    if tname and tname not in missing and not self._restore_cached_template(cache.get(tname)):
+                        missing[tname] = link
+                if len(missing) <= 1:
+                    return
+                # Load the machine type list once here, so that a failing call ends the
+                # prefetch instead of being repeated for every template.
+                self.machine_types()
+                reqs = {tname: self._template_get_req(tname, link) for tname, link in missing.items()}
+                # No retries here: a template that fails is fetched by template_info(), which retries.
+                done, _ = batch_execute(reqs, log_err=log.warning, retry=False)
+                for tname, resp in done.items():
+                    props = resp.get("properties") if isinstance(resp, dict) else None
+                    if props is not None:
+                        try:
+                            tpl = self._hydrate_template_props(tname, missing[tname], props)
+                            # Copy for the file cache first: once published, other threads can change tpl.
+                            cached_tpl = tpl.to_dict()
+                            self._prefetched_templates[tname] = tpl
+                            cache.set(tname, cached_tpl)
+                        except Exception as e:
+                            log.warning(f"Failed to prefetch template {tname}: {e}")
+            except Exception as e:
+                log.warning(f"Failed to prefetch nodeset templates: {e}")
+            finally:
+                self._prefetch_attempted = True
+
+    @lru_cache(maxsize=None)
+    def template_info(self, template_link):
+        template_name = trim_self_link(template_link)
+        if mem_tpl := self._prefetched_templates.get(template_name):
+            return mem_tpl
+        cache = file_cache.cache("template_cache")
+
+        if cached := self._restore_cached_template(cache.get(template_name)):
+            return cached
+
+        self._prefetch_nodeset_templates(cache)
+        if mem_tpl := self._prefetched_templates.get(template_name):
+            return mem_tpl
+        if cached := self._restore_cached_template(cache.get(template_name)):
+            return cached
+
+        props = ensure_execute(self._template_get_req(template_name, template_link)).get("properties") or {}
+        template = self._hydrate_template_props(template_name, template_link, props)
         cache.set(template_name, template.to_dict())
         return template
 

@@ -61,6 +61,7 @@ md_toc github examples/README.md | sed -e "s/\s-\s/ * /"
   * [gke-consumption-options](#gke-consumption-options-) ![core-badge]
   * [htc-slurm.yaml](#htc-slurmyaml-) ![community-badge]
   * [htc-htcondor.yaml](#htc-htcondoryaml--) ![community-badge] ![experimental-badge]
+  * [hpc-ocs.yaml](#hpc-ocsyaml--) ![community-badge] ![experimental-badge]
   * [fsi-montecarlo-on-batch.yaml](#fsi-montecarlo-on-batchyaml--) ![community-badge] ![experimental-badge]
   * [fsi/ibm-symphony-on-gce/symphony.yaml](#fsiibm-symphony-on-gcesymphonyyaml--) ![community-badge] ![experimental-badge]
   * [fsi/ibm-symphony-on-gke/symphony.yaml](#fsiibm-symphony-on-gkesymphonyyaml--) ![community-badge] ![experimental-badge]
@@ -85,6 +86,7 @@ md_toc github examples/README.md | sed -e "s/\s-\s/ * /"
   * [netapp-volumes.yaml](#netapp-volumesyaml-) ![core-badge]
   * [netapp-volumes-slurm.yaml](#netapp-volumes-slurmyaml-) ![core-badge]
   * [gke-tpu-7x](#gke-tpu-7x-) ![core-badge]
+  * [gke-rl-tpu](#gke-rl-tpu--) ![core-badge] ![experimental-badge]
   * [gke-inference-benchmarks](#gke-inference-benchmarks--) ![community-badge] ![experimental-badge]
   * [gcloud-example.yaml](#gcloud-exampleyaml--) ![community-badge] ![experimental-badge]
   * [eda-all-on-cloud.yaml](#eda-all-on-cloudyaml-) ![community-badge]
@@ -96,6 +98,7 @@ md_toc github examples/README.md | sed -e "s/\s-\s/ * /"
   * [hybrid-slurm-cluster (GCD)](#hybrid-slurm-cluster-gcd-) ![community-badge]
   * [primary-cluster.yaml (GCD)](#hybrid-slurm-cluster-gcd-) ![community-badge]
   * [burst-cluster.yaml (GCD)](#hybrid-slurm-cluster-gcd-) ![community-badge]
+  * [slurm-hybrid-cloud-burst](#slurm-hybrid-cloud-burst-) ![community-badge]
   * [eda-gcd-cluster.yaml (GCD)](#eda-gcd-clusteryaml-gcd-) ![community-badge]
   * [slurm-gke.yaml](#slurm-gkeyaml--) ![community-badge] ![experimental-badge]
   * [sycomp](#sycomp--) ![community-badge] ![experimental-badge]
@@ -235,6 +238,7 @@ the experimental badge (![experimental-badge]).
 | [examples/gke-large-scale/gke-scale-multinic-lustre.yaml](./gke-large-scale/gke-scale-multinic-lustre.yaml) | gke | c3-standard-8 | Provides blueprints for deploying large-scale GKE Standard clusters (1,000–5,000 nodes) with Kueue, JobSet, Cloud Storage FUSE, Multi-NIC multivpc, and Google Cloud Managed Service for Lustre. |
 | [examples/gke-managed-hyperdisk.yaml](./gke-managed-hyperdisk.yaml) | gke | c3-standard-88 | This blueprint shows how to use managed hyperdisk storage options with GKE in the toolkit. |
 | [examples/gke-managed-lustre.yaml](./gke-managed-lustre.yaml) | gke | n2d-standard-4 | This Cluster Toolkit blueprint deploys a Google Kubernetes Engine (GKE) cluster integrated with Google Cloud Managed Lustre, providing a high-performance file system for demanding workloads. |
+| [examples/gke-rl-tpu/gke-rl-tpu.yaml](./gke-rl-tpu/gke-rl-tpu.yaml) | gke | tpu7x-standard-4t | This blueprint creates a GKE cluster for distributed reinforcement learning (RL) on Cloud TPU, with separate TPU node pools and Kueue quotas for the trainer and rollout workers, and a shared CPU node pool for the orchestrator and... |
 | [examples/gke-tpu-7x/gke-tpu-7x-advanced.yaml](./gke-tpu-7x/gke-tpu-7x-advanced.yaml) | gke | tpu7x-standard-4t | This example shows how TPU 7x cluster can be created and be used to run a job that requires TPU capacity on GKE. Additional information on TPU blueprint and associated changes are in this README. |
 | [examples/gke-tpu-7x/gke-tpu-7x.yaml](./gke-tpu-7x/gke-tpu-7x.yaml) | gke | tpu7x-standard-4t | This example shows how TPU 7x cluster can be created and be used to run a job that requires TPU capacity on GKE. Additional information on TPU blueprint and associated changes are in this README. |
 | [examples/gke-tpu-v4/gke-tpu-v4.yaml](./gke-tpu-v4/gke-tpu-v4.yaml) | gke | ct4p-hightpu-4t | This example shows how a TPU v4 cluster can be created and used to run a job that requires TPU capacity on GKE. Additional information on this TPU blueprint and associated workloads is in this README. |
@@ -290,6 +294,7 @@ the experimental badge (![experimental-badge]).
 | [community/examples/gcloud-example.yaml](../community/examples/gcloud-example.yaml) | none | - | This blueprint demonstrates how to use the gcloud community module to run arbitrary gcloud commands during deployment and destroy. It shows an example of creating and deleting a network, subnet, and VM instance. |
 | [community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/blueprint.yaml](../community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/blueprint.yaml) | gke | g4-standard-48 | This benchmark provisions a GKE cluster with a single-zone Spot G4 node pool (g4-standard-48, 1x NVIDIA RTX PRO 6000), serves google/diffusiongemma-26B-A4B-it with vLLM and runs a vllm bench serve throughput and latency benchmark... |
 | [community/examples/hpc-build-slurm-image.yaml](../community/examples/hpc-build-slurm-image.yaml) | slurm | n2d-standard-2 | This blueprint demonstrates how to use Cluster Toolkit to build a Slurm image on top of an existing image, aci-cpu-rocky-linux-9-amd64 in the case of this example. |
+| [community/examples/hpc-ocs.yaml](../community/examples/hpc-ocs.yaml) | ocs | c2-standard-8 | This blueprint provisions an Open Cluster Scheduler cluster, the open source successor of Sun Grid Engine: a qmaster host that installs the scheduler on its first boot, and a managed instance group of execution hosts. |
 | [community/examples/hpc-slinky/hpc-slinky.yaml](../community/examples/hpc-slinky/hpc-slinky.yaml) | slurm-on-gke (slinky) | n2d-standard-8, h3-standard-88 | The SchedMD Slinky Project deploys Slurm on Kubernetes. Slinky is particularly useful for: 1. Those with a prefer a Slurm workload management paradigm, but a cloud-native operational experience 2. Those who want the flexibility of... |
 | [community/examples/hpc-slurm-google-cloud-dedicated/eda/eda-gcd-cluster.yaml](../community/examples/hpc-slurm-google-cloud-dedicated/eda/eda-gcd-cluster.yaml) | slurm | c3-standard-8, c3-standard-176 | This directory provides a Cluster Toolkit (gcluster) blueprint (eda-gcd-cluster.yaml) and end-to-end Electronic Design Automation (EDA) workload examples for Google Cloud Dedicated (GCD) environments (*.apis-<location>.goog): |
 | [community/examples/hpc-slurm-google-cloud-dedicated/hpc-slurm-google-cloud-dedicated.yaml](../community/examples/hpc-slurm-google-cloud-dedicated/hpc-slurm-google-cloud-dedicated.yaml) | slurm | c3-standard-4, c3-standard-176 | Creates a Slurm cluster on C3 machine types for Google Cloud Dedicated (GCD) and sovereign cloud environments using Packer to pre-build a custom Slurm image based on Rocky Linux 9, configured with NFS home directories, SAuth... |
@@ -314,6 +319,8 @@ the experimental badge (![experimental-badge]).
 | [community/examples/slurm-gke/slurm-gke.yaml](../community/examples/slurm-gke/slurm-gke.yaml) | slurm-on-gke (slinky) | n2d-standard-4, c2-standard-16, n2-standard-2 | Deploys a hybrid Slurm cluster with a GCE-based controller, login node, and debug partition alongside a GKE-backed compute partition managed by the Slinky Slurm operator. The blueprint also creates a VPC, a Filestore instance mounted at... |
 | [community/examples/slurm-high-throughput/hpc-slurm-multiregion-scale.yaml](../community/examples/slurm-high-throughput/hpc-slurm-multiregion-scale.yaml) | slurm | n2d-standard-64 | Creates a massive-scale, multi-region Slurm cluster provisioning up to 1,500 dynamic compute nodes (96,000 to 192,000 vCPUs) aggregated under a unified partition across 3 Google Cloud regions and 10 zones. |
 | [community/examples/slurm-high-throughput/hpc-slurm-scale.yaml](../community/examples/slurm-high-throughput/hpc-slurm-scale.yaml) | slurm | n2-standard-128 | Creates a high-performance, single-region auto-scaling Slurm cluster scaled up to 800 dynamic Spot or On-Demand compute nodes (102,400 vCPUs) across 4 zones with multi-zonal dynamic failover and Cloud NAT. |
+| [community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml](../community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml) | slurm | h4d-highmem-192-lssd | Deploys a multi-cluster H4D Slurm environment with elastic cloud bursting across two GCP projects, featuring cross-cluster SAuth, dynamic burst autoscaling, and shared /home NFS over VPC peering. |
+| [community/examples/slurm-hybrid-cloud-burst/primary-cluster.yaml](../community/examples/slurm-hybrid-cloud-burst/primary-cluster.yaml) | slurm | c3-standard-8, h4d-highmem-192-lssd | Deploys a multi-cluster H4D Slurm environment with elastic cloud bursting across two GCP projects, featuring cross-cluster SAuth, dynamic burst autoscaling, and shared /home NFS over VPC peering. |
 | [community/examples/sycomp/sycomp-storage-ece.yaml](../community/examples/sycomp/sycomp-storage-ece.yaml) | none | - | Deploys and expands an IBM Storage Scale cluster using the Sycomp Intelligent Data Storage Platform and exposes it to compute clients over NFS. |
 | [community/examples/sycomp/sycomp-storage-expansion.yaml](../community/examples/sycomp/sycomp-storage-expansion.yaml) | none | - | Deploys and expands an IBM Storage Scale cluster using the Sycomp Intelligent Data Storage Platform and exposes it to compute clients over NFS. |
 | [community/examples/sycomp/sycomp-storage-slurm.yaml](../community/examples/sycomp/sycomp-storage-slurm.yaml) | slurm | n2-standard-2 | Deploys and expands an IBM Storage Scale cluster using the Sycomp Intelligent Data Storage Platform and exposes it to compute clients over NFS. |
@@ -1652,6 +1659,27 @@ walks through the use of this blueprint.
 [htc-htcondor.yaml]: ../community/examples/htc-htcondor.yaml
 [aci-images]: https://cloud.google.com/compute/docs/images/workload/aci-images
 
+### [hpc-ocs.yaml] ![community-badge] ![experimental-badge]
+
+This blueprint provisions an [Open Cluster Scheduler][ocs] cluster, the open
+source successor of Sun Grid Engine: a qmaster host that installs the
+scheduler on its first boot, and a managed instance group of execution hosts.
+
+Execution hosts are not installed or registered one by one. Each host mounts
+the shared installation, starts its execution daemon, and the qmaster adds it
+because its address lies in the network of the cluster (`AUTO_ADD_HOSTS`). To
+resize the cluster, change `target_size` and deploy again. See the
+[ocs-qmaster] and [ocs-execd] modules for the details, including how to
+remove hosts without losing jobs.
+
+After the deployment, log in to the qmaster host through IAP as shown in the
+`instructions` output and submit a job with `qsub -b y hostname`.
+
+[ocs]: https://github.com/hpc-gridware/clusterscheduler
+[hpc-ocs.yaml]: ../community/examples/hpc-ocs.yaml
+[ocs-qmaster]: ../community/modules/scheduler/ocs-qmaster/README.md
+[ocs-execd]: ../community/modules/compute/ocs-execd/README.md
+
 ### [htc-slurm.yaml] ![community-badge]
 
 This blueprint provisions a cluster using the Slurm scheduler in a configuration
@@ -1942,7 +1970,7 @@ NetApp Volume provides:
 * a [rich feature set][service-levels]
 * scalable [performance](https://cloud.google.com/netapp/volumes/docs/performance/performance-benchmarks)
 * FlexCache: Caching of ONTAP-based volumes to provide high-throughput and low latency read access to compute clusters of on-premises data
-* [Auto-tiering](https://cloud.google.com/netapp/volumes/docs/configure-and-use/volumes/manage-auto-tiering) of unused data to optimse cost
+* [Auto-tiering](https://cloud.google.com/netapp/volumes/docs/configure-and-use/volumes/manage-auto-tiering) of unused data to optimize cost
 
 Support for NetApp Volumes is split into two modules.
 
@@ -1953,7 +1981,7 @@ You can provision multiple volumes in a pool. For service levels Standard, Premi
 
 #### Steps to deploy the blueprint
 
-To provision the bluebrint, please run:
+To provision the blueprint, please run:
 
 ```shell
 ./gcluster create examples/netapp-volumes.yaml --vars "project_id=${GOOGLE_CLOUD_PROJECT}" --vars region=us-central1 --vars zone=us-central1-a
@@ -1974,7 +2002,7 @@ df -h -t nfs
 ```
 
 #### Clean Up
-To destroy all resources associated with creating the GKE cluster, run the following command:
+To destroy all resources created by this blueprint, run the following command:
 
 ```sh
 ./gcluster destroy netapp-volumes
@@ -2011,6 +2039,12 @@ After the cluster is deployed, SSH to the Slurm login node and confirm `/home` i
 This example shows how TPU 7x cluster can be created and be used to run a job that requires TPU capacity on GKE. Additional information on TPU blueprint and associated changes are in this [README](gke-tpu-7x/README.md).
 
 [gke-tpu-7x]: ../examples/gke-tpu-7x
+
+### [gke-rl-tpu] ![core-badge] ![experimental-badge]
+
+This blueprint creates a GKE cluster for distributed reinforcement learning (RL) on Cloud TPU, with separate TPU node pools and Kueue quotas for the trainer and rollout workers, and a shared CPU node pool for the orchestrator and Pathways head. For more information, see this [README](gke-rl-tpu/README.md).
+
+[gke-rl-tpu]: ../examples/gke-rl-tpu
 
 ### [gke-inference-benchmarks] ![community-badge] ![experimental-badge]
 
@@ -2099,6 +2133,18 @@ This directory includes the following blueprints:
 The deployment instructions can be found in the [README](../community/examples/hpc-slurm-google-cloud-dedicated/hybrid-slurm-cluster/README.md).
 
 [hybrid-slurm-cluster (GCD)]: ../community/examples/hpc-slurm-google-cloud-dedicated/hybrid-slurm-cluster/README.md
+
+### [slurm-hybrid-cloud-burst] ![community-badge]
+
+Deploys a multi-cluster H4D Slurm environment with elastic cloud bursting across two GCP projects, featuring cross-cluster SAuth, dynamic burst autoscaling, and shared `/home` NFS over VPC peering.
+
+This directory includes the following blueprints:
+* [`primary-cluster.yaml`](../community/examples/slurm-hybrid-cloud-burst/primary-cluster.yaml): Primary on-premises simulation cluster with persistent head node, dynamic compute nodes, and dedicated NFS server `/home`.
+* [`burst-cluster.yaml`](../community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml): Cloud burst target cluster with dynamic autoscaling compute nodes.
+
+The deployment instructions can be found in the [README](../community/examples/slurm-hybrid-cloud-burst/README.md).
+
+[slurm-hybrid-cloud-burst]: ../community/examples/slurm-hybrid-cloud-burst/README.md
 
 ### [eda-gcd-cluster.yaml (GCD)] ![community-badge]
 
@@ -2415,7 +2461,7 @@ The expressions in `settings`-block of Terraform modules can additionally use an
 
 #### `ghpc_stage`
 
-Using local files in the blueprint can be challenging, relative paths may become invalid relatevly to deployment directory, or
+Using local files in the blueprint can be challenging, relative paths may become invalid relative to the deployment directory, or
 deployment directory can get moved to another machine.
 
 To avoid these issues, the `ghpc_stage` function can be used to copy a file (or whole directory) to the deployment directory. The returned value is the path to the staged file relative to the root of deployment group directory.

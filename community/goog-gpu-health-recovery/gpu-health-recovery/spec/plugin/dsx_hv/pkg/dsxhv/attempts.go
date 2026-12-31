@@ -35,15 +35,15 @@ const (
 	maxLoggedCollectionFailures = 5
 )
 
-// runAttempts runs `health-validation run` up to maxAttempts times with a
-// fixed retryBackoff between attempts, returning either the response body or
-// the error body of the response envelope, built strictly from the last
-// attempt.
+// runAttempts runs `health-validation run --config <checkConfigPath>` up to
+// maxAttempts times with a fixed retryBackoff between attempts, returning
+// either the response body or the error body of the response envelope, built
+// strictly from the last attempt.
 func runAttempts(
 	ctx context.Context,
 	runner commandRunner,
 	sleep func(time.Duration),
-	hvPath, pluginVersion, binaryVersion string,
+	hvPath, checkConfigPath, pluginVersion, binaryVersion string,
 	stderr io.Writer,
 ) (*Response, *Error) {
 	warn := func(msg string) {
@@ -51,7 +51,7 @@ func runAttempts(
 	}
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		res := runner.Run(ctx, hvPath, []string{"run"}, stderr)
+		res := runner.Run(ctx, hvPath, []string{"run", "--config", checkConfigPath}, stderr)
 
 		if retryReason, exhaustedDetail, failed := checkExecutionFailure(res); failed {
 			if attempt < maxAttempts {

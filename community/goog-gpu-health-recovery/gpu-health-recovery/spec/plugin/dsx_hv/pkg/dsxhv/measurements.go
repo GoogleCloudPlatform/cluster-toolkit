@@ -18,10 +18,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
-// ignoredCheck is not a passive check and is currently ignored: it is dropped
-// from check_results and skipped_checks, never emitted, and never retried.
+// ignoredCheck is not a passive check and is currently ignored. The check
+// config disables it in health-validation. Should a result or a skip of it
+// appear all the same, it is dropped from check_results and skipped_checks,
+// never emitted, and never retried.
 const ignoredCheck = "gpu_compute_apps"
 
 const (
@@ -46,8 +49,8 @@ type collectionFailure struct {
 // measurements already carry the final error. warn receives warnings for
 // stderr.
 //
-// Only check_id, skipped, observed_values and messages are read; vendor
-// evaluation fields are ignored.
+// Only check_id, skipped, observed_values, messages and, for attribution,
+// affected_entities are read; vendor evaluation fields are ignored.
 func buildMeasurements(v *nodeVerdict, warn func(string)) ([]Measurement, []collectionFailure) {
 	ms := []Measurement{}
 	var failures []collectionFailure
@@ -58,7 +61,7 @@ func buildMeasurements(v *nodeVerdict, warn func(string)) ([]Measurement, []coll
 		observed, obsErr := observedValues(r.ObservedValues)
 		m := Measurement{
 			CheckID:  r.CheckID,
-			Entity:   entityFor(r.CheckID, observed, warn),
+			Entity:   entityFor(r.CheckID, observed, r.AffectedEntities, warn),
 			Values:   MeasurementValues{},
 			Messages: nonNil(r.Messages),
 		}
@@ -108,19 +111,28 @@ func observedValues(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	return m, nil
 }
 
+// gpuUUIDPrefix starts every GPU UUID that health-validation reports.
+const gpuUUIDPrefix = "GPU-"
+
 // entityFor attributes a measurement to the GPU named by
-// observed_values.gpu_id when it is a non-empty string, otherwise to the
-// node. A gpu_id that is present but not a string is warned about.
-// affected_entities and events[].pci_address are not used.
-func entityFor(checkID string, observed map[string]json.RawMessage, warn func(string)) Entity {
+// observed_values.gpu_id when it is a non-empty string.
+//
+// When gpu_id is absent or empty, which includes a result without
+// observed_values (health-validation's shape for a check it could not
+// collect), the measurement goes to the GPU named by affected_entities, if
+// that names exactly one GPU (see affectedGPU), and otherwise to the node.
+//
+// A gpu_id that is present but not a string is warned about and goes to the
+// node; affected_entities is not consulted. events[].pci_address is not used.
+func entityFor(checkID string, observed map[string]json.RawMessage, affected json.RawMessage, warn func(string)) Entity {
 	raw, ok := observed["gpu_id"]
 	if !ok {
-		return nodeEntity()
+		return affectedEntity(affected)
 	}
 	var id string
 	if isJSONString(raw) && json.Unmarshal(raw, &id) == nil {
 		if id == "" {
-			return nodeEntity()
+			return affectedEntity(affected)
 		}
 		return Entity{GPU: &EntityGPU{UUID: id}}
 	}
@@ -129,6 +141,33 @@ func entityFor(checkID string, observed map[string]json.RawMessage, warn func(st
 	}
 	warn(fmt.Sprintf("check %s: observed_values.gpu_id is %s, not a string; attributing the measurement to the node", quoteString(checkID), quoteRaw(raw)))
 	return nodeEntity()
+}
+
+// affectedEntity returns the GPU that affected_entities names, or the node
+// when it does not name exactly one GPU.
+func affectedEntity(affected json.RawMessage) Entity {
+	if uuid, ok := affectedGPU(affected); ok {
+		return Entity{GPU: &EntityGPU{UUID: uuid}}
+	}
+	return nodeEntity()
+}
+
+// affectedGPU returns the GPU UUID in affected_entities when it is an array
+// of exactly one string that starts with gpuUUIDPrefix and has something
+// after it. Anything else is not a single GPU and reports false: an omitted,
+// null or malformed value, several entries, an entry that is not a string,
+// or an identifier of another kind, such as the PCI address of a GPU that
+// has no UUID or an InfiniBand port.
+func affectedGPU(affected json.RawMessage) (string, bool) {
+	var entries []json.RawMessage
+	if json.Unmarshal(affected, &entries) != nil || len(entries) != 1 {
+		return "", false
+	}
+	id, err := jsonString(entries[0])
+	if err != nil || !strings.HasPrefix(id, gpuUUIDPrefix) || len(id) == len(gpuUUIDPrefix) {
+		return "", false
+	}
+	return id, true
 }
 
 // nodeEntity returns {"node": {}}.

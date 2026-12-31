@@ -13,15 +13,13 @@
 # limitations under the License.
 """ models.py """
 
-import base64
 import json
-import logging
 import re
 import ipaddress
 import uuid
 from decimal import Decimal
+from urllib.parse import urlsplit
 
-import dill
 from allauth.socialaccount.models import SocialAccount
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
@@ -37,7 +35,50 @@ from .cluster_manager.utils import new_state_namespace, validate_spack_dir
 
 register = template.Library()
 
-logger = logging.getLogger(__name__)
+def validate_grafana_dashboard_url(value):
+    """Validate that a Grafana dashboard URL is relative or http(s)."""
+    if not value:
+        return
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value) or "\\" in value:
+        raise ValidationError("Invalid Grafana dashboard URL.")
+    if value.startswith("/"):
+        if value.startswith("//"):
+            raise ValidationError("Invalid relative Grafana dashboard URL.")
+        return
+    parsed = urlsplit(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValidationError(
+            "Grafana dashboard URL must use http://, https://, or a relative path."
+        )
+
+
+# What else would I call it?
+def RFC1035Validator(maxLength, message):  # pylint: disable=invalid-name
+    if not maxLength:
+        regex = re.compile(r"^[a-z]([-a-z0-9]*[a-z0-9])?\Z")
+    elif maxLength < 2:
+        raise ValueError("Max Length must be >= 2")
+    else:
+        regex = rf"^[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])?\Z"
+    return RegexValidator(regex, message=message)
+
+
+machine_type_validator = RFC1035Validator(
+    40,
+    (
+        "Machine type must start with a lowercase letter, end with a "
+        "lowercase letter or digit, and contain only lowercase letters, "
+        "digits, and hyphens."
+    ),
+)
+
+proxy_uri_validator = RegexValidator(
+    regex=(
+        r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+        r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\Z"
+    ),
+    message="Invalid workbench proxy hostname.",
+)
 
 CLOUD_RESOURCE_MGMT_STATUS = (
     ("i", "Imported"),  # Use an existing resource created outside this system
@@ -64,18 +105,6 @@ def RESTRICT_IF_CLOUD_ACTIVE(
             restrict_objs.append(obj)
     models.RESTRICT(collector, field, restrict_objs, using)
     models.SET_NULL(collector, field, set_null_objs, using)
-
-
-# What else would I call it?
-def RFC1035Validator(maxLength, message):  # pylint: disable=invalid-name
-    if not maxLength:
-        regex = re.compile("^[a-z]([-a-z0-9]*[a-z0-9])?$")
-    elif maxLength < 2:
-        raise ValueError("Max Length must be >= 2")
-    # regex = re.compile(f'[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])')
-    else:
-        regex = f"^[a-z]([-a-z0-9]{{0,{maxLength-2}}}[a-z0-9])?$"
-    return RegexValidator(regex, message=message)
 
 
 def CIDRValidator(value):
@@ -419,6 +448,13 @@ class Filesystem(CloudResource):
     name = models.CharField(
         max_length=40,
         help_text="Enter a name for the file system",
+        validators=[
+            RFC1035Validator(
+                40,
+                "Filesystem Name must be RFC1035 Compliant (lower case, "
+                "alphanumeric and hyphens only)",
+            )
+        ],
     )
     internal_name = models.CharField(
         max_length=40,
@@ -796,6 +832,7 @@ class Cluster(CloudResource):
         max_length=512,
         null=True,
         blank=True,
+        validators=[validate_grafana_dashboard_url],
     )
     login_node_image = models.ForeignKey(
         Image,
@@ -925,6 +962,7 @@ class ClusterPartition(models.Model):
     )
     machine_type = models.CharField(
         max_length=40,
+        validators=[machine_type_validator],
         help_text="GCP Instance Type name",
     )
     image = models.ForeignKey(
@@ -1753,50 +1791,15 @@ class Task(models.Model):
 
 
 class CallbackField(models.TextField):
-    """Serializable Python callbacks for cluster management operations"""
-
-    empty_strings_allowed = False
-    description = "Serializable Python Callback"
-
-    # N.B the following pickling operations should realistically only fail either
-    # during development or as the result of package upgrades.  In any case
-    # there is nothing that can be done at runtime to fix the issue so no sense
-    # in trying to carefully pick through exception types
-
-    def to_python(self, value):
-        if isinstance(value, str):
-            try:
-                return dill.loads(base64.decodebytes(bytes(value, "utf-8")))
-            except Exception as err:  # pylint: disable=broad-except
-                logger.exception("Failed to deserialize callback: %s", err)
-                return None
-
-        return value
-
-    def from_db_value(self, value, unused_expression, unused_connection):
-        try:
-            return dill.loads(base64.decodebytes(bytes(value, "utf-8")))
-        except Exception as err:  # pylint: disable=broad-except
-            logger.exception("Failed to deserialize callback: %s", err)
-            return None
-
-    def get_prep_value(self, value):
-        value = super().get_prep_value(value)
-        if value is None:
-            return None
-
-        try:
-            return base64.encodebytes(dill.dumps(value)).decode("utf-8")
-        except Exception as err:  # pylint: disable=broad-except
-            logger.exception("Failed to serialize callback: %s", err)
-            return None
+    """Unused compatibility field retained so previously generated migrations load."""
 
 
 class C2Callback(models.Model):
     ackid = models.UUIDField(
         primary_key=True, default=uuid.uuid4, editable=False
     )
-    callback = CallbackField()
+    callback_name = models.CharField(max_length=64, default="", blank=True)
+    callback_data = models.JSONField(default=dict, blank=True)
 
 
 class GCPFilestoreFilesystem(Filesystem):
@@ -1945,7 +1948,12 @@ class Workbench(CloudResource):
         help_text="Capacity (in GB) of the filesystem (min of 1024)",
         default=120,
     )
-    proxy_uri = models.CharField(max_length=150, blank=True, null=True)
+    proxy_uri = models.CharField(
+        max_length=150,
+        blank=True,
+        null=True,
+        validators=[proxy_uri_validator],
+    )
     trusted_user = models.ForeignKey(
         User,
         help_text="Select primary user authorised to use this workbench",

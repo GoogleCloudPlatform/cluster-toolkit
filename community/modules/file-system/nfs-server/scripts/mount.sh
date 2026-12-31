@@ -21,6 +21,13 @@ MOUNT_OPTIONS=$5
 LOCAL_MOUNT_MODE=$6
 LOCAL_MOUNT_OWNER=$7
 
+for arg_name in SERVER_IP REMOTE_MOUNT LOCAL_MOUNT FS_TYPE MOUNT_OPTIONS LOCAL_MOUNT_MODE LOCAL_MOUNT_OWNER; do
+	if [[ "${!arg_name}" == *[[:space:]]* ]]; then
+		echo "Invalid ${arg_name}: must not contain whitespace or newline characters" >&2
+		exit 1
+	fi
+done
+
 [[ -z "${MOUNT_OPTIONS}" ]] && POPULATED_MOUNT_OPTIONS="defaults" || POPULATED_MOUNT_OPTIONS="${MOUNT_OPTIONS}"
 
 if [ "${FS_TYPE}" = "gcsfuse" ]; then

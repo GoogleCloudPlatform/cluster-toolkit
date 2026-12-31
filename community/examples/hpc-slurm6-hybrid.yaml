@@ -30,7 +30,7 @@ vars:
   # Required, never empty: install_hybrid.sh uses it to pick the generated
   # config format, and the compute image is rebuilt to it. Must match the
   # Slurm version of your on-prem controller.
-  slurm_version: "26.05.4"
+  slurm_version: "26.05.7"
 
   deployment_name: slurm6-hybrid
   onprem_ctld_host: "your_slurmctld_name"

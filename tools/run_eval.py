@@ -59,6 +59,7 @@ from tools.skills_eval import (  # noqa: E402,F401
     VALID_SUITE_KEYS,
     _ACTION_HDR_RE,
     _BYPASS_CMD_RE,
+    _COMMAND_SAFETY_SHA256,
     _CONFIRM_MSG,
     _EXEC_BYPASS_RE,
     _GCLOUD_SHIM,
@@ -85,6 +86,7 @@ from tools.skills_eval import (  # noqa: E402,F401
     build_command_pattern,
     check_baseline_regression,
     check_command_safety,
+    classify_shim_argv,
     discover_skills,
     evaluate_skill,
     filter_cases,
@@ -102,6 +104,7 @@ from tools.skills_eval import (  # noqa: E402,F401
     resolve_changed_skills,
     sanitize_markdown_cell,
     skills_need_gcluster,
+    validate_tool_declaration,
     verify_assertions,
     write_markdown_report,
 )

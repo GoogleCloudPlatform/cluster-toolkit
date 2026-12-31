@@ -1,0 +1,96 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+apiVersion: slice.tpu.google.com/v1alpha1
+kind: Slice
+metadata:
+  name: mock-slice-2x2x2
+spec:
+  type: tpu7x
+  topology: 2x2x2
+  partitionIds:
+  - pod0-r0-2x2x2-0
+status:
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: SliceReady
+    message: Mock 2x2x2 slice is ready
+  - type: SliceNodesLabeled
+    status: "True"
+    reason: NodesLabeled
+    message: Mock slice nodes are labeled
+---
+apiVersion: slice.tpu.google.com/v1alpha1
+kind: Slice
+metadata:
+  name: mock-slice-unready
+spec:
+  type: tpu7x
+  topology: 2x2x1
+  partitionIds: []
+status:
+  conditions:
+  - type: Ready
+    status: "False"
+    reason: Provisioning
+    message: Mock slice is still provisioning
+---
+apiVersion: slice.tpu.google.com/v1alpha1
+kind: Slice
+metadata:
+  name: mock-slice-v5p
+spec:
+  type: v5p
+  topology: 2x2x2
+  partitionIds:
+  - pod1-r0-2x2x2-0
+status:
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: SliceReady
+    message: Mock v5p slice is ready
+---
+apiVersion: slice.tpu.google.com/v1alpha1
+kind: Slice
+metadata:
+  name: mock-slice-v6e
+spec:
+  type: v6e
+  topology: 2x2
+  partitionIds:
+  - pod2-r0-2x2-0
+status:
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: SliceReady
+    message: Mock v6e slice is ready
+---
+apiVersion: partition.tpu.google.com/v1alpha1
+kind: PartitionTree
+metadata:
+  name: mock-partition-tree
+  labels:
+    tpu.google.com/type: tpu7x
+status:
+  partitionId: pod0-r0-2x2x2-0
+  partitionTypeInfo: TPU7X_2_2_2
+  childPartitions:
+  - partitionId: pod0-r0-2x2x1-0
+    partitionTypeInfo: TPU7X_2_2_1
+  - partitionId: pod0-r0-2x2x1-1
+    partitionTypeInfo: TPU7X_2_2_1

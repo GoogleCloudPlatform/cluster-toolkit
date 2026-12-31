@@ -56,6 +56,9 @@ Modules that are still in development and less stable are labeled with the
   Manages a group of execute points for use in an [HTCondor
   pool][htcondor-setup].
 * **[mig]** ![community-badge] ![experimental-badge] : Creates a Managed Instance Group.
+* **[ocs-execd]** ![community-badge] ![experimental-badge] : Creates a group of
+  execution hosts that join an [Open Cluster Scheduler cluster][ocs-qmaster] on
+  their own.
 * **[notebook]** ![community-badge] ![experimental-badge] : Creates a Vertex AI
   Notebook. Primarily used for [FSI - MonteCarlo Tutorial][fsi-montecarlo-on-batch-tutorial].
 * **[gke-nodeset]** ![community-badge] ![experimental-badge] : Create a slinky nodeset to be used by the [gke-partition] module.
@@ -72,6 +75,7 @@ Modules that are still in development and less stable are labeled with the
 [schedmd-slurm-gcp-v6-nodeset]: ../community/modules/compute/schedmd-slurm-gcp-v6-nodeset/README.md
 [schedmd-slurm-gcp-v6-nodeset-dynamic]: ../community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic/README.md
 [htcondor-execute-point]: ../community/modules/compute/htcondor-execute-point/README.md
+[ocs-execd]: ../community/modules/compute/ocs-execd/README.md
 [mig]: ../community/modules/compute/mig/README.md
 [notebook]: ../community/modules/compute/notebook/README.md
 [gke-nodeset]: ../community/modules/compute/gke-nodeset/README.md
@@ -128,7 +132,7 @@ Modules that are still in development and less stable are labeled with the
 * **[pre-existing-network-storage]** ![core-badge] : Specifies a
   pre-existing file system that can be mounted on a VM.
 * **[managed-lustre]** ![core-badge] ![experimental-badge]: Creates a
-  [managed-lustred](https://cloud.google.com/managed-lustre) file system.
+  [managed-lustre](https://cloud.google.com/managed-lustre) file system.
 * **[cloud-storage-bucket]** ![core-badge] : Creates a Google Cloud Storage (GCS) bucket.
 * **[gke-persistent-volume]** ![core-badge] ![experimental-badge] : Creates
   persistent volumes and persistent volume claims for shared storage.
@@ -347,6 +351,9 @@ Pub/Sub subscription. Primarily used for [FSI - MonteCarlo Tutorial][fsi-monteca
   manager.
 * **[htcondor-service-accounts]** ![community-badge] ![experimental-badge] :
   Creates the default service accounts and IAM roles for an HTCondor pool.
+* **[ocs-qmaster]** ![community-badge] ![experimental-badge] : Creates the
+  qmaster host of an Open Cluster Scheduler cluster, which installs the
+  scheduler and lets execution hosts register themselves.
 * **[slinky]** ![community-badge] ![experimental-badge] : Installs the
   [Slinky](https://slinky.ai) Slurm operator and deploys a Slurm cluster with a
   login node on GKE.
@@ -362,6 +369,7 @@ Pub/Sub subscription. Primarily used for [FSI - MonteCarlo Tutorial][fsi-monteca
 [schedmd-slurm-gcp-v6-login]: ../community/modules/scheduler/schedmd-slurm-gcp-v6-login/README.md
 [htcondor-central-manager]: ../community/modules/scheduler/htcondor-central-manager/README.md
 [htcondor-service-accounts]: ../community/modules/scheduler/htcondor-service-accounts/README.md
+[ocs-qmaster]: ../community/modules/scheduler/ocs-qmaster/README.md
 [slinky]: ../community/modules/scheduler/slinky/README.md
 
 ### Scripts
@@ -624,9 +632,9 @@ In this snippet, the VM instance `workstation` uses the outputs of vpc
 `network1`.
 
 In this case both `network_self_link` and `subnetwork_self_link` in the
-[workstation settings](compute/vm-instance/README.md#Inputs) will be set
+[workstation settings](compute/vm-instance/README.md#inputs) will be set
 to `$(network1.network_self_link)` and `$(network1.subnetwork_self_link)` which
-refer to the [network1 outputs](network/vpc/README.md#Outputs)
+refer to the [network1 outputs](network/vpc/README.md#outputs)
 of the same names.
 
 The order of precedence that `gcluster` uses in determining when to infer a setting
@@ -647,7 +655,7 @@ The `outputs` field adds the output of individual Terraform modules to the
 output of its deployment group. This enables the value to be available via
 `terraform output`. This can useful for displaying the IP of a login node or
 printing instructions on how to use a module, as we have in the
-[monitoring dashboard module](monitoring/dashboard/README.md#Outputs).
+[monitoring dashboard module](monitoring/dashboard/README.md#outputs).
 
 The outputs field is a lists that it can be in either of two formats: a string
 equal to the name of the module output, or a map specifying the `name`,

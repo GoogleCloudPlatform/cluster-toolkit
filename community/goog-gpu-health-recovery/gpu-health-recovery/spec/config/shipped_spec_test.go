@@ -61,7 +61,12 @@ type (
 		Checks []struct {
 			ID       string `yaml:"id"`
 			Criteria []struct {
-				ID string `yaml:"id"`
+				ID              string `yaml:"id"`
+				Operator        string `yaml:"operator"`
+				ValueByPlatform []struct {
+					Platform string `yaml:"platform"`
+					Value    int    `yaml:"value"`
+				} `yaml:"valueByPlatform"`
 			} `yaml:"criteria"`
 		} `yaml:"checks"`
 	}
@@ -153,8 +158,8 @@ func TestShippedSpecContent(t *testing.T) {
 
 	wantMeta := specMetadata{
 		Name:           "gpu-health-recovery-spec",
-		SpecVersion:    1,
-		TargetPlatform: []string{"gb200", "gb300"},
+		SpecVersion:    2,
+		TargetPlatform: []string{"gb200", "gb300", "vr"},
 	}
 	if diff := cmp.Diff(wantMeta, spec.Metadata); diff != "" {
 		t.Errorf("metadata diff (-want +got):\n%s", diff)
@@ -206,9 +211,9 @@ func TestShippedSpecContent(t *testing.T) {
 
 func checkShippedVerdictMappings(t *testing.T, verdictMappings []verdictMapping) {
 	t.Helper()
-	// 1 GCE Emergent Maintenance check + the 37 dsx-hv-passive-check checks: one
+	// 1 GCE Emergent Maintenance check + the 58 dsx-hv-passive-check checks: one
 	// verdict per check that attributionRules can produce.
-	const wantVerdictCount = 38
+	const wantVerdictCount = 59
 	if len(verdictMappings) != wantVerdictCount {
 		t.Errorf("len(verdictMappings) = %d, want %d", len(verdictMappings), wantVerdictCount)
 	}
@@ -305,10 +310,63 @@ func checkShippedVerdictMappings(t *testing.T, verdictMappings []verdictMapping)
 	}
 	// Verdicts that no registered check produces have no mapping, including
 	// catalog XIDs outside the dsx-hv-passive-check allowlist.
-	for _, unmapped := range []string{"unknown", "gpu_xid_13", "gpu_xid_45", "gpu_xid_78", "gpu_xid_151", "gpu_xid_149_2a", "gpu_xid_149_26", "gpu_xid_149_28", "gpu_xid_154", "gpu_xid_159", "gpu_compute_apps"} {
+	for _, unmapped := range []string{"unknown", "gpu_xid_13", "gpu_xid_45", "gpu_xid_78", "gpu_xid_149_26", "gpu_xid_149_28", "gpu_xid_informational", "gpu_xid_unknown", "gpu_compute_apps"} {
 		if got, ok := mappings[unmapped]; ok {
 			t.Errorf("verdict %q is mapped (%+v), want no mapping", unmapped, got)
 		}
+	}
+}
+
+// TestShippedSpecPerPlatformThresholds pins the thresholds that differ by
+// platform: the criteria that have them, their operator, and the value for
+// every target platform. They are health-validation's per-architecture
+// thresholds for GB200, GB300 and VR.
+func TestShippedSpecPerPlatformThresholds(t *testing.T) {
+	spec := loadShippedSpec(t)
+	want := map[string]map[string]int{
+		"crit-numa-node-count":                                   {"gb200": 34, "gb300": 34, "vr": 36},
+		"crit-gpu-average-power-draw-above-max":                  {"gb200": 1500, "gb300": 1500, "vr": 2300},
+		"crit-gpu-power-limit-power-limit-w":                     {"gb200": 1200, "gb300": 1400, "vr": 2300},
+		"crit-gpu-power-limit-enforced-power-limit-w":            {"gb200": 1200, "gb300": 1400, "vr": 2300},
+		"crit-gpu-performance-state-max":                         {"gb200": 0, "gb300": 0, "vr": 5},
+		"crit-nvlink-bandwidth-count-speed-link-count":           {"gb200": 18, "gb300": 18, "vr": 36},
+		"crit-nvlink-bandwidth-count-speed-speed-mbytes-per-sec": {"gb200": 53125, "gb300": 53125, "vr": 41000},
+	}
+	// The NVLink speed is a minimum: a faster link passes.
+	wantOperators := map[string]string{
+		"crit-numa-node-count":                                   "EQUAL",
+		"crit-gpu-average-power-draw-above-max":                  "LESS_THAN_OR_EQUAL",
+		"crit-gpu-power-limit-power-limit-w":                     "EQUAL",
+		"crit-gpu-power-limit-enforced-power-limit-w":            "EQUAL",
+		"crit-gpu-performance-state-max":                         "LESS_THAN_OR_EQUAL",
+		"crit-nvlink-bandwidth-count-speed-link-count":           "EQUAL",
+		"crit-nvlink-bandwidth-count-speed-speed-mbytes-per-sec": "GREATER_THAN_OR_EQUAL",
+	}
+	got := map[string]map[string]int{}
+	gotOperators := map[string]string{}
+	for _, ts := range spec.TestRegistry {
+		for _, c := range ts.Checks {
+			for _, cr := range c.Criteria {
+				if len(cr.ValueByPlatform) == 0 {
+					continue
+				}
+				values := map[string]int{}
+				for _, v := range cr.ValueByPlatform {
+					if _, dup := values[v.Platform]; dup {
+						t.Errorf("criterion %q lists platform %q more than once", cr.ID, v.Platform)
+					}
+					values[v.Platform] = v.Value
+				}
+				got[cr.ID] = values
+				gotOperators[cr.ID] = cr.Operator
+			}
+		}
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("per-platform thresholds diff (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(wantOperators, gotOperators); diff != "" {
+		t.Errorf("per-platform threshold operators diff (-want +got):\n%s", diff)
 	}
 }
 
@@ -348,15 +406,15 @@ func TestShippedSpecChecksAreAttributedAndMapped(t *testing.T) {
 	}
 	wantSizes := map[string]size{
 		"emergent-maintenance-check": {Checks: 1, Criteria: 1},
-		"dsx-hv-passive-check":       {Checks: 37, Criteria: 51},
+		"dsx-hv-passive-check":       {Checks: 58, Criteria: 78},
 	}
 	if diff := cmp.Diff(wantSizes, gotSizes); diff != "" {
 		t.Errorf("testRegistry sizes diff (-want +got):\n%s", diff)
 	}
 
 	// One rule per check, and none for anything else.
-	if len(spec.AttributionRules) != 38 {
-		t.Errorf("len(attributionRules) = %d, want 38", len(spec.AttributionRules))
+	if len(spec.AttributionRules) != 59 {
+		t.Errorf("len(attributionRules) = %d, want 59", len(spec.AttributionRules))
 	}
 	for id := range rules {
 		if !checks[id] {

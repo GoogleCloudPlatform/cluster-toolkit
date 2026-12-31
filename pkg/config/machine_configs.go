@@ -27,6 +27,8 @@ import (
 	"sync"
 	"time"
 
+	"hpc-toolkit/pkg/hardware"
+
 	"github.com/zclconf/go-cty/cty"
 	compute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/googleapi"
@@ -132,7 +134,7 @@ func ParseTPUCount(machineType string) int {
 
 // ResolveAcceleratorInfo returns the number and type of accelerators for a given machine type.
 func ResolveAcceleratorInfo(mt *compute.MachineType, machineType string) (count int, accelType string, isTPU bool) {
-	isTPU = IsTPU(machineType)
+	isTPU = hardware.IsTPU(machineType)
 
 	if len(mt.Accelerators) > 0 {
 		acc := mt.Accelerators[0]

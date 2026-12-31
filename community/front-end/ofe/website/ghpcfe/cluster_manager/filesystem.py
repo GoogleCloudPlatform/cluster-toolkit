@@ -18,8 +18,11 @@
 import json
 import logging
 import os
+import re
 import subprocess
 from pathlib import Path
+
+import yaml
 
 from ..models import GCPFilestoreFilesystem, Filesystem, FilesystemImpl
 
@@ -29,48 +32,70 @@ from website.settings import SITE_NAME
 
 logger = logging.getLogger(__name__)
 
+_FS_NAME_RE = re.compile(r"[a-z]([-a-z0-9]{0,38}[a-z0-9])?")
+
 
 def write_filestore_yaml(fs: GCPFilestoreFilesystem, target_dir: Path) -> None:
+    if not isinstance(fs.name, str) or not _FS_NAME_RE.fullmatch(fs.name):
+        raise ValueError(f"Invalid filesystem name: {fs.name!r}")
     yaml_file = target_dir / "filesystem.yaml"
     project_id = json.loads(fs.cloud_credential.detail)["project_id"]
     # Get first (only) export
-    export_name = fs.exports.first().export_name
+    export = fs.exports.first()
+    if export is None:
+        raise ValueError("Filestore export_name must not be empty")
+    share_name = export.export_name.removeprefix("/")
+    if not share_name:
+        raise ValueError("Filestore export_name must not be empty")
 
-    with yaml_file.open("w") as f:
-        f.write(
-            f"""
-blueprint_name: {fs.name}
+    esc = utils.escape_bp_expr
+    blueprint = {
+        "blueprint_name": fs.name,
+        "terraform_backend_defaults": {
+            "type": "gcs",
+            "configuration": {
+                "bucket": utils.get_terraform_state_bucket(),
+                "prefix": utils.terraform_state_prefix("filesystem", fs.id),
+            },
+        },
+        "vars": {
+            "project_id": esc(project_id),
+            "deployment_name": fs.name,
+            "region": esc(fs.cloud_region),
+            "zone": esc(fs.cloud_zone),
+            "labels": {
+                "created_by": esc(SITE_NAME),
+            },
+        },
+        "deployment_groups": [
+            {
+                "group": "primary",
+                "modules": [
+                    {
+                        "source": "modules/file-system/filestore",
+                        "kind": "terraform",
+                        "id": fs.name,
+                        "settings": {
+                            "filestore_share_name": esc(share_name),
+                            "network_id": esc(
+                                f"projects/{project_id}/global/networks/"
+                                f"{fs.vpc.cloud_id}"
+                            ),
+                            "zone": esc(fs.cloud_zone),
+                            "size_gb": int(fs.capacity),
+                            "filestore_tier": esc(
+                                fs.get_performance_tier_display()
+                            ),
+                        },
+                        "outputs": ["network_storage"],
+                    }
+                ],
+            }
+        ],
+    }
 
-terraform_backend_defaults:
-  type: gcs
-  configuration:
-    bucket: {utils.get_terraform_state_bucket()}
-    prefix: {utils.terraform_state_prefix("filesystem", fs.id)}
-
-vars:
-  project_id: {project_id}
-  deployment_name: {fs.name}
-  region: {fs.cloud_region}
-  zone: {fs.cloud_zone}
-  labels:
-    created_by: {SITE_NAME}
-
-deployment_groups:
-- group: primary
-  modules:
-  - source: modules/file-system/filestore
-    kind: terraform
-    id: {fs.name}
-    settings:
-      filestore_share_name: {export_name[1:]}
-      network_id: projects/{project_id}/global/networks/{fs.vpc.cloud_id}
-      zone: {fs.cloud_zone}
-      size_gb: {fs.capacity}
-      filestore_tier: {fs.get_performance_tier_display()}
-    outputs:
-    - network_storage
-"""
-        )
+    with yaml_file.open("w", encoding="utf-8") as f:
+        yaml.safe_dump(blueprint, f, sort_keys=False)
 
 
 def update_filesystem(fs: Filesystem) -> None:
@@ -83,9 +108,9 @@ def create_filesystem(fs: Filesystem) -> None:
         target_dir.mkdir(parents=True)
 
     # Create creds file
-    with _get_credentials_file(fs).open("w") as fp:
-        fp.write(fs.cloud_credential.detail)
-        fp.write("\n")
+    utils.write_credentials_file(
+        _get_credentials_file(fs), f"{fs.cloud_credential.detail}\n"
+    )
 
     # Convert to our native type
     fs_impl = FilesystemImpl(fs.impl_type)
@@ -126,6 +151,7 @@ def _run_ghpc(target_dir: Path, cred_env: dict) -> None:
 
 def start_filesystem(fs: Filesystem) -> None:
     """Effectively, just 'terraform apply'"""
+    target_dir = _tf_dir_for_fs(fs)
     fs.cloud_state = "cm"
     fs.save()
     try:
@@ -134,7 +160,6 @@ def start_filesystem(fs: Filesystem) -> None:
         }
         _run_ghpc(_base_dir_for_fs(fs), extra_env)
 
-        target_dir = _tf_dir_for_fs(fs)
         utils.run_terraform(target_dir, "init", extra_env=extra_env)
         utils.run_terraform(target_dir, "plan", extra_env=extra_env)
 
@@ -184,7 +209,13 @@ def _base_dir_for_fs(fs: Filesystem) -> Path:
 
 
 def _tf_dir_for_fs(fs: Filesystem) -> Path:
-    return _base_dir_for_fs(fs) / f"{fs.name}" / "primary"
+    if not isinstance(fs.name, str) or not _FS_NAME_RE.fullmatch(fs.name):
+        raise ValueError(f"Invalid filesystem name: {fs.name!r}")
+    base = _base_dir_for_fs(fs)
+    tf_dir = base / fs.name / "primary"
+    if tf_dir.resolve().parent.parent != base.resolve():
+        raise ValueError(f"Invalid filesystem directory for name: {fs.name!r}")
+    return tf_dir
 
 
 def _get_credentials_file(fs: Filesystem) -> Path:

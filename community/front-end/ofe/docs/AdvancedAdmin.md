@@ -229,12 +229,14 @@ roles.  The complete list of required permissions is as follows:
  pubsub.subscriptions.delete
  pubsub.subscriptions.get
  pubsub.subscriptions.getIamPolicy
+ pubsub.subscriptions.list
  pubsub.subscriptions.setIamPolicy
  pubsub.topics.attachSubscription
  pubsub.topics.create
  pubsub.topics.delete
  pubsub.topics.get
  pubsub.topics.getIamPolicy
+ pubsub.topics.list
  pubsub.topics.setIamPolicy
  resourcemanager.projects.get
  resourcemanager.projects.getIamPolicy

@@ -283,14 +283,26 @@ spec:
                 protocol: TCP
               resources: {}
               env:
+              {{- if not ($.PathwaysSidecarEnv.Has "TCMALLOC_RELEASE_RATE") }}
               - name: TCMALLOC_RELEASE_RATE
                 value: "10"
+              {{- end }}
+              {{- if not ($.PathwaysSidecarEnv.Has "GRPC_SERVER_ADDRESS") }}
               - name: GRPC_SERVER_ADDRESS
                 value: '0.0.0.0:50051'
+              {{- end }}
+              {{- if not ($.PathwaysSidecarEnv.Has "CLOUD_PATHWAYS_SIDECAR_SHM_DIRECTORY") }}
               - name: CLOUD_PATHWAYS_SIDECAR_SHM_DIRECTORY
                 value: /tmp/sidecar
+              {{- end }}
+              {{- if not ($.PathwaysSidecarEnv.Has "PYTHONUNBUFFERED") }}
               - name: PYTHONUNBUFFERED
                 value: "1"
+              {{- end }}
+              {{- range $.PathwaysSidecarEnv }}
+              - name: {{ .Name }}
+                value: {{ printf "%q" .Value }}
+              {{- end }}
               volumeMounts:
                 - name: shared-tmp
                   mountPath: /tmp

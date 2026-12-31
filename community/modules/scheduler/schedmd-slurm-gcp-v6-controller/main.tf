@@ -26,6 +26,18 @@ locals {
   slurm_cluster_name = var.enable_hybrid ? var.slurm_cluster_name : coalesce(var.slurm_cluster_name, local.tmp_cluster_name)
 
   universe_domain = { "universe_domain" = var.universe_domain }
+
+  # Default compute service account of var.project_id, for login and compute nodes.
+  # local.synth_def_sa_email (controller.tf) is the same for the controller project.
+  # var.controller_project_id is checked first, so the count below is known when var.project_id is not.
+  has_separate_project     = var.controller_project_id != null && var.controller_project_id != "" ? var.controller_project_id != var.project_id : false
+  project_number           = local.has_separate_project ? data.google_project.project[0].number : data.google_project.controller_project.number
+  default_compute_sa_email = "${local.project_number}-compute@developer.gserviceaccount.com"
+}
+
+data "google_project" "project" {
+  count      = local.has_separate_project ? 1 : 0
+  project_id = var.project_id
 }
 
 # See 

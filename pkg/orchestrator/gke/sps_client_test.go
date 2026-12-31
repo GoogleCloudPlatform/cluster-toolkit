@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
 package gke
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
@@ -766,7 +768,7 @@ func TestSubmitSPSClusterWorkload_ValidatesClusterMounts(t *testing.T) {
 		job.ImageName = ""
 		err := orc.submitSPSClusterWorkload(job, inst)
 		if err == nil || !strings.Contains(err.Error(), "either --image or --base-image must be provided") {
-			t.Fatalf("expected RWO PVC to pass ValidateClusterMounts and reach BuildContainerImage, got: %v", err)
+			t.Fatalf("expected RWO PVC to pass ValidateClusterMounts and reach buildContainerImage, got: %v", err)
 		}
 		if got, _ := orc.newStorageManager().InspectedPVC("default", "train-pvc"); got.VolumeName != "pv-sps-rwo" {
 			t.Errorf("expected inspectedPVCs[default/train-pvc].volumeName = pv-sps-rwo, got %q", got)
@@ -882,14 +884,14 @@ func TestRunSPSWorkload_ResolvesPathwaysBeforeMountsAndBuild(t *testing.T) {
 		})
 	}
 
-	t.Run("positive control advances to BuildContainerImage when proxy image is given", func(t *testing.T) {
+	t.Run("positive control advances to buildContainerImage when proxy image is given", func(t *testing.T) {
 		orc, _ := newOrchestrator()
 		job := baseJob()
 		job.BaseImage = "python:3.12"
 		job.BuildContext = t.TempDir()
 		job.Pathways.ProxyServerImage = "proxy:pinned"
 		if err := orc.runSPSWorkload(job); err == nil || !strings.Contains(err.Error(), "crane-based image build failed") {
-			t.Fatalf("with explicit proxy image, expected BuildContainerImage error, got: %v", err)
+			t.Fatalf("with explicit proxy image, expected buildContainerImage error, got: %v", err)
 		}
 	})
 }
@@ -1130,7 +1132,7 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 		jobQueue         string
 		kueueCRD         bool
 		kueueCRDErr      error
-		kueueAPIRes      shell.CommandResult
+		kueueAPIPresent  bool
 		wantQueueSubstr  string
 		wantOmitQueue    bool
 		wantKueueEnabled bool
@@ -1158,8 +1160,7 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 		{
 			name:             "crd_403_falls_back_to_apis_discovery",
 			jobQueue:         "   ",
-			kueueCRDErr:      apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
-			kueueAPIRes:      shell.CommandResult{ExitCode: 1, Stderr: "Error from server (NotFound): not found"},
+			kueueCRDErr:      apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
 			wantOmitQueue:    true,
 			wantKueueEnabled: false,
 			wantRawDiscovery: true,
@@ -1171,20 +1172,18 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 			responses := map[string][]shell.CommandResult{
 				"gcloud container clusters get-credentials": {{ExitCode: 0}},
 			}
-			if tc.wantRawDiscovery {
-				responses["kubectl get --raw /apis/kueue.x-k8s.io"] = []shell.CommandResult{tc.kueueAPIRes}
-			}
 			mockExec := k8stest.NewMockExecutor(responses)
 			kc := &k8stest.MockKubeClient{
 				Namespace: "default",
 				GetCounts: map[string]int{},
+				APIGroups: map[string]bool{"kueue.x-k8s.io": tc.kueueAPIPresent},
 				Objects: map[string][]unstructured.Unstructured{
 					"jobsets": {testSPSJobSetObject(t, "default", "sps-j6080103", testSPSJobSetJSON)},
 					"pods":    {testSPSHeadPodObject("default", "sps-j6080103", "Running")},
 				},
 			}
 			if tc.kueueCRD {
-				kc.Objects["customresourcedefinitions"] = []unstructured.Unstructured{testCRDObject(kueueCRDName)}
+				kc.Objects["customresourcedefinitions"] = []unstructured.Unstructured{testCRDObject(k8s.KueueCRDName)}
 			}
 			if tc.kueueCRDErr != nil {
 				kc.GetErrs = map[string]error{"customresourcedefinitions": tc.kueueCRDErr}
@@ -1231,14 +1230,14 @@ func assertSPSKueueManifestOutcome(t *testing.T, dryOut string, orc *GKEOrchestr
 	if kc.GetCounts["customresourcedefinitions"] != 1 {
 		t.Errorf("expected 1 in-process CRD GetResource call, got %v", kc.GetCounts)
 	}
-	hasRawCall := false
+	hasRawCall := slices.Contains(kc.APIGroupCalls, "kueue.x-k8s.io")
+	if hasRawCall != wantRaw {
+		t.Errorf("in-process /apis discovery called = %v, want %v (probes=%v execCalls=%v)", hasRawCall, wantRaw, kc.APIGroupCalls, execCalls)
+	}
 	for _, c := range execCalls {
 		if strings.Contains(c, "/apis/kueue.x-k8s.io") {
-			hasRawCall = true
+			t.Errorf("unexpected kubectl /apis subprocess call: %q", c)
 		}
-	}
-	if hasRawCall != wantRaw {
-		t.Errorf("raw /apis discovery called = %v, want %v (calls=%v)", hasRawCall, wantRaw, execCalls)
 	}
 }
 
@@ -1246,49 +1245,48 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 	t.Run("503 on CRD Get fails fast without raw discovery or poisoning kueueEnabled", func(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.client.KubeClient = &k8stest.MockKubeClient{
+		kc := &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
 				"customresourcedefinitions": apierrors.NewServiceUnavailable("apiserver busy"),
 			},
 		}
+		orc.client.KubeClient = kc
 		installed, err := orc.hasKueueInstalledForSPS()
 		if installed || !apierrors.IsServiceUnavailable(err) {
 			t.Fatalf("hasKueueInstalledForSPS(503) = (%v, %v), want (false, ServiceUnavailable)", installed, err)
 		}
-		if len(mockExec.Calls) != 0 {
-			t.Errorf("503 must not fall back to kubectl raw discovery, got calls: %v", mockExec.Calls)
+		if len(kc.APIGroupCalls) != 0 || len(mockExec.Calls) != 0 {
+			t.Errorf("503 must not fall back to API discovery, got probes=%v calls=%v", kc.APIGroupCalls, mockExec.Calls)
 		}
 	})
 
 	t.Run("403 on CRD Get with /apis 200 returns true", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/kueue.x-k8s.io": {{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}},
-		})
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.KubeContext = "ctx-a"
-		orc.client.KubeClient = &k8stest.MockKubeClient{
+		kc := &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
-				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
 			},
+			APIGroups: map[string]bool{"kueue.x-k8s.io": true},
 		}
+		orc.client.KubeClient = kc
 		installed, err := orc.hasKueueInstalledForSPS()
 		if err != nil || !installed {
 			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 200) = (%v, %v), want (true, nil)", installed, err)
 		}
-		if len(mockExec.Calls) != 1 {
-			t.Errorf("expected 1 raw /apis discovery call, got %v", mockExec.Calls)
+		if len(kc.APIGroupCalls) != 1 || len(mockExec.Calls) != 0 {
+			t.Errorf("expected 1 in-process /apis discovery call and 0 kubectl calls, got probes=%v calls=%v", kc.APIGroupCalls, mockExec.Calls)
 		}
 	})
 
 	t.Run("403 on CRD Get with /apis 404 returns false", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/kueue.x-k8s.io": {{ExitCode: 1, Stderr: "Error from server (NotFound): the server could not find the requested resource"}},
-		})
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.KubeContext = "ctx-a"
 		orc.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
-				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
 			},
 		}
 		installed, err := orc.hasKueueInstalledForSPS()
@@ -1298,14 +1296,15 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 	})
 
 	t.Run("403 on CRD Get with inconclusive /apis probe falls back to conservative true", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/kueue.x-k8s.io": {{ExitCode: 1, Stderr: "Unable to connect to the server: EOF"}},
-		})
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.KubeContext = "ctx-a"
 		orc.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
-				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
+			},
+			APIGroupErrs: map[string]error{
+				"kueue.x-k8s.io": errors.New("Unable to connect to the server: EOF"),
 			},
 		}
 		installed, err := orc.hasKueueInstalledForSPS()
@@ -1410,7 +1409,7 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 			Objects: map[string][]unstructured.Unstructured{
 				"jobsets":                   {testSPSJobSetObject(t, "default", "sps-j6080103", testSPSJobSetJSON)},
 				"pods":                      {testSPSHeadPodObject("default", "sps-j6080103", "Running")},
-				"customresourcedefinitions": {testCRDObject(kueueCRDName)},
+				"customresourcedefinitions": {testCRDObject(k8s.KueueCRDName)},
 				"localqueues":               {testLocalQueueObject("default", "cluster-queue", "cluster-queue")},
 				"clusterqueues":             {k8stest.UnstructuredFromJSON(t, cqJSON)},
 				"resourceflavors":           testUnstructuredListFromJSON(t, rfJSON),
@@ -1434,8 +1433,8 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 		}
 		return h.recordContent(string(b), stopOnJobSetApply)
 	}
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
 			switch {
 			case strings.Contains(fullCmd, " get localqueue"), strings.Contains(fullCmd, " get clusterqueue"), strings.Contains(fullCmd, " get resourceflavor"):
@@ -1541,7 +1540,7 @@ func TestRunSPSWorkload_AlignsKueuePathwaysFlavor(t *testing.T) {
 	})
 }
 
-func TestEnsureSPSPathwaysFlavorAlignment_ValidationAndTypeK8sGuard(t *testing.T) {
+func TestEnsureSPSPathwaysFlavorAlignment_Validation(t *testing.T) {
 	t.Run("typo in --pathways-head-np fails fast before mounts or Kueue even on dry-run", func(t *testing.T) {
 		dryOut := filepath.Join(t.TempDir(), "sps-typo-dry.yaml")
 		h := newSPSKueueHarness(t, false)
@@ -1573,23 +1572,6 @@ func TestEnsureSPSPathwaysFlavorAlignment_ValidationAndTypeK8sGuard(t *testing.T
 		}
 		if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
 			t.Errorf("invalid head pool must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)
-		}
-	})
-
-	t.Run("TypeK8s never queries or mutates Kueue", func(t *testing.T) {
-		h := newSPSKueueHarness(t, false)
-		setTestMode(h.orc, orchestrator.TypeK8s)
-		job := orchestrator.JobDefinition{
-			WorkloadName:   "sps-k8s",
-			ClusterName:    "k8s-cluster",
-			KueueQueueName: "cluster-queue",
-			Pathways:       orchestrator.PathwaysJobDefinition{HeadNodePool: "highmem-np"},
-		}
-		if err := h.orc.ensureSPSPathwaysFlavorAlignment(job, "default"); err != nil {
-			t.Fatalf("ensureSPSPathwaysFlavorAlignment(TypeK8s) err = %v", err)
-		}
-		if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
-			t.Errorf("TypeK8s must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)
 		}
 	})
 }
@@ -1664,4 +1646,200 @@ func TestRunSPSWorkloadLocally_TemplateErrorDoesNotMutateKueue(t *testing.T) {
 	if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
 		t.Errorf("template failure on local SPS path must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)
 	}
+}
+
+func TestKeepPortForwardAliveWith_BackoffAndCap(t *testing.T) {
+	t.Run("exponential backoff capped at max and stops at consecutive failure cap", func(t *testing.T) {
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		var sleeps []time.Duration
+		restarts := 0
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		keepPortForwardAliveWith(context.Background(), portForwardRestartConfig{
+			waitCurrent: func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") },
+			startNext: func(context.Context) (func() error, error) {
+				restarts++
+				return func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") }, nil
+			},
+			sleepFn: func(_ context.Context, d time.Duration) error {
+				sleeps = append(sleeps, d)
+				now = now.Add(d)
+				return nil
+			},
+			nowFn:             func() time.Time { return now },
+			initialBackoff:    500 * time.Millisecond,
+			maxBackoff:        10 * time.Second,
+			healthyWindow:     5 * time.Second,
+			maxConsecFailures: 10,
+		})
+		restore()
+		_, warnOut := snap()
+		wantSleeps := []time.Duration{
+			500 * time.Millisecond, 1 * time.Second, 2 * time.Second, 4 * time.Second,
+			8 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second,
+		}
+		if !slices.Equal(sleeps, wantSleeps) {
+			t.Errorf("sleeps = %v, want %v", sleeps, wantSleeps)
+		}
+		if restarts != 9 {
+			t.Errorf("restarts = %d, want 9 (10 total failures)", restarts)
+		}
+		if !strings.Contains(warnOut, "exited 10 consecutive times") {
+			t.Errorf("expected consecutive-failure warning, got:\n%s", warnOut)
+		}
+	})
+
+	t.Run("healthy run resets backoff and failure count", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		var sleeps []time.Duration
+		runDurations := []time.Duration{100 * time.Millisecond, 100 * time.Millisecond, 10 * time.Second, 100 * time.Millisecond}
+		idx := 0
+		waitFn := func() error {
+			if idx >= len(runDurations) {
+				cancel()
+				return nil
+			}
+			now = now.Add(runDurations[idx])
+			idx++
+			return nil
+		}
+		keepPortForwardAliveWith(ctx, portForwardRestartConfig{
+			waitCurrent: waitFn,
+			startNext:   func(context.Context) (func() error, error) { return waitFn, nil },
+			sleepFn: func(_ context.Context, d time.Duration) error {
+				sleeps = append(sleeps, d)
+				now = now.Add(d)
+				return nil
+			},
+			nowFn:             func() time.Time { return now },
+			initialBackoff:    500 * time.Millisecond,
+			maxBackoff:        10 * time.Second,
+			healthyWindow:     5 * time.Second,
+			maxConsecFailures: 3,
+		})
+		wantSleeps := []time.Duration{500 * time.Millisecond, 1 * time.Second, 500 * time.Millisecond, 1 * time.Second}
+		if !slices.Equal(sleeps, wantSleeps) {
+			t.Errorf("sleeps = %v, want %v (reset after 10s healthy run)", sleeps, wantSleeps)
+		}
+	})
+}
+
+func TestKeepPortForwardAliveWith_InitialHealthyRun(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var sleeps []time.Duration
+	restarts := 0
+	keepPortForwardAliveWith(context.Background(), portForwardRestartConfig{
+		// Initial port-forward stays up past healthyWindow before exiting; must not count as a failure.
+		waitCurrent: func() error { now = now.Add(10 * time.Second); return nil },
+		startNext: func(context.Context) (func() error, error) {
+			restarts++
+			return func() error { now = now.Add(100 * time.Millisecond); return errors.New("exit 1") }, nil
+		},
+		sleepFn: func(_ context.Context, d time.Duration) error {
+			sleeps = append(sleeps, d)
+			now = now.Add(d)
+			return nil
+		},
+		nowFn:             func() time.Time { return now },
+		initialBackoff:    500 * time.Millisecond,
+		maxBackoff:        10 * time.Second,
+		healthyWindow:     5 * time.Second,
+		maxConsecFailures: 2,
+	})
+	wantSleeps := []time.Duration{500 * time.Millisecond, 1 * time.Second}
+	if !slices.Equal(sleeps, wantSleeps) {
+		t.Errorf("sleeps = %v, want %v (initial healthy run should not count toward consecutive failures)", sleeps, wantSleeps)
+	}
+	if restarts != 2 {
+		t.Errorf("restarts = %d, want 2", restarts)
+	}
+}
+
+func TestKeepPortForwardAliveWith_SleepAndStartNextErrors(t *testing.T) {
+	t.Run("sleepFn error stops loop without calling startNext", func(t *testing.T) {
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		var sleepCalls []time.Duration
+		startCalled := false
+		keepPortForwardAliveWith(context.Background(), portForwardRestartConfig{
+			waitCurrent: func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") },
+			startNext: func(context.Context) (func() error, error) {
+				startCalled = true
+				return nil, nil
+			},
+			sleepFn: func(_ context.Context, d time.Duration) error {
+				sleepCalls = append(sleepCalls, d)
+				return context.Canceled
+			},
+			nowFn:             func() time.Time { return now },
+			initialBackoff:    500 * time.Millisecond,
+			maxBackoff:        10 * time.Second,
+			healthyWindow:     5 * time.Second,
+			maxConsecFailures: 5,
+		})
+		if !slices.Equal(sleepCalls, []time.Duration{500 * time.Millisecond}) {
+			t.Errorf("sleepCalls = %v, want [500ms]", sleepCalls)
+		}
+		if startCalled {
+			t.Errorf("startNext must not be called when sleepFn returns an error")
+		}
+	})
+
+	t.Run("startNext error with active context logs warning and stops", func(t *testing.T) {
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		var sleepCalls []time.Duration
+		keepPortForwardAliveWith(context.Background(), portForwardRestartConfig{
+			waitCurrent: func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") },
+			startNext: func(context.Context) (func() error, error) {
+				return nil, errors.New("bind: address already in use")
+			},
+			sleepFn: func(_ context.Context, d time.Duration) error {
+				sleepCalls = append(sleepCalls, d)
+				return nil
+			},
+			nowFn:             func() time.Time { return now },
+			initialBackoff:    250 * time.Millisecond,
+			maxBackoff:        2 * time.Second,
+			healthyWindow:     5 * time.Second,
+			maxConsecFailures: 5,
+		})
+		restore()
+		_, warnOut := snap()
+		if !slices.Equal(sleepCalls, []time.Duration{250 * time.Millisecond}) {
+			t.Errorf("sleepCalls = %v, want [250ms]", sleepCalls)
+		}
+		if !strings.Contains(warnOut, "failed to restart kubectl port-forward: bind: address already in use") {
+			t.Errorf("expected restart failure warning, got:\n%s", warnOut)
+		}
+	})
+
+	t.Run("startNext error with cancelled context exits quietly", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		keepPortForwardAliveWith(ctx, portForwardRestartConfig{
+			waitCurrent: func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") },
+			startNext: func(context.Context) (func() error, error) {
+				cancel()
+				return nil, context.Canceled
+			},
+			sleepFn:           func(context.Context, time.Duration) error { return nil },
+			nowFn:             func() time.Time { return now },
+			initialBackoff:    250 * time.Millisecond,
+			maxBackoff:        2 * time.Second,
+			healthyWindow:     5 * time.Second,
+			maxConsecFailures: 5,
+		})
+		restore()
+		_, warnOut := snap()
+		if strings.Contains(warnOut, "failed to restart kubectl port-forward") {
+			t.Errorf("cancelled context must not log restart failure warning, got:\n%s", warnOut)
+		}
+	})
 }

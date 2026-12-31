@@ -1946,6 +1946,8 @@ var knownSpecAliasTable = []specAliasDef{
 	{Canonical: "batch", Category: "scheduler", Aliases: []string{"batch"}, Tokens: []string{"batch", "gcp-batch"}},
 	{Canonical: "htcondor", Category: "scheduler", Aliases: []string{"htcondor"}, Tokens: []string{"htcondor", "condor"}},
 	{Canonical: "flux", Category: "scheduler", Aliases: []string{"flux"}, Tokens: []string{"flux"}},
+	// Not "gcs": that is Cloud Storage everywhere in the Toolkit.
+	{Canonical: "ocs", Category: "scheduler", Aliases: []string{"ocs"}, Tokens: []string{"ocs", "open-cluster-scheduler", "gridengine", "grid-engine", "sge", "gridware"}},
 
 	{Canonical: "a3-ultragpu-8g", Category: "hardware", Aliases: []string{"a3-ultragpu-8g", "a3-ultragpu", "a3ultra", "nvidia-h200"}, Tokens: []string{"a3u", "a3-ultra", "a3ultra", "h200", "nvidia-h200", "a3-ultragpu", "a3-ultragpu-8g"}},
 	{Canonical: "a3-megagpu-8g", Category: "hardware", Aliases: []string{"a3-megagpu-8g", "a3-megagpu", "a3mega"}, Tokens: []string{"a3m", "a3-mega", "a3mega", "a3-megagpu", "a3-megagpu-8g"}},
@@ -1976,7 +1978,7 @@ var knownSpecAliasTable = []specAliasDef{
 	{Canonical: "e2", Category: "hardware", Aliases: []string{"e2"}, Tokens: []string{"e2"}},
 	{Canonical: "t2a", Category: "hardware", Aliases: []string{"t2a"}, Tokens: []string{"t2a"}},
 
-	{Canonical: "ml-training", Category: "workload", Aliases: []string{"ml-training"}, Tokens: []string{"training", "train", "ml-training", "pretraining", "pretrain", "finetuning", "fine-tuning", "finetune", "fine-tune", "sft", "rlhf", "lora", "qlora", "dpo", "grpo", "pytorch", "torch", "jax", "nemo", "fsdp", "megatron", "ml"}},
+	{Canonical: "ml-training", Category: "workload", Aliases: []string{"ml-training"}, Tokens: []string{"training", "train", "ml-training", "pretraining", "pretrain", "finetuning", "fine-tuning", "finetune", "fine-tune", "sft", "rlhf", "lora", "qlora", "dpo", "grpo", "rl", "reinforcement", "reinforcement-learning", "ppo", "tunix", "pytorch", "torch", "jax", "nemo", "fsdp", "megatron", "ml"}},
 	{Canonical: "ml-inference", Category: "workload", Aliases: []string{"ml-inference"}, Tokens: []string{"inference", "ml-inference", "serving", "serve", "vllm", "sglang", "tgi", "triton", "nim", "llama", "deepseek", "qwen", "gemma", "mistral", "mixtral"}},
 	{Canonical: "hpc", Category: "workload", Aliases: []string{"hpc"}, Tokens: []string{"hpc", "mpi", "openmpi", "spack", "gromacs", "eda", "cae", "openfoam", "fluent", "starccm"}},
 
@@ -1999,7 +2001,14 @@ var trainingIntentTokens = map[string]bool{
 	"finetune": true, "fine-tune": true, "finetuning": true, "fine-tuning": true,
 	"pretrain": true, "pretraining": true, "sft": true, "rlhf": true,
 	"lora": true, "qlora": true, "dpo": true, "grpo": true,
+	"rl": true, "reinforcement": true, "reinforcement-learning": true, "ppo": true, "tunix": true,
 	"fsdp": true, "megatron": true, "nemo": true,
+}
+
+// rlTokens rank RL blueprints (an "rl" path segment) above the other training blueprints.
+var rlTokens = map[string]bool{
+	"rl": true, "reinforcement": true, "reinforcement-learning": true,
+	"rlhf": true, "grpo": true, "ppo": true, "tunix": true,
 }
 
 var explicitServingTokens = map[string]bool{
@@ -2084,8 +2093,8 @@ func parseSpecQueryFromTokens(rawTokens []string, blueprints []catalog.Blueprint
 	var notices []string
 	prevWasModelFamily := false
 
-	for _, tok := range rawTokens {
-		if explainFillerWords[tok] || (prevWasModelFamily && bareModelVersionPattern.MatchString(tok)) {
+	for i, tok := range rawTokens {
+		if explainFillerWords[tok] || (tok == "learning" && slices.Contains(rawTokens[:i], "reinforcement")) || (prevWasModelFamily && bareModelVersionPattern.MatchString(tok)) {
 			prevWasModelFamily = false
 			continue
 		}
@@ -2746,16 +2755,26 @@ func workloadsWithinFamily(workloads []string, canonical string) bool {
 	return len(workloads) > 0
 }
 
+// pathBonusTokens drops RL tokens from NeMo and Megatron queries. Those frameworks run on GPUs,
+// so they shouldn't rank the TPU RL blueprint first.
+func pathBonusTokens(sp normalizedSpec) []string {
+	tokens := specRawTokens(sp)
+	if !slices.Contains(tokens, "nemo") && !slices.Contains(tokens, "megatron") {
+		return tokens
+	}
+	return slices.DeleteFunc(slices.Clone(tokens), func(tok string) bool { return rlTokens[tok] })
+}
+
 func maxWorkloadOrHardwarePathBonus(bp catalog.BlueprintEntry, sp normalizedSpec, suppressVLLMBoost bool) int {
 	lowerPath := strings.ToLower(bp.Path)
 	best := 0
-	for _, raw := range specRawTokens(sp) {
+	for _, raw := range pathBonusTokens(sp) {
 		lowerRaw := strings.ToLower(raw)
 		if (suppressVLLMBoost && lowerRaw == "vllm") || (sp.Category == "hardware" && slices.Contains(sp.Aliases, lowerRaw)) {
 			continue
 		}
 		b := workloadOrHardwarePathBonus(lowerPath, lowerRaw)
-		if b == 0 && sp.Category == "workload" && !isGenericWorkloadToken(lowerRaw) && matchKeywordSubstring(bp, lowerRaw) {
+		if b == 0 && sp.Category == "workload" && !isGenericWorkloadToken(lowerRaw) && !rlTokens[lowerRaw] && matchKeywordSubstring(bp, lowerRaw) {
 			b = 12
 		}
 		if b > best {
@@ -2766,6 +2785,9 @@ func maxWorkloadOrHardwarePathBonus(bp catalog.BlueprintEntry, sp normalizedSpec
 }
 
 func workloadOrHardwarePathBonus(lowerPath, lowerRaw string) int {
+	if rlTokens[lowerRaw] {
+		lowerRaw = "rl"
+	}
 	if lowerRaw == "" || !containsSegment(lowerPath, lowerRaw) {
 		return 0
 	}
@@ -2813,7 +2835,7 @@ func blueprintTieBreakBonus(bp catalog.BlueprintEntry) int {
 	if !strings.HasSuffix(bp.Path, "-vm.yaml") && !strings.HasSuffix(bp.Path, "-image.yaml") && bp.Scheduler != "none" {
 		bonus += 3
 	}
-	if !strings.HasSuffix(bp.Path, "-advanced.yaml") && !strings.Contains(bp.Path, "-confidential") && !strings.Contains(bp.Path, "-inference-gateway") {
+	if !strings.HasSuffix(bp.Path, "-advanced.yaml") && !strings.Contains(bp.Path, "-confidential") && !strings.Contains(bp.Path, "-inference-gateway") && !strings.Contains(bp.Path, "-rl-") {
 		bonus += 1
 	}
 	return bonus

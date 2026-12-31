@@ -4,6 +4,8 @@
     "a4x-highgpu-4g": "gb200",
     "a4x-highgpu-4g-nolssd": "gb200",
     "a4x-maxgpu-4g-metal": "gb300",
-    "a4x-maxgpu-4g-metal-nolssd": "gb300"
+    "a4x-maxgpu-4g-metal-nolssd": "gb300",
+    "a5x-highgpu-4g-metal": "vr",
+    "a5x-highgpu-4g-metal-nolssd": "vr"
   }
 }

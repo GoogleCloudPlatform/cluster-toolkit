@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"community/goog-gpu-health-recovery/gpu-health-recovery/e2etest/internal/testutil"
@@ -380,6 +381,185 @@ func TestGPUFaultsMergeIntoOneNodeAction(t *testing.T) {
 			if diff := cmp.Diff([]api.TargetEntity{{Kind: api.TargetNode}}, req.Context.Targets); diff != "" {
 				t.Errorf("%s request Context.Targets (-want +got):\n%s", pluginReboot, diff)
 			}
+		})
+	}
+}
+
+type perGPUXIDCase struct {
+	name           string
+	faults         []gpuXIDFault
+	wantAction     string
+	wantCommand    string
+	wantPlugin     string
+	terminal       bool
+	wantVerdicts   []engine.DiagnosisVerdict
+	wantChecksText string
+}
+
+// checkPerGPUXIDJourneyContext verifies that a recovery plugin whose action
+// requires journey context receives each failing XID check and verdict with
+// its GPU entity.
+func checkPerGPUXIDJourneyContext(t *testing.T, h *lifecycleHarness, call string, req *api.RecoveryPluginRequest, wantVerdicts []engine.DiagnosisVerdict) {
+	t.Helper()
+	if req.Journey == nil {
+		t.Fatalf("%s request Journey = nil, want journey context for %s", call, pluginRnR)
+	}
+	var wantDiagnosis []api.DiagnosedEntity
+	var wantFailedChecks []string
+	for _, v := range wantVerdicts {
+		de := api.DiagnosedEntity{Entity: api.Entity{GPU: &api.GPURef{UUID: v.Target.GPU.UUID}}}
+		for _, id := range v.Failures {
+			de.Verdicts = append(de.Verdicts, api.Verdict{ID: id, Category: verdictCategory(t, h.spec, id)})
+			wantFailedChecks = append(wantFailedChecks, id+" "+v.Target.GPU.UUID)
+		}
+		wantDiagnosis = append(wantDiagnosis, de)
+	}
+	if diff := cmp.Diff(wantDiagnosis, req.Journey.Diagnosis); diff != "" {
+		t.Errorf("%s request Journey.Diagnosis (-want +got):\n%s", call, diff)
+	}
+	var gotFailedChecks []string
+	for _, fc := range req.Journey.Failures {
+		gotFailedChecks = append(gotFailedChecks, fc.CheckID+" "+entityName(fc.Entity))
+	}
+	if diff := cmp.Diff(wantFailedChecks, gotFailedChecks); diff != "" {
+		t.Errorf("%s request Journey.Failures entities (-want +got):\n%s", call, diff)
+	}
+}
+
+// checkPerGPUXIDCase runs one per-GPU XID scenario and checks the full report,
+// the GPU verdicts, the customer_message text, the persisted diagnostic run,
+// and the recovery plugin request.
+func checkPerGPUXIDCase(t *testing.T, tc perGPUXIDCase) {
+	t.Helper()
+	hvResp := hvWithGPUXIDs(t, tc.faults...)
+	if err := shippedValidateJSON(t, testutil.CompileSchema(t, shippedResponseSchema), hvResp); err != nil {
+		t.Fatalf("staged per-GPU XID response fails %s: %v", shippedResponseSchema, err)
+	}
+	h := newLifecycleHarness(t, nil, shippedRead(t, shippedEMClean), hvResp)
+	call := fmt.Sprintf("Orchestrator.Run(resume=%q) (%s)", "", tc.name)
+
+	report, err := h.run(t.Context(), "")
+	if err != nil {
+		t.Fatalf("%s unexpected error: %v", call, err)
+	}
+	checkReport(t, h, call, report, tc.wantAction, tc.wantCommand)
+	checkPluginsRan(t, h, call, shippedEM, shippedHV, tc.wantPlugin)
+	checkOpenJourney(t, h, call, true)
+	if report.LatestDiagnosticResult == nil || report.RecoveryGuide == nil {
+		t.Fatalf("%s report missing diagnostic result or recovery guide: %+v", call, report)
+	}
+
+	if diff := cmp.Diff(tc.wantVerdicts, report.LatestDiagnosticResult.Verdicts); diff != "" {
+		t.Errorf("%s report verdicts (-want +got):\n%s", call, diff)
+	}
+	wantMessage := strings.NewReplacer("<checks and targets>", tc.wantChecksText, "<action_id>", tc.wantAction).Replace(resumeMessage)
+	if tc.terminal {
+		wantMessage = strings.ReplaceAll(testutil.TerminalMessage, "<checks and targets>", tc.wantChecksText)
+	}
+	if diff := cmp.Diff(wantMessage, report.RecoveryGuide.CustomerMessage); diff != "" {
+		t.Errorf("%s customer_message (-want +got):\n%s", call, diff)
+	}
+
+	j := testutil.ReadJourney(t, h.journeyDir())
+	if len(j.Diagnostic.Runs) != 1 {
+		t.Fatalf("%s diagnostic_history.json holds %d runs, want 1", call, len(j.Diagnostic.Runs))
+	}
+	if diff := cmp.Diff(tc.wantVerdicts, j.Diagnostic.Runs[0].Result.Verdicts); diff != "" {
+		t.Errorf("%s persisted diagnostic verdicts (-want +got):\n%s", call, diff)
+	}
+
+	req := readRecoveryRequest(t, h.pluginDir, tc.wantPlugin)
+	if diff := cmp.Diff([]api.TargetEntity{{Kind: api.TargetNode}}, req.Context.Targets); diff != "" {
+		t.Errorf("%s request Context.Targets (-want +got):\n%s", tc.wantPlugin, diff)
+	}
+	if tc.wantPlugin == pluginRnR {
+		checkPerGPUXIDJourneyContext(t, h, call, req, tc.wantVerdicts)
+	}
+}
+
+// TestPerGPUXIDReportsVerdictsAndMessage covers XIDs reported on the GPU that
+// logged them (as dsx-hv-plugin emits at health-validation v0.4.0): one GPU,
+// two GPUs with the same XID, two XIDs (one xid_counts and one
+// fatal_xid_counts) on one GPU, and two GPUs where a fatal XID (gpu_xid_142)
+// preempts a rebootable XID (gpu_xid_79) by action priority
+// (spec/config/health_recovery_spec.yaml, verdictMappings and
+// recoveryActionRegistry). Diagnosis must keep per-GPU verdicts with no node
+// verdict, Recovery must pick one NODE action, and customer_message must name
+// each GPU UUID as in spec/schema/examples/summary_report_recovery.json.
+func TestPerGPUXIDReportsVerdictsAndMessage(t *testing.T) {
+	gpus := hvGPUs(t)
+	if len(gpus) < 2 {
+		t.Fatalf("clean HV golden reports %d GPUs, want at least 2", len(gpus))
+	}
+	gpu1, gpu2 := gpus[0], gpus[1]
+
+	tests := []perGPUXIDCase{
+		{
+			name:        "one_gpu",
+			faults:      []gpuXIDFault{{xid: "79", gpus: []string{gpu1}}},
+			wantAction:  testutil.ActionReboot,
+			wantCommand: cmdReboot,
+			wantPlugin:  pluginReboot,
+			wantVerdicts: []engine.DiagnosisVerdict{{
+				Target:   engine.Entity{GPU: &engine.GPURef{UUID: gpu1}},
+				Failures: []string{"gpu_xid_79"},
+			}},
+			wantChecksText: "gpu_xid_79 on GPU (" + gpu1 + ")",
+		},
+		{
+			name:        "two_gpus_same_xid",
+			faults:      []gpuXIDFault{{xid: "79", gpus: []string{gpu1, gpu2}}},
+			wantAction:  testutil.ActionReboot,
+			wantCommand: cmdReboot,
+			wantPlugin:  pluginReboot,
+			wantVerdicts: []engine.DiagnosisVerdict{
+				{Target: engine.Entity{GPU: &engine.GPURef{UUID: gpu1}}, Failures: []string{"gpu_xid_79"}},
+				{Target: engine.Entity{GPU: &engine.GPURef{UUID: gpu2}}, Failures: []string{"gpu_xid_79"}},
+			},
+			wantChecksText: "gpu_xid_79 on GPU (" + gpu1 + "); gpu_xid_79 on GPU (" + gpu2 + ")",
+		},
+		{
+			// Exercises both xid_counts (79) and fatal_xid_counts (144) on one
+			// GPU; Diagnosis sorts the verdict's failures alphabetically.
+			name: "one_gpu_two_xids",
+			faults: []gpuXIDFault{
+				{xid: "79", gpus: []string{gpu1}},
+				{xid: "144", gpus: []string{gpu1}},
+			},
+			wantAction:  testutil.ActionReboot,
+			wantCommand: cmdReboot,
+			wantPlugin:  pluginReboot,
+			wantVerdicts: []engine.DiagnosisVerdict{{
+				Target:   engine.Entity{GPU: &engine.GPURef{UUID: gpu1}},
+				Failures: []string{"gpu_xid_144", "gpu_xid_79"},
+			}},
+			wantChecksText: "gpu_xid_144 and gpu_xid_79 on GPU (" + gpu1 + ")",
+		},
+		{
+			// In the clean golden, gpu_xid_142 appears before gpu_xid_79, so
+			// Diagnosis lists gpu1 before gpu2. gpu_xid_142 starts at
+			// report-faulty-host (priority 2), which outranks reboot-os
+			// (priority 3).
+			name: "two_gpus_different_xids_escalates",
+			faults: []gpuXIDFault{
+				{xid: "142", gpus: []string{gpu1}},
+				{xid: "79", gpus: []string{gpu2}},
+			},
+			wantAction:  testutil.ActionRnR,
+			wantCommand: cmdRnR,
+			wantPlugin:  pluginRnR,
+			terminal:    true,
+			wantVerdicts: []engine.DiagnosisVerdict{
+				{Target: engine.Entity{GPU: &engine.GPURef{UUID: gpu1}}, Failures: []string{"gpu_xid_142"}},
+				{Target: engine.Entity{GPU: &engine.GPURef{UUID: gpu2}}, Failures: []string{"gpu_xid_79"}},
+			},
+			wantChecksText: "gpu_xid_142 on GPU (" + gpu1 + "); gpu_xid_79 on GPU (" + gpu2 + ")",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPerGPUXIDCase(t, tc)
 		})
 	}
 }

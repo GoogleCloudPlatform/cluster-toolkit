@@ -23,7 +23,7 @@ import (
 
 func TestParseVerdictAccepted(t *testing.T) {
 	// Supported schema_version with unknown fields ignored.
-	v, err := parseVerdict([]byte(`{"schema_version":"0.3","catalog_version":"dev","check_results":null,"new_field":{"x":1},"skipped_checks":[{"check_id":"a","skip_reason":"R","skip_detail":"D","extra":true}]}`))
+	v, err := parseVerdict([]byte(`{"schema_version":"0.7","catalog_version":"dev","check_results":null,"new_field":{"x":1},"skipped_checks":[{"check_id":"a","skip_reason":"R","skip_detail":"D","extra":true}]}`))
 	if err != nil {
 		t.Fatalf("parseVerdict() error = %v, want nil", err)
 	}
@@ -35,7 +35,7 @@ func TestParseVerdictAccepted(t *testing.T) {
 func TestParseVerdictNullMessage(t *testing.T) {
 	// A null in a field the plugin reads counts as omitted, so a null entry in
 	// messages reads as "".
-	v, err := parseVerdict([]byte(`{"schema_version":"0.3","check_results":[{"check_id":"a","messages":["x",null,"y"]}]}`))
+	v, err := parseVerdict([]byte(`{"schema_version":"0.7","check_results":[{"check_id":"a","messages":["x",null,"y"]}]}`))
 	if err != nil {
 		t.Fatalf("parseVerdict() error = %v, want nil", err)
 	}
@@ -48,7 +48,7 @@ func TestParseVerdictNonStringCatalogVersion(t *testing.T) {
 	// catalog_version is informational: a non-string value does not
 	// fail the verdict, it just reads as "".
 	for _, cv := range []string{`7`, `null`, `{"x":1}`, `["dev"]`} {
-		v, err := parseVerdict([]byte(`{"schema_version":"0.3","catalog_version":` + cv + `,"check_results":[]}`))
+		v, err := parseVerdict([]byte(`{"schema_version":"0.7","catalog_version":` + cv + `,"check_results":[]}`))
 		if err != nil {
 			t.Errorf("catalog_version %s: parseVerdict() error = %v, want nil", cv, err)
 			continue
@@ -65,17 +65,17 @@ func TestParseVerdictSchemaVersion(t *testing.T) {
 		field string
 		want  string
 	}{
-		{field: `"schema_version":"0.5",`, want: `unsupported schema_version "0.5" (plugin supports "0.3")`},
-		{field: `"schema_version":"0.2",`, want: `unsupported schema_version "0.2" (plugin supports "0.3")`},
-		{field: `"schema_version":"0.4",`, want: `unsupported schema_version "0.4" (plugin supports "0.3")`},
-		{field: `"schema_version":"1.0",`, want: `unsupported schema_version "1.0" (plugin supports "0.3")`},
-		{field: `"schema_version":"0.3.1",`, want: `unsupported schema_version "0.3.1" (plugin supports "0.3")`},
-		{field: `"schema_version":0.3,`, want: `unsupported schema_version 0.3 (plugin supports "0.3")`},
-		{field: `"schema_version":null,`, want: `unsupported schema_version null (plugin supports "0.3")`},
-		{field: ``, want: `unsupported schema_version (missing) (plugin supports "0.3")`},
+		{field: `"schema_version":"0.5",`, want: `unsupported schema_version "0.5" (plugin supports "0.7")`},
+		{field: `"schema_version":"0.3",`, want: `unsupported schema_version "0.3" (plugin supports "0.7")`},
+		{field: `"schema_version":"0.8",`, want: `unsupported schema_version "0.8" (plugin supports "0.7")`},
+		{field: `"schema_version":"1.0",`, want: `unsupported schema_version "1.0" (plugin supports "0.7")`},
+		{field: `"schema_version":"0.7.1",`, want: `unsupported schema_version "0.7.1" (plugin supports "0.7")`},
+		{field: `"schema_version":0.7,`, want: `unsupported schema_version 0.7 (plugin supports "0.7")`},
+		{field: `"schema_version":null,`, want: `unsupported schema_version null (plugin supports "0.7")`},
+		{field: ``, want: `unsupported schema_version (missing) (plugin supports "0.7")`},
 		// Checked before the rest is decoded, so a restructured verdict still
 		// fails fast.
-		{field: `"schema_version":"0.5","check_results":"renamed",`, want: `unsupported schema_version "0.5" (plugin supports "0.3")`},
+		{field: `"schema_version":"0.5","check_results":"renamed",`, want: `unsupported schema_version "0.5" (plugin supports "0.7")`},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			_, err := parseVerdict([]byte(`{` + tc.field + `"catalog_version":"dev"}`))
@@ -95,7 +95,7 @@ func TestParseVerdictNoVerdict(t *testing.T) {
 	for _, stdout := range []string{
 		"",
 		"not json",
-		`{"schema_version":"0.3"`,
+		`{"schema_version":"0.7"`,
 		"null",
 		"[]",
 		"123",
@@ -112,7 +112,7 @@ func TestParseVerdictNoVerdict(t *testing.T) {
 }
 
 func TestParseVerdictMalformed(t *testing.T) {
-	// A verdict with schema_version "0.3" whose fields have the wrong type is
+	// A verdict with schema_version "0.7" whose fields have the wrong type is
 	// a contract break, not a missing verdict: not retried.
 	for _, tc := range []struct {
 		name   string
@@ -136,7 +136,7 @@ func TestParseVerdictMalformed(t *testing.T) {
 		{name: "skipped_checks check_id empty", fields: `"check_results":[{"check_id":"a"}],"skipped_checks":[{"check_id":"b"},{"check_id":""}]`, want: "malformed NodeVerdict: skipped_checks[1] has no check_id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseVerdict([]byte(`{"schema_version":"0.3",` + tc.fields + `}`))
+			_, err := parseVerdict([]byte(`{"schema_version":"0.7",` + tc.fields + `}`))
 			var mv *malformedVerdictError
 			if !errors.As(err, &mv) {
 				t.Fatalf("parseVerdict() error = %v, want a *malformedVerdictError", err)
@@ -156,7 +156,7 @@ func TestVerdictCatalogVersion(t *testing.T) {
 		stdout string
 		want   string
 	}{
-		{stdout: `{"schema_version":"0.3","catalog_version":"dev+70d8418343e6"}`, want: "dev+70d8418343e6"},
+		{stdout: `{"schema_version":"0.7","catalog_version":"v0.4.0-rc.1"}`, want: "v0.4.0-rc.1"},
 		// Preserved on a schema_version mismatch too.
 		{stdout: `{"schema_version":"0.5","catalog_version":"dev"}`, want: "dev"},
 		{stdout: `{"catalog_version":7}`, want: ""},
@@ -181,16 +181,16 @@ func TestParseVerdictSchemaVersionBounded(t *testing.T) {
 		wantPrefix string
 	}{
 		{name: "long string", value: `"` + strings.Repeat("x", 10000) + `"`, wantPrefix: `unsupported schema_version "xxx`},
-		{name: "multi-line string", value: `"0.3\nFAKE"`, wantPrefix: `unsupported schema_version "0.3\nFAKE" (plugin supports "0.3")`},
+		{name: "multi-line string", value: `"0.7\nFAKE"`, wantPrefix: `unsupported schema_version "0.7\nFAKE" (plugin supports "0.7")`},
 		{name: "multi-line object", value: "{\n\"major\": 0,\n\"minor\": 3\n}", wantPrefix: `unsupported schema_version "{\n\"major\": 0,\n\"minor\": 3\n}"`},
 		{name: "long array", value: `[` + strings.Repeat(`1,`, 5000) + `1]`, wantPrefix: `unsupported schema_version "[1,1`},
 		{name: "long number", value: long, wantPrefix: `unsupported schema_version "999`},
-		{name: "short number", value: `0.3`, wantPrefix: `unsupported schema_version 0.3 (plugin supports "0.3")`},
-		{name: "boolean", value: `true`, wantPrefix: `unsupported schema_version true (plugin supports "0.3")`},
+		{name: "short number", value: `0.7`, wantPrefix: `unsupported schema_version 0.7 (plugin supports "0.7")`},
+		{name: "boolean", value: `true`, wantPrefix: `unsupported schema_version true (plugin supports "0.7")`},
 		// Numbers beyond float64 are not retried and stay bounded.
-		{name: "beyond float64", value: `1e309`, wantPrefix: `unsupported schema_version 1e309 (plugin supports "0.3")`},
+		{name: "beyond float64", value: `1e309`, wantPrefix: `unsupported schema_version 1e309 (plugin supports "0.7")`},
 		{name: "1000-digit number", value: strings.Repeat("9", 1000), wantPrefix: `unsupported schema_version "999`},
-		{name: "array beyond float64", value: `[1e309]`, wantPrefix: `unsupported schema_version "[1e309]" (plugin supports "0.3")`},
+		{name: "array beyond float64", value: `[1e309]`, wantPrefix: `unsupported schema_version "[1e309]" (plugin supports "0.7")`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := parseVerdict([]byte(`{"schema_version":` + tc.value + `}`))

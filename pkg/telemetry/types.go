@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -26,6 +26,7 @@ import (
 const (
 	clearcutProdURL         = "https://play.googleapis.com/log"
 	telemetryEndpointEnvVar = "GHPC_TELEMETRY_ENDPOINT"
+	testDataEnvVar          = "GHPC_TEST_DATA"
 	configDirName           = "cluster-toolkit"
 	projectLookupTimeout    = 3 * time.Second
 	projectCacheTTL         = 24 * time.Hour

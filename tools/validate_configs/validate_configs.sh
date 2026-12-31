@@ -17,6 +17,7 @@ set -e -o pipefail
 
 export GHPC_MOCK_MACHINE_CONFIG='{"gpus": {}, "tpus": {}, "cpus": {}}'
 export GHPC_SKIP_BUCKET_CREATION="true"
+export GHPC_TEST_DATA="true"
 
 run_test() {
 	example=$1
@@ -25,6 +26,9 @@ run_test() {
 	else
 		deployment_args=()
 	fi
+	# Optional comma-separated extra vars (name=value,...) for blueprints with
+	# required variables that have no default.
+	extra_vars=${3:-}
 	tmpdir="$(mktemp -d)"
 	exampleFile=$(basename "$example")
 	baseName=${exampleFile%.yaml}
@@ -50,6 +54,9 @@ run_test() {
 	ADDITIONAL_VARS=""
 	if grep -q "^[[:space:]]*authorized_cidr:" "${BP_PATH}"; then
 		ADDITIONAL_VARS=",authorized_cidr=1.2.3.4/32"
+	fi
+	if [ -n "${extra_vars}" ]; then
+		ADDITIONAL_VARS="${ADDITIONAL_VARS},${extra_vars}"
 	fi
 	${GHPC_PATH} create "${BP_PATH}" -l ERROR \
 		--skip-validators="${VALIDATORS_TO_SKIP}" "${deployment_args[@]}" \
@@ -84,13 +91,17 @@ run_test() {
 					exit 1
 				}
 		elif [ ${#pkrdirs[@]} -gt 0 ]; then
-			for pkrdir in "${pkrdirs[@]}"; do
-				packer validate -syntax-only "${pkrdir}" >/dev/null ||
-					{
-						echo "*** ERROR: packer validate failed for ${example}"
-						exit 1
-					}
-			done
+			if [ "${SKIP_PACKER_VALIDATE:-false}" = "true" ]; then
+				echo "Skipping packer validate for ${example} (SKIP_PACKER_VALIDATE=true)."
+			else
+				for pkrdir in "${pkrdirs[@]}"; do
+					packer validate -syntax-only "${pkrdir}" >/dev/null ||
+						{
+							echo "*** ERROR: packer validate failed for ${example}"
+							exit 1
+						}
+				done
+			fi
 		else
 			echo "neither packer nor terraform found in folder ${DEPLOYMENT}/${folder}. Skipping."
 		fi
@@ -130,7 +141,7 @@ check_background() {
 	fi
 }
 
-CONFIGS=$(find examples/ community/examples/ tools/validate_configs/test_configs/ docs/tutorials/ docs/videos/build-your-own-blueprint/ -name "*.yaml" -type f -not -path 'community/examples/agentgateway-gke/*-deployment.yaml' -not -path 'examples/cae/*-deployment.yaml' -not -path 'examples/dws-sample-workloads/*' -not -path 'examples/machine-learning/a3-megagpu-8g/*' -not -path 'examples/machine-learning/a3-ultragpu-8g/*' -not -path 'examples/machine-learning/build-service-images/*' -not -path 'examples/gke-a3-ultragpu/*' -not -path 'examples/gke-consumption-options/*' -not -path 'examples/gke-a4/*' -not -path 'examples/gke-a3-megagpu/*' -not -path 'examples/gke-a3-highgpu/*' -not -path 'examples/machine-learning/a4-highgpu-8g/*' -not -path 'examples/machine-learning/a4x-highgpu-4g/*' -not -path 'examples/machine-learning/a4x-maxgpu-4g-metal/*' -not -path 'community/examples/gke-tpu-v6e/*' -not -path 'community/examples/xpk-n2-filestore/*' -not -path 'examples/gke-a4x/*' -not -path 'examples/science/af3-slurm/*' -not -path 'examples/gke-h4d/*' -not -path 'community/examples/hpc-slinky/*' -not -path 'examples/gke-g4/*' -not -path 'community/examples/slurm-gke/*' -not -path 'examples/hpc-slurm-h4d/*' -not -path 'examples/machine-learning/a3-highgpu-8g/*' -not -path 'examples/machine-learning/tpu7x-standard-4t/*' -not -path 'examples/machine-learning/tpu-v5e-v5p-v6e/*' -not -path 'examples/netapp-volumes.yaml' -not -path 'examples/gke-tpu-7x/*' -not -path 'examples/gke-tpu-v6e/*' -not -path 'examples/gke-a4x-max-bm/*' -not -path 'examples/gke-a5x-bm/*' -not -path 'examples/gke-tpu-v5e/*' -not -path 'examples/gke-g4-confidential/*' -not -path 'examples/gke-tpu-v5p/*' -not -path 'examples/gke-tpu-v4/*' -not -path 'community/examples/fsi/*' -not -path 'community/examples/alphaevolve/*' -not -path 'community/examples/gke-inference-benchmarks/*')
+CONFIGS=$(find examples/ community/examples/ tools/validate_configs/test_configs/ docs/tutorials/ docs/videos/build-your-own-blueprint/ -name "*.yaml" -type f -not -path 'community/examples/agentgateway-gke/*-deployment.yaml' -not -path 'examples/cae/*-deployment.yaml' -not -path 'examples/dws-sample-workloads/*' -not -path 'examples/machine-learning/a3-megagpu-8g/*' -not -path 'examples/machine-learning/a3-ultragpu-8g/*' -not -path 'examples/machine-learning/build-service-images/*' -not -path 'examples/gke-a3-ultragpu/*' -not -path 'examples/gke-consumption-options/*' -not -path 'examples/gke-a4/*' -not -path 'examples/gke-a3-megagpu/*' -not -path 'examples/gke-a3-highgpu/*' -not -path 'examples/machine-learning/a4-highgpu-8g/*' -not -path 'examples/machine-learning/a4x-highgpu-4g/*' -not -path 'examples/machine-learning/a4x-maxgpu-4g-metal/*' -not -path 'community/examples/gke-tpu-v6e/*' -not -path 'community/examples/xpk-n2-filestore/*' -not -path 'examples/gke-a4x/*' -not -path 'examples/science/af3-slurm/*' -not -path 'examples/gke-h4d/*' -not -path 'community/examples/hpc-slinky/*' -not -path 'examples/gke-g4/*' -not -path 'community/examples/slurm-gke/*' -not -path 'examples/hpc-slurm-h4d/*' -not -path 'examples/machine-learning/a3-highgpu-8g/*' -not -path 'examples/machine-learning/tpu7x-standard-4t/*' -not -path 'examples/machine-learning/tpu-v5e-v5p-v6e/*' -not -path 'examples/netapp-volumes.yaml' -not -path 'examples/gke-tpu-7x/*' -not -path 'examples/gke-rl-tpu/*' -not -path 'examples/gke-tpu-v6e/*' -not -path 'examples/gke-a4x-max-bm/*' -not -path 'examples/gke-a5x-bm/*' -not -path 'examples/gke-tpu-v5e/*' -not -path 'examples/gke-g4-confidential/*' -not -path 'examples/gke-tpu-v5p/*' -not -path 'examples/gke-tpu-v4/*' -not -path 'community/examples/fsi/*' -not -path 'community/examples/alphaevolve/*' -not -path 'community/examples/gke-inference-benchmarks/*')
 # Exclude blueprints that use v5 modules.
 declare -A EXCLUDE_EXAMPLE
 EXCLUDE_EXAMPLE["community/examples/agentgateway-gke/agentgateway-gke.yaml"]=
@@ -143,6 +154,8 @@ EXCLUDE_EXAMPLE["community/examples/eda/eda-hybrid-cloud.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/hpc-slurm-google-cloud-dedicated.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/hybrid-slurm-cluster/primary-cluster.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/hybrid-slurm-cluster/burst-cluster.yaml"]=
+# Requires nfs_server_ip and primary_controller_ip; validated explicitly below.
+EXCLUDE_EXAMPLE["community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/eda/eda-gcd-cluster.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/remote-desktop/hpc-slurm-remote-desktop-iap.yaml"]=
 
@@ -170,10 +183,12 @@ while [ "$JNUM" -gt 0 ]; do
 	JNUM=$(jobs | wc -l)
 done
 
+run_test "examples/gke-rl-tpu/gke-rl-tpu.yaml" "examples/gke-rl-tpu/gke-rl-tpu-deployment.yaml" "region=us-central1,zone=us-central1-c"
 run_test "examples/science/af3-slurm/af3-slurm.yaml" "examples/science/af3-slurm/af3-slurm-deployment.yaml"
 run_test "community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/blueprint.yaml" "community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/deployment.yaml"
 
 run_test "examples/cae/cae-slurm.yaml" "examples/cae/cae-slurm-deployment.yaml"
 run_test "community/examples/agentgateway-gke/agentgateway-gke.yaml" "community/examples/agentgateway-gke/agentgateway-gke-deployment.yaml"
+run_test "community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml" "" "nfs_server_ip=10.128.0.2,primary_controller_ip=10.128.0.3"
 
 echo "All configs have been validated successfully (passed)."

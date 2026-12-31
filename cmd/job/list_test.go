@@ -30,7 +30,7 @@ func TestListWorkloadsCmd_Success(t *testing.T) {
 
 	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
 		g := gke.NewGKEOrchestrator()
-		g.SetExecutor(&mockCancelExecutor{}) // Use the mock from cancel_test.go if available
+		g.SetExecutor(&mockJobExecutor{})
 		g.SetKubeClient(&mockKubeClient{namespace: "default"})
 		return g
 	}
@@ -55,7 +55,7 @@ func TestListWorkloadsCmd_InvalidStatus(t *testing.T) {
 
 	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
 		g := gke.NewGKEOrchestrator()
-		g.SetExecutor(&mockCancelExecutor{}) // Use the mock from cancel_test.go if available
+		g.SetExecutor(&mockJobExecutor{})
 		g.SetKubeClient(&mockKubeClient{namespace: "default"})
 		return g
 	}

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import random
+import re
 from typing import Sequence, Dict, Callable, Protocol
 from dataclasses import dataclass
 from google.cloud.devtools import cloudbuild_v1 # pip install google-cloud-build
@@ -21,6 +22,15 @@ from google.cloud.devtools.cloudbuild_v1.types.cloudbuild import Build, ApproveB
 
 Selector = Callable[[Build], bool]
 Status = Build.Status
+SHA_PATTERN = re.compile(r"[0-9a-fA-F]{7,40}")
+
+
+def validate_sha(sha: str, label: str = "--sha") -> str:
+    if not isinstance(sha, str) or not SHA_PATTERN.fullmatch(sha):
+        raise ValueError(
+            f"Invalid {label} {sha!r}: expected a 7- to 40-character hexadecimal git commit SHA."
+        )
+    return sha.lower()
 
 
 @dataclass
@@ -67,10 +77,18 @@ class Babysitter:
         self.ui = ui
         self.cb = cb
         self.project = project
-        self.sha = sha
+        self.sha = validate_sha(sha, label="sha")
         self.selectors = list(selectors)
         self.concurrency = concurrency
         self.retries = retries
+
+    def _matches_sha(self, build: Build) -> bool:
+        commit_sha = (build.substitutions or {}).get("COMMIT_SHA")
+        return (
+            isinstance(commit_sha, str)
+            and bool(SHA_PATTERN.fullmatch(commit_sha))
+            and commit_sha.lower().startswith(self.sha)
+        )
 
     def _get_builds(self) -> Sequence[Build]:
         req = cloudbuild_v1.ListBuildsRequest(
@@ -80,7 +98,7 @@ class Babysitter:
             page_size=1000,
         )
         builds = self.cb.list_builds(req).builds
-        return [b for b in builds if any(s(b) for s in self.selectors)]
+        return [b for b in builds if self._matches_sha(b) and any(s(b) for s in self.selectors)]
 
     def _in_terminal_state(self, bc: BuildAndCount) -> bool:
         if bc.build.status in [Status.STATUS_UNKNOWN, Status.CANCELLED, Status.EXPIRED, Status.SUCCESS]:

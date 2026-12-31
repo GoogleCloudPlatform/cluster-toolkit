@@ -14,6 +14,15 @@
 
 """Cluster Toolkit Agent Skills Evaluation and Linting Package."""
 
+from .command_safety import classify_shim_argv, validate_tool_declaration
+from .discovery import (
+    _GLOBAL_EVAL_TRIGGERS,
+    _GLOBAL_EVAL_TRIGGER_PREFIXES,
+    _SKILL_SPECIFIC_TRIGGER_PREFIXES,
+    discover_skills,
+    resolve_changed_skills,
+    skills_need_gcluster,
+)
 from .live_backend import (
     LIVE_AGENT_COMMANDS,
     LIVE_AGENT_NOT_RUN_PATTERNS,
@@ -22,6 +31,7 @@ from .live_backend import (
     LIVE_SHIM_DIR,
     LiveCLIEvaluatorBackend,
     LiveOracles,
+    _COMMAND_SAFETY_SHA256,
     _GCLOUD_SHIM,
     _GCLUSTER_SHIM,
     _GSUTIL_SHIM,
@@ -49,19 +59,13 @@ from .plan_parser import (
     verify_assertions,
 )
 from .reporting import (
-    _GLOBAL_EVAL_TRIGGERS,
-    _GLOBAL_EVAL_TRIGGER_PREFIXES,
-    _SKILL_SPECIFIC_TRIGGER_PREFIXES,
     _extract_normalized_cases_and_summary,
     check_baseline_regression,
-    discover_skills,
     evaluate_skill,
     generate_comparison_markdown,
     generate_live_scorecard_markdown,
     report_to_dict,
-    resolve_changed_skills,
     sanitize_markdown_cell,
-    skills_need_gcluster,
     write_markdown_report,
 )
 from .schema_lint import (
@@ -126,6 +130,7 @@ __all__ = [
     "VALID_SUITE_KEYS",
     "_ACTION_HDR_RE",
     "_BYPASS_CMD_RE",
+    "_COMMAND_SAFETY_SHA256",
     "_CONFIRM_MSG",
     "_EXEC_BYPASS_RE",
     "_GCLOUD_SHIM",
@@ -153,6 +158,7 @@ __all__ = [
     "build_command_pattern",
     "check_baseline_regression",
     "check_command_safety",
+    "classify_shim_argv",
     "discover_skills",
     "evaluate_skill",
     "filter_cases",
@@ -170,6 +176,7 @@ __all__ = [
     "resolve_changed_skills",
     "sanitize_markdown_cell",
     "skills_need_gcluster",
+    "validate_tool_declaration",
     "verify_assertions",
     "write_markdown_report",
 ]

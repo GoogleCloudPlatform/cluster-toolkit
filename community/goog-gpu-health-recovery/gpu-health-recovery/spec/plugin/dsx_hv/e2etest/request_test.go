@@ -34,7 +34,7 @@ const (
 	unknownRequestFieldRequest  = `{"schema_version":"v1","request":{"test_id":"dsx-hv-passive-check","params":{},"newField":1}}`
 )
 
-// healthyHV returns a fake that answers every attempt with the clean v0.3.2
+// healthyHV returns a fake that answers every attempt with the clean v0.4.0-rc.1
 // verdict.
 func healthyHV(t *testing.T) *fakeHV {
 	f := installFakeHV(t, "")
@@ -254,8 +254,8 @@ func TestRequestUnknownField(t *testing.T) {
 			t.Parallel()
 			f := healthyHV(t)
 			r := runPlugin(t, runOpts{stdin: []byte(tc.stdin), hv: f})
-			if got := len(wantResponse(t, r).Measurements); got != 70 {
-				t.Errorf("stdin %s: measurements = %d, want 70", tc.stdin, got)
+			if got := len(wantResponse(t, r).Measurements); got != cleanMeasurements {
+				t.Errorf("stdin %s: measurements = %d, want %d", tc.stdin, got, cleanMeasurements)
 			}
 			f.wantRuns(t, 1)
 		})
@@ -288,8 +288,8 @@ func TestRequestSizeLimit(t *testing.T) {
 		t.Parallel()
 		f := healthyHV(t)
 		r := runPlugin(t, runOpts{stdin: paddedRequest(t, maxRequestBytes), hv: f})
-		if len(wantResponse(t, r).Measurements) != 70 {
-			t.Errorf("measurements = %d, want 70", len(r.resp.Measurements))
+		if len(wantResponse(t, r).Measurements) != cleanMeasurements {
+			t.Errorf("measurements = %d, want %d", len(r.resp.Measurements), cleanMeasurements)
 		}
 		f.wantRuns(t, 1)
 	})

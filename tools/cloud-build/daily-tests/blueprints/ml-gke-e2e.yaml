@@ -26,6 +26,7 @@ vars:
   authorized_cidr: <your-ip-address>/32
   gcp_public_cidrs_access_enabled: false
   enable_ray_operator: false
+  system_node_pool_machine_type: n2d-standard-4
 
 deployment_groups:
 - group: primary
@@ -70,6 +71,8 @@ deployment_groups:
     source: modules/scheduler/gke-cluster
     use: [network1, workload_service_account]
     settings:
+      system_node_pool_machine_type: $(vars.system_node_pool_machine_type)
+      system_node_pool_zones: $(vars.zones)
       enable_ray_operator: $(vars.enable_ray_operator)
       enable_private_endpoint: false  # Allows for access from authorized public IPs
       gcp_public_cidrs_access_enabled: $(vars.gcp_public_cidrs_access_enabled)

@@ -42,8 +42,10 @@ import (
 
 // Expected substrings in orchestrator error messages.
 const (
-	noOpenJourneyText   = "no open journey to resume"
-	ladderExhaustedText = "recovery ladder exhausted"
+	noOpenJourneyText = "no open journey to resume"
+	// verdictNotInSpecText is in the message of ErrVerdictNotInSpec.
+	verdictNotInSpecText = "the open journey has a verdict that is no longer in the spec (this can happen after a spec update); run without --resume-after-recovery to start a new check"
+	ladderExhaustedText  = "recovery ladder exhausted"
 )
 
 // checkErrorContains checks that the message of err, which call returned,
@@ -224,6 +226,73 @@ func TestResumeWithoutOpenJourneyFails(t *testing.T) {
 	call := fmt.Sprintf("Orchestrator.Run(resume=%q)", testutil.ActionReboot)
 	checkResumeFindsNoJourney(t, h, call)
 	checkOpenJourney(t, h, call, false)
+}
+
+// TestResumeAfterVerdictLeftSpecFails updates the spec between a failed run
+// and its resume, as an upgrade that renames a check does. The open journey
+// failed gpu_xid_79, which the new spec maps under another verdict ID, so the
+// resume cannot pick the tests to rerun. It fails with ErrVerdictNotInSpec,
+// whose message names the verdict and says to run without the flag, and
+// leaves the journey open. A plain run then archives it and starts over.
+func TestResumeAfterVerdictLeftSpecFails(t *testing.T) {
+	const (
+		verdict = "gpu_xid_79"
+		renamed = "gpu_xid_79_renamed"
+	)
+	h := newLifecycleHarness(t, nil, shippedRead(t, shippedEMClean), hvWithXID(t, "79"))
+	mustRecommend(t, h, "", testutil.ActionReboot)
+	found := dirContents(t, h.journeyDir())
+
+	spec := shippedLoadSpec(t)
+	r := slices.IndexFunc(spec.AttributionRules, func(a engine.AttributionRule) bool { return a.Verdict == verdict })
+	m := slices.IndexFunc(spec.VerdictMappings, func(m engine.VerdictMapping) bool { return m.Verdict == verdict })
+	if r < 0 || m < 0 {
+		t.Fatalf("the shipped spec has no attributionRules and verdictMappings entry for %s", verdict)
+	}
+	spec.AttributionRules[r].Verdict = renamed
+	spec.VerdictMappings[m].Verdict = renamed
+	raw, err := yaml.Marshal(spec)
+	if err != nil {
+		t.Fatalf("yaml.Marshal(spec) unexpected error: %v", err)
+	}
+	if h.spec, err = engine.ParseSpec(raw); err != nil {
+		t.Fatalf("engine.ParseSpec(renamed spec) unexpected error: %v", err)
+	}
+
+	h.setBootID(t, "boot-2")
+	h.setResponses(t, shippedRead(t, shippedEMClean), shippedHVResponse(t, shippedHVClean))
+	h.clearPluginCalls(t)
+
+	call := fmt.Sprintf("Orchestrator.Run(attempt=2, resume=%q)", testutil.ActionReboot)
+	report, err := h.run(t.Context(), testutil.ActionReboot)
+	if !errors.Is(err, engine.ErrVerdictNotInSpec) {
+		t.Errorf("%s error = %v, want %v", call, err, engine.ErrVerdictNotInSpec)
+	}
+	checkErrorContains(t, call, err, verdictNotInSpecText, verdict)
+	if report != nil {
+		t.Errorf("%s report = %+v, want nil", call, report)
+	}
+	// Validation fails before Detection, so no plugin runs.
+	checkPluginsRan(t, h, call)
+	checkOpenJourney(t, h, call, true)
+	if diff := cmp.Diff(found, dirContents(t, h.journeyDir())); diff != "" {
+		t.Errorf("%s changed journey/ (-before +after):\n%s", call, diff)
+	}
+
+	fresh := fmt.Sprintf("Orchestrator.Run(resume=%q) after %s", "", call)
+	report, err = h.run(t.Context(), "")
+	if err != nil {
+		t.Fatalf("%s unexpected error: %v", fresh, err)
+	}
+	checkOpenJourney(t, h, fresh, false)
+	archived := h.archived(t)
+	i := slices.Index(archived, report.JourneyID)
+	if len(archived) != 2 || i < 0 {
+		t.Fatalf("%s archived %q, want the journey left open and %s", fresh, archived, report.JourneyID)
+	}
+	if diff := cmp.Diff(found, dirContents(t, h.archiveDir(archived[1-i]))); diff != "" {
+		t.Errorf("%s archive differs from the journey left open (-want +got):\n%s", fresh, diff)
+	}
 }
 
 // TestExhaustedLadderReturnsError loads a spec file through Config.SpecPath,

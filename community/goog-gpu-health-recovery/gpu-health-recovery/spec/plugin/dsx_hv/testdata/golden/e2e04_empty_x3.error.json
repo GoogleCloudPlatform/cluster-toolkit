@@ -6,7 +6,7 @@
     "raw_output": {
       "tool_info": {
         "catalog_version": "",
-        "binary_version": "health-validation v0.3.2-fake (commit 70d8418)"
+        "binary_version": "v0.4.0-fake"
       },
       "node_verdict": null
     }

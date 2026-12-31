@@ -154,9 +154,18 @@ parameters, to configure TKFE.
 1. Follow prompts to enter domain name (DNS hostname) and IP address for the
    service machine.
    - For a production deployment, provide a domain name and static IP
-     address.  If a static IP is needed, follow the on-screen instructions. An
-     SSL certificate will automatically be obtained via
-     [LetsEncrypt](https://letsencrypt.org/) to secure the web application.
+     address.  If a static IP is needed, follow the on-screen instructions. A
+     TLS certificate will automatically be requested via
+     [LetsEncrypt](https://letsencrypt.org/) and HTTPS settings
+     (`OFE_HTTPS_ENABLED=1`) will be enabled once certificate setup succeeds.
+     If DNS is configured after initial deployment, ensure
+     `server_name <hostname>;` is present in
+     `/opt/gcluster/cluster-toolkit/community/front-end/ofe/website/nginx.conf`,
+     run
+     `sudo /usr/bin/certbot --nginx --nginx-server-root=/opt/gcluster/cluster-toolkit/community/front-end/ofe/website -d <hostname>`,
+     append `,OFE_HTTPS_ENABLED=1` to the `environment=` line in
+     `/etc/supervisord.d/gcluster.ini`, and run
+     `sudo supervisorctl reread && sudo supervisorctl update`.
    - For dev and testing purposes, the domain name and static IP address and
      domain name can be left blank. The system can still be successfully
      deployed and run with an ephemeral IP address, however OAuth2-based login
@@ -169,8 +178,16 @@ parameters, to configure TKFE.
    the GCP project specified earlier being used to deploy TKFE.  This service
    account may not be needed if using an existing one, or using multiple
    projects (see [advanced admin guide](AdvancedAdmin.md) for details).
-   - If selected, a credential file, `credential.json`. will be created in the
-     directory that needs to be registered in the FrontEnd (see below).
+   - If selected, a credential file, `credential.json` (or the path set in
+     `CREDENTIAL_FILE`), will be created and needs to be registered in the
+     FrontEnd (see below). In `tarball` deployment mode, `deploy.sh` packages
+     tracked repository files (including uncommitted edits to tracked files)
+     using `git archive`, so untracked local files such as `credential.json`
+     and `config.yaml` are excluded automatically. Note that both
+     `webserver/config` and `webserver/deployment.tar.gz` remain
+     Terraform-managed bucket objects, so re-running `deploy.sh` or
+     `terraform apply` against an already-initialized VM recreates them until
+     the next VM reboot or manual removal with `gcloud storage rm`.
 1. Confirm the parameters are correct when prompted and the deployment can
    proceed.
    - If confirmed, the VM instance will be created.  This can take a few
@@ -786,6 +803,101 @@ was defined but never started, has none, so it is not migrated. A
 filesystem's blueprint would also still lack the state backend, and starting
 it would keep its state on the service machine's disk. Delete such a resource
 in the portal and create it again.
+
+### Migrating an existing TKFE deployment to per-cluster C2 topics and scoped IAM
+
+Deployments created before per-cluster C2 command topics and IAM-conditioned
+control-bucket access remain on the legacy shared `<deployment>` Pub/Sub topic
+and broad service-account bindings until migrated. Because TKFE has no in-place
+upgrade command, copying only the web application code and bucket files leaves
+existing clusters on the legacy topic, broad service-account roles, and
+root-owned application installs. To complete the
+security upgrade on an existing deployment:
+
+1. Apply the updated FrontEnd Terraform (`community/front-end/ofe/tf`)
+   **before** restarting the updated web application. Note that because
+   `tf/main.tf` removes `module "pubsub"`, this destroys any Terraform-managed
+   legacy `<deployment>` or `<deployment>-c2resp` topic immediately
+   (disconnecting unmigrated clusters until Step 4).
+2. If upgrading without running Terraform or if an out-of-band legacy
+   `<deployment>` or `<deployment>-c2resp` topic still exists, delete it along
+   with its publisher bindings; TKFE logs a `CRITICAL` warning on startup while
+   either legacy topic still exists.
+3. Revoke any legacy unconditional `roles/storage.objectAdmin` /
+   `roles/storage.objectViewer` bindings on the control bucket for pre-existing
+   cluster service accounts and remove legacy project-level
+   `storage.objectAdmin`, `iam.serviceAccountUser`, `compute.securityAdmin`,
+   `compute.networkAdmin`, `artifactregistry.admin`,
+   `secretmanager.secretAccessor`, `pubsub.admin`, `iam.serviceAccountAdmin`,
+   and `resourcemanager.projectIamAdmin` grants from old cluster controller
+   service accounts.
+4. Recreate existing clusters (recommended), or reconfigure each cluster, then
+   refresh the controller and any existing login VMs in place (rebooting alone
+   skips custom startup scripts once `/slurm/slurm_configured_do_not_remove`
+   exists, and in-place updates can preserve existing boot disks):
+   - On the controller VM (refreshes `/usr/local/etc/ghpcfe_c2.yaml` and reloads
+     `ghpcfe_c2.service`):
+     `sudo bash -c 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && gcloud storage cp gs://<control-bucket>/clusters/<cluster_id>/bootstrap_controller.sh "$d/" && bash "$d/bootstrap_controller.sh"'`
+   - On any existing login VMs:
+     `sudo bash -c 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && gcloud storage cp gs://<control-bucket>/clusters/<cluster_id>/bootstrap_login.sh "$d/" && bash "$d/bootstrap_login.sh"'`
+   - On the controller VM, power down any existing static or running compute
+     nodes (`sudo scontrol update nodename=<compute-nodes> state=power_down_force`)
+     so `slurm-gcp` recreates them from the updated instance template. That way
+   the updated `hpc_login_service_account` (`devstorage.read_only` on login and
+   compute nodes), SA-scoped `iam.serviceAccountUser`, conditioned
+   control-bucket bindings, compute-node Enroot credentials, unprivileged
+   `ghpcfe-install` application/Spack installs, and per-cluster
+   command/response topics all take effect. See
+   [ClusterCommandControl.md](ClusterCommandControl.md) for details.
+
+### Updating the C2 callback schema on an existing deployment
+
+If upgrading an existing TKFE deployment from an earlier release that stored
+serialized C2 response callbacks in `ghpcfe_c2callback`:
+
+1. Wait for any in-progress cluster syncs, application installs, or jobs to
+   finish so pending callback entries are drained.
+2. From a sudo-capable admin shell on the service machine, stop the web
+   application **before** updating `/opt/gcluster/cluster-toolkit` on disk
+   (uvicorn runs with `--reload`), update the checkout while preserving the
+   host's `server_name` and TLS blocks in `website/nginx.conf` (and ensuring
+   `proxy_temp_path /opt/gcluster/run/proxy_temp;` is set), apply the schema
+   migration as the `gcluster` user, and start the services again:
+
+   ```shell
+   sudo supervisorctl stop 'gcluster-uvicorn-background:*'
+   # Update /opt/gcluster/cluster-toolkit here (preserving website/nginx.conf
+   # server_name/TLS settings and setting proxy_temp_path /opt/gcluster/run/proxy_temp;).
+   sudo -u gcluster bash -c '
+     cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
+     umask 077 &&
+     /opt/gcluster/django-env/bin/python3 manage.py makemigrations ghpcfe --noinput &&
+     /opt/gcluster/django-env/bin/python3 manage.py migrate --noinput
+   '
+   sudo systemctl restart gcluster.service
+   sudo supervisorctl start 'gcluster-uvicorn-background:*'
+   ```
+
+3. Upload the updated `infrastructure_files/gcs_bucket/` tree to the control
+   bucket (`config.server.gcs_bucket` in `configuration.yaml`) **without**
+   `--delete-unmatched-destination-objects` (which would delete live
+   `clusters/<cluster_id>/` objects):
+
+   ```shell
+   gcloud storage rsync --recursive \
+     --exclude='(^|.*/)(__pycache__/.*|\.DS_Store)$' \
+     /opt/gcluster/cluster-toolkit/community/front-end/ofe/infrastructure_files/gcs_bucket \
+     "gs://<gcs_bucket>"
+   ```
+
+   Then run **Sync Cluster** on existing clusters so updated controller files
+   take effect, and reconfigure (via **Edit Cluster**) or recreate existing
+   clusters so re-rendered `clusters/<cluster_id>/bootstrap_*.sh` scripts are
+   uploaded for future autoscaled compute nodes.
+
+Any pre-existing `C2Callback` rows left in the database are migrated with empty
+callback metadata; delayed replies matching those rows are logged and skipped
+without interrupting the service.
 
 ### Reverting to an older TKFE release
 

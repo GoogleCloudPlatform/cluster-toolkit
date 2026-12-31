@@ -177,7 +177,7 @@ func validateAndApplyConfig(tempFileName, targetFile string) error {
 		return fmt.Errorf("failed to read temp file: %w", err)
 	}
 
-	var tempConfig Context
+	var tempConfig cliContext
 	trimmedData := strings.TrimSpace(string(tempFileData))
 	if trimmedData == "" {
 		tempFileData = []byte("{}")
@@ -193,9 +193,10 @@ func validateAndApplyConfig(tempFileName, targetFile string) error {
 		}
 	}
 
-	if err := os.WriteFile(targetFile, tempFileData, 0644); err != nil {
+	if err := os.WriteFile(targetFile, tempFileData, 0600); err != nil {
 		return fmt.Errorf("failed to save config file: %w", err)
 	}
+	_ = os.Chmod(targetFile, 0600)
 	reportTelemetryProjectID(tempConfig.ProjectID)
 
 	if tempConfig.ProjectID == "" || tempConfig.ClusterName == "" || tempConfig.Location == "" {
@@ -209,13 +210,13 @@ func openInSystemEditor() error {
 		return fmt.Errorf("cannot open editor in a non-interactive terminal")
 	}
 
-	configFile, err := contextFilePath()
+	configFile, err := gclusterStateFilePath(contextFileName)
 	if err != nil {
 		return err
 	}
 
 	if _, err := os.Stat(configFile); os.IsNotExist(err) {
-		if err := saveContext(Context{}); err != nil {
+		if err := saveContext(cliContext{}); err != nil {
 			return err
 		}
 	}
@@ -254,7 +255,7 @@ var configShowCmd = &cobra.Command{
 			return err
 		}
 		reportTelemetryProjectID(ctx.ProjectID)
-		configFile, err := contextFilePath()
+		configFile, err := gclusterStateFilePath(contextFileName)
 		if err != nil {
 			return err
 		}
@@ -278,7 +279,7 @@ var configUnsetCmd = &cobra.Command{
 		switch key {
 		case "project", "cluster", "location":
 		case "all":
-			if err := saveContext(Context{}); err != nil {
+			if err := saveContext(cliContext{}); err != nil {
 				return err
 			}
 			reportTelemetryProjectID("")

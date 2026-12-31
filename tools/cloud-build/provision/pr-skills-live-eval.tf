@@ -41,7 +41,7 @@ locals {
     "tools/catalog-gen/**",
     "tools/run_eval.py",
     "tools/skills_eval/**",
-    "tools/tests/test_run_eval.py",
+    "tools/tests/skills_eval/**",
     "tools/validate_readme_snippets.py",
     "tools/cloud-build/pr-skills-live-eval.yaml",
     "tools/cloud-build/images/test-runner/**",

@@ -17,8 +17,10 @@
 
 import logging
 import json
+import shlex
 import shutil
 import subprocess
+from django.core.exceptions import ValidationError
 from retry import retry
 
 from . import utils
@@ -57,8 +59,7 @@ class WorkbenchInfo:
         if not creds:
             # pull from DB
             creds = self.workbench.cloud_credential.detail
-        with credfile.open("w") as fp:
-            fp.write(creds)
+        utils.write_credentials_file(credfile, creds)
 
     def start(self):
         try:
@@ -242,11 +243,11 @@ ln -sf /mnt/slurm_configs/slurm.conf /etc/slurm/slurm.conf
         with startup_script.open("w") as f:
             f.write(
                 f"""#!/bin/bash
-echo "starting startup script at `date`" | tee -a /tmp/startup.log
+echo "starting startup script at `date`" | tee -a /var/log/ofe-startup.log
 {startup_script_vars}
-echo "oslogin user resolved to: ${{OSLOGIN_USER}}" | tee -a /tmp/startup.log
+echo "oslogin user resolved to: ${{OSLOGIN_USER}}" | tee -a /var/log/ofe-startup.log
 
-echo "Setting up storage" | tee -a /tmp/startup.log
+echo "Setting up storage" | tee -a /var/log/ofe-startup.log
 apt-get -y update && apt-get install -y nfs-common
 
 {slurm_config_segment}
@@ -282,28 +283,25 @@ EOF
                         f"{home_base}/"
                         + mp.mount_path.strip("/").replace("/", "_")
                     )
-                    f.write("mkdir -p " + mp.mount_path + "\n")
+                    quoted_mount_path = shlex.quote(mp.mount_path)
+                    quoted_link_name = shlex.quote(link_name)
+                    f.write(f"mkdir -p {quoted_mount_path}\n")
                     f.write(
                         "mount "
-                        + mp.export.filesystem.hostname_or_ip
-                        + ":"
-                        + mp.export.export_name
-                        + " "
-                        + mp.mount_path
-                        + "\n"
+                        + shlex.quote(
+                            f"{mp.export.filesystem.hostname_or_ip}:{mp.export.export_name}"
+                        )
+                        + f" {quoted_mount_path}\n"
                     )
-                    f.write("chmod 777 " + mp.mount_path + "\n")
-                    f.write(f"ln -sfn {mp.mount_path} {link_name}\n")
+                    f.write(f"chmod 1777 {quoted_mount_path}\n")
+                    f.write(f"ln -sfn {quoted_mount_path} {quoted_link_name}\n")
+                    warning_line = (
+                        f"{mp.export.filesystem.hostname_or_ip}:{mp.export.export_name}"
+                        f" is mounted at {mp.mount_path}"
+                    )
                     f.write(
-                        'echo "'
-                        + mp.export.filesystem.hostname_or_ip
-                        + ":"
-                        + mp.export.export_name
-                        + " is mounted at "
-                        + mp.mount_path
-                        + '" >> '
-                        + home_base
-                        + "/DATA_LOSS_WARNING.txt\n"
+                        f"printf '%s\\n' {shlex.quote(warning_line)} >> "
+                        f"{home_base}/DATA_LOSS_WARNING.txt\n"
                     )
 
             logger.debug("Writing workbench startup script")
@@ -316,7 +314,6 @@ EOF
                 encoding="utf-8",
             ) as infile:
                 for line in infile:
-                    print(line)
                     f.write(line)
 
                 f.write("\n")
@@ -381,9 +378,9 @@ wb_startup_script_bucket = "{self.config["server"]["gcs_bucket"]}"
             )
         except subprocess.CalledProcessError as cpe:
             if cpe.stdout:
-                print(cpe.stdout.decode("utf-8"))
+                logger.info("TF stdout:\n%s\n", cpe.stdout.decode("utf-8"))
             if cpe.stderr:
-                print(cpe.stderr.decode("utf-8"))
+                logger.info("TF stderr:\n%s\n", cpe.stderr.decode("utf-8"))
             self.workbench.status = "e"
             self.workbench.save()
             raise
@@ -528,5 +525,16 @@ wb_startup_script_bucket = "{self.config["server"]["gcs_bucket"]}"
             raise ValueError("Got empty URI")
 
         logger.info("Got workbench_uri: %s", wb_uri)
+        try:
+            self.workbench._meta.get_field("proxy_uri").run_validators(wb_uri)
+        except ValidationError:
+            logger.error(
+                "Invalid workbench proxy_uri %r for workbench %s",
+                wb_uri,
+                self.workbench.name,
+            )
+            self.workbench.status = "e"
+            self.workbench.save()
+            raise
         self.workbench.proxy_uri = wb_uri
         self.workbench.save()

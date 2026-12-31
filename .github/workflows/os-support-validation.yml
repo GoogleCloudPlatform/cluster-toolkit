@@ -88,6 +88,7 @@ jobs:
     - name: Verify Deployment Creation & Terraform Validation
       env:
         GHPC_MOCK_MACHINE_CONFIG: '{"gpus": {}, "tpus": {}, "cpus": {}}'
+        GHPC_TEST_DATA: "true"
       run: |
         # Offline validation: cloud-dependent validators are skipped to avoid indefinite
         # network retries against unauthenticated GCP endpoints. Offline semantic validators remain active.

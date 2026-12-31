@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -66,9 +67,9 @@ func defaultOptions(opts Options) Options {
 }
 
 // Run executes the dsx-hv-plugin plugin lifecycle: validates the request from
-// stdin, resolves the plugin config and health-validation binary, runs
-// health-validation with retries, and writes one response envelope to stdout:
-// a response body (exit 0) or an error body (exit 1).
+// stdin, resolves the plugin config, the health-validation binary and the
+// check config, runs health-validation with retries, and writes one response
+// envelope to stdout: a response body (exit 0) or an error body (exit 1).
 func Run(ctx context.Context, opts Options) int {
 	opts = defaultOptions(opts)
 	stdout, stderr := opts.Stdout, opts.Stderr
@@ -102,9 +103,14 @@ func Run(ctx context.Context, opts Options) int {
 	if err := verifyHealthValidationBinary(hvPath); err != nil {
 		return emitError(stdout, stderr, err.Error())
 	}
+	// The check config sits next to the plugin config.
+	checkConfigPath := filepath.Join(filepath.Dir(configPath), checkConfigName)
+	if err := verifyCheckConfig(checkConfigPath); err != nil {
+		return emitError(stdout, stderr, err.Error())
+	}
 
 	binaryVersion := readBinaryVersion(ctx, opts.runner, hvPath, stderr)
-	resp, pluginErr := runAttempts(ctx, opts.runner, opts.sleep, hvPath, opts.PluginVersion, binaryVersion, stderr)
+	resp, pluginErr := runAttempts(ctx, opts.runner, opts.sleep, hvPath, checkConfigPath, opts.PluginVersion, binaryVersion, stderr)
 	if pluginErr != nil {
 		return writeError(stdout, stderr, pluginErr)
 	}

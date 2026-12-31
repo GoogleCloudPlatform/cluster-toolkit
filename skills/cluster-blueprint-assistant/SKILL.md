@@ -25,14 +25,6 @@ metadata:
   status: experimental
   domain: blueprints
 allowed-tools: Bash(make) Bash(./gcluster explain:*) Bash(./gcluster expand:*) Bash(./gcluster create:*) Bash(gcluster explain:*) Bash(gcluster expand:*) Bash(gcluster create:*) Bash(gcloud container ai profiles list:*) Bash(gcloud container ai profiles models list:*) Bash(gcloud container ai profiles benchmarks list:*)
-allowed_read_only_commands:
-  - "make"
-  - "./gcluster explain"
-  - "./gcluster expand"
-  - "./gcluster create"
-  - "gcluster explain"
-  - "gcluster expand"
-  - "gcluster create"
 ---
 
 # Cluster Toolkit Blueprint Assistant

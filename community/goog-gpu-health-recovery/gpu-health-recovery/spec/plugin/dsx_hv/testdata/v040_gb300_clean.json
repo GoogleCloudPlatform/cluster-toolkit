@@ -1,0 +1,3762 @@
+{
+  "schema_version": "0.7",
+  "catalog_version": "v0.4.0-rc.1",
+  "timestamp": "2026-12-05T00:10:08.467294153Z",
+  "node_id": "test-node",
+  "trace_id": "00000000-0000-4000-8000-000000001000",
+  "severity_by_domain": {
+    "cpu": "PASS",
+    "gpu": "PASS",
+    "infiniband": "PASS",
+    "node": "PASS",
+    "nvlink": "PASS",
+    "xid": "PASS"
+  },
+  "check_results": [
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "online_cpu_count": 144,
+        "possible_cpu_count": 144
+      },
+      "check_id": "cpu_count",
+      "span_id": "00000000-0000-4000-8000-000000001001",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "cpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_count": 4
+      },
+      "thresholds": {
+        "expected_gpu_count": {
+          "value": 4,
+          "original_value": 4,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_count",
+      "span_id": "00000000-0000-4000-8000-000000001002",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "node",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "average_power_draw_w": 251.371,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001"
+      },
+      "thresholds": {
+        "max_power_w": {
+          "value": 1500,
+          "original_value": 1500,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_power_w": {
+          "value": 65,
+          "original_value": 65,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_average_power_draw",
+      "span_id": "00000000-0000-4000-8000-000000001003",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "average_power_draw_w": 243.614,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002"
+      },
+      "thresholds": {
+        "max_power_w": {
+          "value": 1500,
+          "original_value": 1500,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_power_w": {
+          "value": 65,
+          "original_value": 65,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_average_power_draw",
+      "span_id": "00000000-0000-4000-8000-000000001004",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "average_power_draw_w": 243.141,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003"
+      },
+      "thresholds": {
+        "max_power_w": {
+          "value": 1500,
+          "original_value": 1500,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_power_w": {
+          "value": 65,
+          "original_value": 65,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_average_power_draw",
+      "span_id": "00000000-0000-4000-8000-000000001005",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "average_power_draw_w": 251.634,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004"
+      },
+      "thresholds": {
+        "max_power_w": {
+          "value": 1500,
+          "original_value": 1500,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_power_w": {
+          "value": 65,
+          "original_value": 65,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_average_power_draw",
+      "span_id": "00000000-0000-4000-8000-000000001006",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "compute_process_cmdlines": "",
+        "compute_process_count": 0,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001"
+      },
+      "check_id": "gpu_compute_apps",
+      "span_id": "00000000-0000-4000-8000-000000001007",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "compute_process_cmdlines": "",
+        "compute_process_count": 0,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002"
+      },
+      "check_id": "gpu_compute_apps",
+      "span_id": "00000000-0000-4000-8000-000000001008",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "compute_process_cmdlines": "",
+        "compute_process_count": 0,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003"
+      },
+      "check_id": "gpu_compute_apps",
+      "span_id": "00000000-0000-4000-8000-000000001009",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "compute_process_cmdlines": "",
+        "compute_process_count": 0,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004"
+      },
+      "check_id": "gpu_compute_apps",
+      "span_id": "00000000-0000-4000-8000-000000001010",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "gpu_pstate": 0
+      },
+      "thresholds": {
+        "max_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_performance_state",
+      "span_id": "00000000-0000-4000-8000-000000001011",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002",
+        "gpu_pstate": 0
+      },
+      "thresholds": {
+        "max_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_performance_state",
+      "span_id": "00000000-0000-4000-8000-000000001012",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "gpu_pstate": 0
+      },
+      "thresholds": {
+        "max_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_performance_state",
+      "span_id": "00000000-0000-4000-8000-000000001013",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "gpu_pstate": 0
+      },
+      "thresholds": {
+        "max_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_performance_pstate": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_performance_state",
+      "span_id": "00000000-0000-4000-8000-000000001014",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "enforced_power_limit_w": 1400,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "power_limit_w": 1400
+      },
+      "thresholds": {
+        "expected_power_limit_w": {
+          "value": 1400,
+          "original_value": 1400,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_power_limit",
+      "span_id": "00000000-0000-4000-8000-000000001015",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "enforced_power_limit_w": 1400,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002",
+        "power_limit_w": 1400
+      },
+      "thresholds": {
+        "expected_power_limit_w": {
+          "value": 1400,
+          "original_value": 1400,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_power_limit",
+      "span_id": "00000000-0000-4000-8000-000000001016",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "enforced_power_limit_w": 1400,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "power_limit_w": 1400
+      },
+      "thresholds": {
+        "expected_power_limit_w": {
+          "value": 1400,
+          "original_value": 1400,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_power_limit",
+      "span_id": "00000000-0000-4000-8000-000000001017",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "enforced_power_limit_w": 1400,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "power_limit_w": 1400
+      },
+      "thresholds": {
+        "expected_power_limit_w": {
+          "value": 1400,
+          "original_value": 1400,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_power_limit",
+      "span_id": "00000000-0000-4000-8000-000000001018",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "hw_power_brake_slowdown": false,
+        "hw_slowdown": false,
+        "hw_thermal_slowdown": false
+      },
+      "check_id": "gpu_sensor_throttle",
+      "span_id": "00000000-0000-4000-8000-000000001019",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002",
+        "hw_power_brake_slowdown": false,
+        "hw_slowdown": false,
+        "hw_thermal_slowdown": false
+      },
+      "check_id": "gpu_sensor_throttle",
+      "span_id": "00000000-0000-4000-8000-000000001020",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "hw_power_brake_slowdown": false,
+        "hw_slowdown": false,
+        "hw_thermal_slowdown": false
+      },
+      "check_id": "gpu_sensor_throttle",
+      "span_id": "00000000-0000-4000-8000-000000001021",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "hw_power_brake_slowdown": false,
+        "hw_slowdown": false,
+        "hw_thermal_slowdown": false
+      },
+      "check_id": "gpu_sensor_throttle",
+      "span_id": "00000000-0000-4000-8000-000000001022",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "gpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_100",
+      "span_id": "00000000-0000-4000-8000-000000001023",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_101",
+      "span_id": "00000000-0000-4000-8000-000000001024",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_102",
+      "span_id": "00000000-0000-4000-8000-000000001025",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_103",
+      "span_id": "00000000-0000-4000-8000-000000001026",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_104",
+      "span_id": "00000000-0000-4000-8000-000000001027",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_105",
+      "span_id": "00000000-0000-4000-8000-000000001028",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_109",
+      "span_id": "00000000-0000-4000-8000-000000001029",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_11",
+      "span_id": "00000000-0000-4000-8000-000000001030",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_110",
+      "span_id": "00000000-0000-4000-8000-000000001031",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_119",
+      "span_id": "00000000-0000-4000-8000-000000001032",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_120",
+      "span_id": "00000000-0000-4000-8000-000000001033",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_126",
+      "span_id": "00000000-0000-4000-8000-000000001034",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_127",
+      "span_id": "00000000-0000-4000-8000-000000001035",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_128",
+      "span_id": "00000000-0000-4000-8000-000000001036",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_129",
+      "span_id": "00000000-0000-4000-8000-000000001037",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_13",
+      "span_id": "00000000-0000-4000-8000-000000001038",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_130",
+      "span_id": "00000000-0000-4000-8000-000000001039",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_131",
+      "span_id": "00000000-0000-4000-8000-000000001040",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_132",
+      "span_id": "00000000-0000-4000-8000-000000001041",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_133",
+      "span_id": "00000000-0000-4000-8000-000000001042",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_134",
+      "span_id": "00000000-0000-4000-8000-000000001043",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_135",
+      "span_id": "00000000-0000-4000-8000-000000001044",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_139",
+      "span_id": "00000000-0000-4000-8000-000000001045",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_140",
+      "span_id": "00000000-0000-4000-8000-000000001046",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_142",
+      "span_id": "00000000-0000-4000-8000-000000001047",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_143",
+      "span_id": "00000000-0000-4000-8000-000000001048",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "fatal_xid_counts": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_144",
+      "span_id": "00000000-0000-4000-8000-000000001049",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "fatal_xid_counts": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_145",
+      "span_id": "00000000-0000-4000-8000-000000001050",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "fatal_xid_counts": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_146",
+      "span_id": "00000000-0000-4000-8000-000000001051",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "fatal_xid_counts": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_147",
+      "span_id": "00000000-0000-4000-8000-000000001052",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "fatal_xid_counts": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_148",
+      "span_id": "00000000-0000-4000-8000-000000001053",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "fatal_xid_counts": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149",
+      "span_id": "00000000-0000-4000-8000-000000001054",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_1",
+      "span_id": "00000000-0000-4000-8000-000000001055",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_10",
+      "span_id": "00000000-0000-4000-8000-000000001056",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_11",
+      "span_id": "00000000-0000-4000-8000-000000001057",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_12",
+      "span_id": "00000000-0000-4000-8000-000000001058",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_15",
+      "span_id": "00000000-0000-4000-8000-000000001059",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_16",
+      "span_id": "00000000-0000-4000-8000-000000001060",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_2",
+      "span_id": "00000000-0000-4000-8000-000000001061",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_20",
+      "span_id": "00000000-0000-4000-8000-000000001062",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_21",
+      "span_id": "00000000-0000-4000-8000-000000001063",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_22",
+      "span_id": "00000000-0000-4000-8000-000000001064",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_23",
+      "span_id": "00000000-0000-4000-8000-000000001065",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_24",
+      "span_id": "00000000-0000-4000-8000-000000001066",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_25",
+      "span_id": "00000000-0000-4000-8000-000000001067",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_26",
+      "span_id": "00000000-0000-4000-8000-000000001068",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_28",
+      "span_id": "00000000-0000-4000-8000-000000001069",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_2a",
+      "span_id": "00000000-0000-4000-8000-000000001070",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_2b",
+      "span_id": "00000000-0000-4000-8000-000000001071",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_4",
+      "span_id": "00000000-0000-4000-8000-000000001072",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_a",
+      "span_id": "00000000-0000-4000-8000-000000001073",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "sub_xid_code_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_149_f",
+      "span_id": "00000000-0000-4000-8000-000000001074",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "fatal_xid_counts": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "fatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "nonfatal_occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_150",
+      "span_id": "00000000-0000-4000-8000-000000001075",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_151",
+      "span_id": "00000000-0000-4000-8000-000000001076",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "recovery_action_counts": {}
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_154",
+      "span_id": "00000000-0000-4000-8000-000000001077",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_155",
+      "span_id": "00000000-0000-4000-8000-000000001078",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_156",
+      "span_id": "00000000-0000-4000-8000-000000001079",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_158",
+      "span_id": "00000000-0000-4000-8000-000000001080",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_159",
+      "span_id": "00000000-0000-4000-8000-000000001081",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_25",
+      "span_id": "00000000-0000-4000-8000-000000001082",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_31",
+      "span_id": "00000000-0000-4000-8000-000000001083",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_32",
+      "span_id": "00000000-0000-4000-8000-000000001084",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_39",
+      "span_id": "00000000-0000-4000-8000-000000001085",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_40",
+      "span_id": "00000000-0000-4000-8000-000000001086",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_41",
+      "span_id": "00000000-0000-4000-8000-000000001087",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_45",
+      "span_id": "00000000-0000-4000-8000-000000001088",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_46",
+      "span_id": "00000000-0000-4000-8000-000000001089",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_48",
+      "span_id": "00000000-0000-4000-8000-000000001090",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_60",
+      "span_id": "00000000-0000-4000-8000-000000001091",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_62",
+      "span_id": "00000000-0000-4000-8000-000000001092",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_64",
+      "span_id": "00000000-0000-4000-8000-000000001093",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_68",
+      "span_id": "00000000-0000-4000-8000-000000001094",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_69",
+      "span_id": "00000000-0000-4000-8000-000000001095",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_70",
+      "span_id": "00000000-0000-4000-8000-000000001096",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_71",
+      "span_id": "00000000-0000-4000-8000-000000001097",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_72",
+      "span_id": "00000000-0000-4000-8000-000000001098",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_75",
+      "span_id": "00000000-0000-4000-8000-000000001099",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_76",
+      "span_id": "00000000-0000-4000-8000-000000001100",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_77",
+      "span_id": "00000000-0000-4000-8000-000000001101",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_78",
+      "span_id": "00000000-0000-4000-8000-000000001102",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_79",
+      "span_id": "00000000-0000-4000-8000-000000001103",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_8",
+      "span_id": "00000000-0000-4000-8000-000000001104",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_82",
+      "span_id": "00000000-0000-4000-8000-000000001105",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_83",
+      "span_id": "00000000-0000-4000-8000-000000001106",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_84",
+      "span_id": "00000000-0000-4000-8000-000000001107",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_85",
+      "span_id": "00000000-0000-4000-8000-000000001108",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_86",
+      "span_id": "00000000-0000-4000-8000-000000001109",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_88",
+      "span_id": "00000000-0000-4000-8000-000000001110",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_89",
+      "span_id": "00000000-0000-4000-8000-000000001111",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_94",
+      "span_id": "00000000-0000-4000-8000-000000001112",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_95",
+      "span_id": "00000000-0000-4000-8000-000000001113",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_96",
+      "span_id": "00000000-0000-4000-8000-000000001114",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_97",
+      "span_id": "00000000-0000-4000-8000-000000001115",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_98",
+      "span_id": "00000000-0000-4000-8000-000000001116",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_99",
+      "span_id": "00000000-0000-4000-8000-000000001117",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "informational_xid_counts": null,
+        "pci_address": ""
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_informational",
+      "span_id": "00000000-0000-4000-8000-000000001118",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "events": null,
+        "gpu_id": "",
+        "pci_address": "",
+        "unknown_xid_counts": null
+      },
+      "thresholds": {
+        "occurrences": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "gpu_xid_unknown",
+      "span_id": "00000000-0000-4000-8000-000000001119",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "numa_node_count": 34
+      },
+      "thresholds": {
+        "expected_numa_node_count": {
+          "value": 34,
+          "original_value": 34,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "numa_node_count",
+      "span_id": "00000000-0000-4000-8000-000000001120",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "cpu",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "inactive_count": 0
+      },
+      "thresholds": {
+        "max_inactive_nvlinks": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_active",
+      "span_id": "00000000-0000-4000-8000-000000001121",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002",
+        "inactive_count": 0
+      },
+      "thresholds": {
+        "max_inactive_nvlinks": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_active",
+      "span_id": "00000000-0000-4000-8000-000000001122",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "inactive_count": 0
+      },
+      "thresholds": {
+        "max_inactive_nvlinks": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_active",
+      "span_id": "00000000-0000-4000-8000-000000001123",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "inactive_count": 0
+      },
+      "thresholds": {
+        "max_inactive_nvlinks": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_active",
+      "span_id": "00000000-0000-4000-8000-000000001124",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "link_count": 18,
+        "speed_mbytes_per_sec": 53125
+      },
+      "thresholds": {
+        "expected_link_count": {
+          "value": 18,
+          "original_value": 18,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "expected_speed_mbytes_per_sec": {
+          "value": 53125,
+          "original_value": 53125,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_bandwidth_count_speed",
+      "span_id": "00000000-0000-4000-8000-000000001125",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002",
+        "link_count": 18,
+        "speed_mbytes_per_sec": 53125
+      },
+      "thresholds": {
+        "expected_link_count": {
+          "value": 18,
+          "original_value": 18,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "expected_speed_mbytes_per_sec": {
+          "value": 53125,
+          "original_value": 53125,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_bandwidth_count_speed",
+      "span_id": "00000000-0000-4000-8000-000000001126",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "link_count": 18,
+        "speed_mbytes_per_sec": 53125
+      },
+      "thresholds": {
+        "expected_link_count": {
+          "value": 18,
+          "original_value": 18,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "expected_speed_mbytes_per_sec": {
+          "value": 53125,
+          "original_value": 53125,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_bandwidth_count_speed",
+      "span_id": "00000000-0000-4000-8000-000000001127",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "link_count": 18,
+        "speed_mbytes_per_sec": 53125
+      },
+      "thresholds": {
+        "expected_link_count": {
+          "value": 18,
+          "original_value": 18,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "expected_speed_mbytes_per_sec": {
+          "value": 53125,
+          "original_value": 53125,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_bandwidth_count_speed",
+      "span_id": "00000000-0000-4000-8000-000000001128",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "all_links_support_link": true,
+        "all_links_support_p2p": true,
+        "all_links_support_p2p_atomics": true,
+        "all_links_support_sli": true,
+        "all_links_support_sysmem_access": true,
+        "all_links_support_sysmem_atomics": true,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001"
+      },
+      "check_id": "nvlink_capabilities",
+      "span_id": "00000000-0000-4000-8000-000000001129",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "all_links_support_link": true,
+        "all_links_support_p2p": true,
+        "all_links_support_p2p_atomics": true,
+        "all_links_support_sli": true,
+        "all_links_support_sysmem_access": true,
+        "all_links_support_sysmem_atomics": true,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002"
+      },
+      "check_id": "nvlink_capabilities",
+      "span_id": "00000000-0000-4000-8000-000000001130",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "all_links_support_link": true,
+        "all_links_support_p2p": true,
+        "all_links_support_p2p_atomics": true,
+        "all_links_support_sli": true,
+        "all_links_support_sysmem_access": true,
+        "all_links_support_sysmem_atomics": true,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003"
+      },
+      "check_id": "nvlink_capabilities",
+      "span_id": "00000000-0000-4000-8000-000000001131",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "all_links_support_link": true,
+        "all_links_support_p2p": true,
+        "all_links_support_p2p_atomics": true,
+        "all_links_support_sli": true,
+        "all_links_support_sysmem_access": true,
+        "all_links_support_sysmem_atomics": true,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004"
+      },
+      "check_id": "nvlink_capabilities",
+      "span_id": "00000000-0000-4000-8000-000000001132",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "fabric_registration_failed": false,
+        "fabric_registration_incomplete": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001"
+      },
+      "check_id": "nvlink_fabric",
+      "span_id": "00000000-0000-4000-8000-000000001133",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "fabric_registration_failed": false,
+        "fabric_registration_incomplete": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002"
+      },
+      "check_id": "nvlink_fabric",
+      "span_id": "00000000-0000-4000-8000-000000001134",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "fabric_registration_failed": false,
+        "fabric_registration_incomplete": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003"
+      },
+      "check_id": "nvlink_fabric",
+      "span_id": "00000000-0000-4000-8000-000000001135",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "fabric_registration_failed": false,
+        "fabric_registration_incomplete": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004"
+      },
+      "check_id": "nvlink_fabric",
+      "span_id": "00000000-0000-4000-8000-000000001136",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "fabric_access_timeout_recovery": false,
+        "fabric_bandwidth_degraded": false,
+        "fabric_route_recovery_in_progress": false,
+        "fabric_route_unhealthy": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001"
+      },
+      "check_id": "nvlink_fabric_health",
+      "span_id": "00000000-0000-4000-8000-000000001137",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "fabric_access_timeout_recovery": false,
+        "fabric_bandwidth_degraded": false,
+        "fabric_route_recovery_in_progress": false,
+        "fabric_route_unhealthy": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002"
+      },
+      "check_id": "nvlink_fabric_health",
+      "span_id": "00000000-0000-4000-8000-000000001138",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "fabric_access_timeout_recovery": false,
+        "fabric_bandwidth_degraded": false,
+        "fabric_route_recovery_in_progress": false,
+        "fabric_route_unhealthy": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003"
+      },
+      "check_id": "nvlink_fabric_health",
+      "span_id": "00000000-0000-4000-8000-000000001139",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "fabric_access_timeout_recovery": false,
+        "fabric_bandwidth_degraded": false,
+        "fabric_route_recovery_in_progress": false,
+        "fabric_route_unhealthy": false,
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004"
+      },
+      "check_id": "nvlink_fabric_health",
+      "span_id": "00000000-0000-4000-8000-000000001140",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "DOMAIN",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000001",
+        "unhealthy_p2p_peer_count": 0
+      },
+      "thresholds": {
+        "max_unhealthy_p2p_peers": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_p2p",
+      "span_id": "00000000-0000-4000-8000-000000001141",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000002",
+        "unhealthy_p2p_peer_count": 0
+      },
+      "thresholds": {
+        "max_unhealthy_p2p_peers": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_p2p",
+      "span_id": "00000000-0000-4000-8000-000000001142",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000003",
+        "unhealthy_p2p_peer_count": 0
+      },
+      "thresholds": {
+        "max_unhealthy_p2p_peers": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_p2p",
+      "span_id": "00000000-0000-4000-8000-000000001143",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "gpu_id": "GPU-00000000-0000-4000-8000-000000000004",
+        "unhealthy_p2p_peer_count": 0
+      },
+      "thresholds": {
+        "max_unhealthy_p2p_peers": {
+          "value": 0,
+          "original_value": 0,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "nvlink_p2p",
+      "span_id": "00000000-0000-4000-8000-000000001144",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "nvlink",
+      "condition_scope": "NODE",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "observed_values": {
+        "outage_durations": null
+      },
+      "thresholds": {
+        "fatal_flap_threshold": {
+          "value": 1,
+          "original_value": 1,
+          "category": "DEFAULT",
+          "overridden": false
+        },
+        "min_outage_seconds": {
+          "value": 30,
+          "original_value": 30,
+          "category": "DEFAULT",
+          "overridden": false
+        }
+      },
+      "check_id": "rdma_linkflap_fatal",
+      "span_id": "00000000-0000-4000-8000-000000001145",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "severity": "PASS",
+      "category": "infiniband",
+      "condition_scope": "CLUSTER",
+      "maturity_level": "stable",
+      "skipped": false,
+      "nvidia_endorsed": true
+    }
+  ],
+  "skipped_checks": [
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "check_id": "gpu_xid_136",
+      "span_id": "00000000-0000-4000-8000-000000001146",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "skip_detail": "check requires [H100 H200], running on GB300",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "skip_reason": "SIGNAL_UNAVAILABLE_ARCHITECTURE",
+      "maturity_level": "stable",
+      "skipped": true,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "check_id": "gpu_xid_54",
+      "span_id": "00000000-0000-4000-8000-000000001147",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "skip_detail": "check requires [B200 B300 H100 H200 A100], running on GB300",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "skip_reason": "SIGNAL_UNAVAILABLE_ARCHITECTURE",
+      "maturity_level": "stable",
+      "skipped": true,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "check_id": "gpu_xid_80",
+      "span_id": "00000000-0000-4000-8000-000000001148",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "skip_detail": "check requires [H100 H200 A100], running on GB300",
+      "severity": "PASS",
+      "category": "xid",
+      "condition_scope": "NODE",
+      "skip_reason": "SIGNAL_UNAVAILABLE_ARCHITECTURE",
+      "maturity_level": "stable",
+      "skipped": true,
+      "nvidia_endorsed": true
+    },
+    {
+      "timestamp": "2026-12-05T00:10:08.433423894Z",
+      "check_id": "ib_port_state",
+      "span_id": "00000000-0000-4000-8000-000000001149",
+      "trace_id": "00000000-0000-4000-8000-000000001000",
+      "skip_detail": "experimental check, off unless enabled",
+      "severity": "PASS",
+      "category": "infiniband",
+      "condition_scope": "CLUSTER",
+      "skip_reason": "CHECK_DISABLED",
+      "maturity_level": "experimental",
+      "skipped": true,
+      "nvidia_endorsed": true
+    }
+  ],
+  "overall_severity": "PASS"
+}

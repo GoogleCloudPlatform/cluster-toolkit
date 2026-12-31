@@ -1,4 +1,4 @@
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -20,10 +20,12 @@ from datetime import datetime, timezone, timedelta
 import unittest
 
 from common import TstNodeset, TstCfg, TstPartition # needed to import util
+import file_cache
 import util
 from setup import check_slurmdbd_ready, check_sackd_ready
 from util import NodeState, MachineType, AcceleratorInfo, UpcomingMaintenance, InstanceResourceStatus, FutureReservation, ReservationDetails
 from google.api_core.client_options import ClientOptions  # noqa: E402
+import httplib2
 from googleapiclient.errors import HttpError # type: ignore
 from util import NSDict
 
@@ -2318,3 +2320,787 @@ def test_has_block_topology_for_unreserved_static_mig_slices():
 
     # Empty partition_nodeset never enables block topology
     assert util.Lookup(tpu_cfg).has_block_topology(NSDict(partition_name="empty", partition_nodeset=[])) is False
+
+
+def test_get_metadata_ephemeral_port_exhaustion_does_not_poison_unreachable(mocker):
+    import errno
+    import requests as requests_lib
+
+    orig_unreachable = util._metadata_unreachable
+    try:
+        util._metadata_unreachable = False
+        mock_get = mocker.patch("util.requests_lib.get")
+
+        # 1. EADDRNOTAVAIL (Errno 99) must NOT poison _metadata_unreachable
+        port_err = requests_lib.exceptions.ConnectionError(
+            OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+        )
+        mock_get.side_effect = port_err
+        with pytest.raises(util.MetadataNotFoundError):
+            util.get_metadata("instance/name", silent=True)
+        assert util._metadata_unreachable is False
+
+        # 2. Genuine missing metadata server (e.g. ECONNREFUSED on-prem) still sets _metadata_unreachable
+        conn_refused = requests_lib.exceptions.ConnectionError(
+            OSError(errno.ECONNREFUSED, "Connection refused")
+        )
+        mock_get.side_effect = conn_refused
+        with pytest.raises(util.MetadataNotFoundError):
+            util.get_metadata("instance/name", silent=True)
+        assert util._metadata_unreachable is True
+        assert mock_get.call_count == 2
+    finally:
+        util._metadata_unreachable = orig_unreachable
+
+
+def test_retry_exception_includes_transient_5xx():
+    json_hdr = {"content-type": "application/json"}
+    err_502 = HttpError(httplib2.Response({"status": "502", **json_hdr}), b'{"error":{"message":"Bad Gateway"}}')
+    assert util.retry_exception(err_502) is True
+    err_503 = HttpError(httplib2.Response({"status": "503", **json_hdr}), b'{"error":{"message":"Backend Error"}}')
+    assert util.retry_exception(err_503) is True
+
+    # HTTP 503 stockout variants must fail fast so callers can handle capacity errors
+    for payload in (
+        b'{"error":{"code":503,"message":"Region does not currently have sufficient capacity","errors":[{"reason":"insufficientCapacity"}]}}',
+        b'{"error":{"code":503,"message":"Pool exhausted","errors":[{"reason":"resourcePoolExhausted"}]}}',
+        b'{"error":{"code":503,"message":"RESOURCE_POOL_EXHAUSTED"}}',
+        b'{"error":{"code":503,"message":"INSUFFICIENT_CAPACITY"}}',
+        b'{"error":{"code":503,"message":"The zone \'projects/p/zones/z\' does not have enough resources available to fulfill the request.","errors":[{"reason":"backendError"}]}}',
+        b'{"error":{"code":503,"message":"The regional resource pool is exhausted.","errors":[{"reason":"backendError"}]}}',
+    ):
+        err_503_stockout = HttpError(httplib2.Response({"status": "503", **json_hdr}), payload)
+        assert util.retry_exception(err_503_stockout) is False
+
+    # HTTP 429 quota/rate limit (RESOURCE_EXHAUSTED) must still retry
+    err_429 = HttpError(
+        httplib2.Response({"status": "429", **json_hdr}),
+        b'{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}',
+    )
+    assert util.retry_exception(err_429) is True
+
+    err_400 = HttpError(httplib2.Response({"status": "400", **json_hdr}), b'{"error":{"message":"Invalid value"}}')
+    assert util.retry_exception(err_400) is False
+
+    # Client errors (400/404/409) never retry even if body contains retryable tokens
+    for status in ("400", "404", "409"):
+        err_client = HttpError(
+            httplib2.Response({"status": status, **json_hdr}),
+            b'{"error":{"message":"Rate Limit Exceeded Backend Error Cannot assign requested address"}}',
+        )
+        assert util.retry_exception(err_client) is False
+
+    # Other 4xx codes are permanent too, even if the body contains transient tokens
+    for status in ("401", "403", "405", "412"):
+        err_client = HttpError(
+            httplib2.Response({"status": status, **json_hdr}),
+            b'{"error":{"message":"Backend Error Internal Error Service Unavailable"}}',
+        )
+        assert util.retry_exception(err_client) is False
+
+    # A 403 rate limit must still retry
+    err_403 = HttpError(
+        httplib2.Response({"status": "403", **json_hdr}),
+        b'{"error":{"message":"Rate Limit Exceeded","errors":[{"reason":"rateLimitExceeded"}]}}',
+    )
+    assert util.retry_exception(err_403) is True
+    assert util._is_rate_limit_exception(err_403) is True
+
+
+def test_ensure_execute_retries_ephemeral_port_exhaustion(mocker):
+    import errno
+
+    mocker.patch("util.sleep")
+    req = Mock()
+    port_err = RuntimeError("RefreshError: [Errno 99] Cannot assign requested address")
+    port_err.__cause__ = OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+    req.execute.side_effect = [port_err, {"status": "DONE"}]
+
+    assert util.ensure_execute(req) == {"status": "DONE"}
+    assert req.execute.call_count == 2
+    assert util.retry_exception(port_err) is True
+
+
+def test_ensure_execute_retries_socket_timeout_and_raises_on_exhaustion(mocker):
+    import socket
+
+    mock_sleep = mocker.patch("util.sleep")
+    mock_warn = mocker.patch.object(util.log, "warning")
+    mock_err = mocker.patch.object(util.log, "error")
+
+    req_503 = Mock()
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    req_503.execute.side_effect = [err_503, {"status": "DONE"}]
+    assert util.ensure_execute(req_503) == {"status": "DONE"}
+    assert mock_warn.call_count == 1
+    assert mock_err.call_count == 0
+
+    # Persistent 503 uses short transient retry budget (< 30s total sleep, 5 attempts)
+    mock_sleep.reset_mock()
+    req_503_fail = Mock()
+    req_503_fail.execute.side_effect = err_503
+    with pytest.raises(HttpError):
+        util.ensure_execute(req_503_fail)
+    assert req_503_fail.execute.call_count == 5
+    slept_503 = sum(c.args[0] for c in mock_sleep.call_args_list)
+    assert 0 < slept_503 < 30
+
+    req = Mock()
+    req.execute.side_effect = [socket.timeout("read timed out"), {"status": "DONE"}]
+    assert util.ensure_execute(req) == {"status": "DONE"}
+    assert req.execute.call_count == 2
+
+    # Persistent socket.timeout also uses short transient retry budget (< 30s total sleep)
+    mock_sleep.reset_mock()
+    req_fail = Mock()
+    req_fail.execute.side_effect = socket.timeout("persistent read timeout")
+    with pytest.raises(socket.timeout, match="persistent read timeout"):
+        util.ensure_execute(req_fail)
+    assert req_fail.execute.call_count == 5
+    slept_timeout = sum(c.args[0] for c in mock_sleep.call_args_list)
+    assert 0 < slept_timeout < 30
+
+    # Rate-limit 429 keeps the full 20-attempt backoff_delay window and raises on exhaustion
+    mock_sleep.reset_mock()
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    req_429_fail = Mock()
+    req_429_fail.execute.side_effect = err_429
+    with pytest.raises(HttpError):
+        util.ensure_execute(req_429_fail)
+    assert req_429_fail.execute.call_count == 20
+
+
+def _fake_batch_api(mocker, on_exec):
+    """Patch util so that batch_execute talks to a fake compute batch API.
+
+    Each batch.execute() calls on_exec(added, callback), where added is the list of
+    (request_id, request) pairs in that batch. Returns the util.sleep mock.
+    """
+    def fake_new_batch(callback):
+        added = []
+        batch = Mock()
+        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+        batch.execute.side_effect = lambda: on_exec(added, callback)
+        return batch
+
+    lkp = Mock()
+    lkp.compute.new_batch_http_request.side_effect = fake_new_batch
+    mocker.patch("util.universe_domain", return_value=util.DEFAULT_UNIVERSE_DOMAIN)
+    mocker.patch("util.lookup", return_value=lkp)
+    return mocker.patch("util.sleep")
+
+
+def test_batch_execute_caps_transient_retries(mocker):
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    exec_calls = 0
+    node0_calls = 0
+
+    def on_exec_503(added, callback):
+        nonlocal exec_calls, node0_calls
+        exec_calls += 1
+        for rid, _ in added:
+            if rid == "node-0":
+                node0_calls += 1
+            # Newly pulled wave-2 request fails once on wave 5 then succeeds on wave 6
+            if rid == "late-node" and exec_calls > 5:
+                callback(rid, {"status": "DONE"}, None)
+            else:
+                callback(rid, None, err_503)
+
+    mock_sleep = _fake_batch_api(mocker, on_exec_503)
+    mocker.patch.object(util, "API_REQ_LIMIT", 1)
+    mock_warn = mocker.patch.object(util.log, "warning")
+    log_err = Mock()
+
+    req_bad = Mock()
+    req_late = Mock()
+    orig_requests = {"node-0": req_bad, "late-node": req_late}
+    done, failed = util.batch_execute(orig_requests, log_err=log_err)
+    assert orig_requests == {"node-0": req_bad, "late-node": req_late}
+    assert done == {"late-node": {"status": "DONE"}}
+    assert failed == {"node-0": (req_bad, err_503)}
+    assert node0_calls == 4  # the first try and 3 retries
+    assert exec_calls == 6  # 4 attempts (3 retries) on node-0 + 2 attempts on late-node
+    assert log_err.call_count == 1
+    assert mock_warn.call_count >= 1
+    total_slept = sum(c.args[0] for c in mock_sleep.call_args_list)
+    assert 0 < total_slept < 60
+
+    # Rate-limit 429 still uses the 100s quota window and caps at 12 retries per request
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    rl_calls = 0
+
+    def on_exec_429(added, callback):
+        nonlocal rl_calls
+        rl_calls += 1
+        for rid, _ in added:
+            callback(rid, None, err_429)
+
+    mock_sleep = _fake_batch_api(mocker, on_exec_429)
+    req_rl = Mock()
+    done_rl, failed_rl = util.batch_execute({"rl-0": req_rl}, log_err=Mock())
+    assert done_rl == {}
+    assert failed_rl == {"rl-0": (req_rl, err_429)}
+    assert rl_calls == 13
+    assert mock_sleep.call_count == 12
+    assert all(c.args[0] > 50 for c in mock_sleep.call_args_list)
+
+
+def test_batch_execute_request_with_rate_limit_then_transient_error(mocker):
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    answers = [err_429, err_503, None]  # the third try succeeds
+
+    def on_exec(added, callback):
+        exc = answers.pop(0)
+        for rid, _ in added:
+            callback(rid, None if exc else {"status": "DONE"}, exc)
+
+    mock_sleep = _fake_batch_api(mocker, on_exec)
+    log_err = Mock()
+
+    done, failed = util.batch_execute({"node-0": Mock()}, log_err=log_err)
+    assert done == {"node-0": {"status": "DONE"}}
+    assert failed == {}
+    log_err.assert_not_called()
+    waits = [c.args[0] for c in mock_sleep.call_args_list]
+    assert len(waits) == 2
+    assert waits[0] > 50  # rate limit: rest of the 100 s window
+    assert waits[1] == 2.0  # transient error: short wait
+
+
+def test_batch_execute_without_retry(mocker):
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    calls = 0
+
+    def on_exec(added, callback):
+        nonlocal calls
+        calls += 1
+        for rid, _ in added:
+            if rid == "ok":
+                callback(rid, {"status": "DONE"}, None)
+            else:
+                callback(rid, None, err_429)
+
+    mock_sleep = _fake_batch_api(mocker, on_exec)
+    req_bad = Mock()
+    done, failed = util.batch_execute({"ok": Mock(), "bad": req_bad}, log_err=Mock(), retry=False)
+    assert done == {"ok": {"status": "DONE"}}
+    assert failed == {"bad": (req_bad, err_429)}
+    assert calls == 1
+    mock_sleep.assert_not_called()
+
+    # a batch call that fails as a whole is not tried again either
+    calls = 0
+
+    def on_exec_fail(added, callback):
+        nonlocal calls
+        calls += 1
+        raise err_503
+
+    mock_sleep = _fake_batch_api(mocker, on_exec_fail)
+    req = Mock()
+    done, failed = util.batch_execute({"a": req}, log_err=Mock(), retry=False)
+    assert (done, failed) == ({}, {"a": (req, err_503)})
+    assert calls == 1
+    mock_sleep.assert_not_called()
+
+
+def test_ensure_execute_last_attempt_transient_error_raises_without_sleep(mocker):
+    """A transient error on the last attempt is raised at once: no retry follows it."""
+    import errno
+    import socket
+
+    mock_sleep = mocker.patch("util.sleep")
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    port_err = RuntimeError("RefreshError: [Errno 99] Cannot assign requested address")
+    port_err.__cause__ = OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+
+    for last in (err_503, socket.timeout("read timed out"), port_err):
+        mock_sleep.reset_mock()
+        req = Mock()
+        req.execute.side_effect = [err_429] * 19 + [last]
+        with pytest.raises(type(last)):
+            util.ensure_execute(req)
+        assert req.execute.call_count == 20
+        # 19 rate-limit waits, none after the last attempt
+        assert mock_sleep.call_count == 19
+
+
+def test_ensure_execute_does_not_retry_client_or_capacity_errors(mocker):
+    mock_sleep = mocker.patch("util.sleep")
+    json_hdr = {"content-type": "application/json"}
+    errors = [
+        HttpError(httplib2.Response({"status": "404", **json_hdr}), b'{"error":{"message":"not found"}}'),
+        HttpError(httplib2.Response({"status": "409", **json_hdr}), b'{"error":{"message":"already exists"}}'),
+        HttpError(
+            httplib2.Response({"status": "503", **json_hdr}),
+            b'{"error":{"code":503,"message":"Zone does not currently have sufficient capacity","errors":[{"reason":"insufficientCapacity"}]}}',
+        ),
+    ]
+    for err in errors:
+        req = Mock()
+        req.execute.side_effect = err
+        with pytest.raises(HttpError):
+            util.ensure_execute(req)
+        assert req.execute.call_count == 1
+    mock_sleep.assert_not_called()
+
+
+def test_batch_execute_failed_batch_keeps_results_of_other_batches(mocker):
+    err_403 = HttpError(httplib2.Response({"status": "403"}), b"Forbidden")
+
+    def on_exec(added, callback):
+        # 1,001 requests give a batch of 1,000 and a batch of 1; the small one fails as a whole
+        if len(added) == 1:
+            raise err_403
+        for rid, _ in added:
+            callback(rid, {"status": "DONE"}, None)
+
+    mock_sleep = _fake_batch_api(mocker, on_exec)
+    log_err = Mock()
+
+    requests = {f"node-{i}": Mock() for i in range(1001)}
+    done, failed = util.batch_execute(requests, log_err=log_err)  # must not raise
+    assert len(requests) == 1001  # the caller's dict is untouched
+    assert set(done) == {f"node-{i}" for i in range(1000)}
+    assert failed == {"node-1000": (requests["node-1000"], err_403)}
+    assert log_err.call_count == 1
+    mock_sleep.assert_not_called()  # a 403 is not retried
+
+
+def test_reservation_lookups_retry_via_ensure_execute(mocker):
+    mocker.patch("util.sleep")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    res_req = Mock()
+    res_req.execute.side_effect = [err_503, {"name": "res-1"}]
+    fut_req = Mock()
+    fut_req.execute.side_effect = [err_503, {"name": "fut-1"}]
+
+    compute = Mock()
+    compute.reservations.return_value.get.return_value = res_req
+    compute.futureReservations.return_value.get.return_value = fut_req
+
+    lkp = util.Lookup(TstCfg())
+    mocker.patch.object(util.Lookup, "compute", new_callable=mocker.PropertyMock, return_value=compute)
+
+    assert lkp._get_reservation("p", "us-central1-a", "res-1") == {"name": "res-1"}
+    assert res_req.execute.call_count == 2
+    assert lkp._get_future_reservation("p", "us-central1-a", "fut-1") == {"name": "fut-1"}
+    assert fut_req.execute.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "machine_type_name,mt_accels,guest_accels,expected_gpu",
+    [
+        (
+            "a3-highgpu-8g",
+            [AcceleratorInfo(type="nvidia-h100-80gb", count=8)],
+            [],
+            AcceleratorInfo(type="nvidia-h100-80gb", count=8),
+        ),
+        (
+            "n1-standard-8",
+            [],
+            [{"acceleratorType": "nvidia-tesla-t4", "acceleratorCount": 2}],
+            AcceleratorInfo(type="nvidia-tesla-t4", count=2),
+        ),
+        ("c3-standard-44", [], None, None),
+        (
+            "tpu7x-standard-4t",
+            [AcceleratorInfo(type="tpu7x", count=4)],
+            None,
+            None,
+        ),
+    ],
+)
+def test_template_info_json_cache_round_trip(
+    tmp_path, mocker, machine_type_name, mt_accels, guest_accels, expected_gpu
+):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(mode=0o700)
+    fc = file_cache.FileCache(cache_dir)
+    mocker.patch("file_cache.cache", return_value=fc)
+    mt = MachineType(
+        name=machine_type_name,
+        guest_cpus=44,
+        memory_mb=180224,
+        accelerators=mt_accels,
+    )
+    props: dict = {"machineType": machine_type_name}
+    if guest_accels is not None:
+        props["guestAccelerators"] = guest_accels
+    ensure_mock = mocker.patch(
+        "util.ensure_execute",
+        return_value={"properties": props},
+    )
+    mocker.patch.object(util.Lookup, "machine_type", return_value=mt)
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+
+    link = f"projects/p/global/instanceTemplates/tpl-{machine_type_name}"
+    first = util.Lookup(TstCfg()).template_info(link)
+    second = util.Lookup(TstCfg()).template_info(link)
+
+    assert ensure_mock.call_count == 1
+    assert second.name == f"tpl-{machine_type_name}"
+    assert second.link == link
+    assert second.machineType == machine_type_name
+    assert isinstance(second.machine_type, MachineType)
+    assert second.machine_type == mt
+    assert second.machine_type.family == mt.family
+    assert second.machine_type.sockets == mt.sockets
+    assert second.machine_type.supports_smt == mt.supports_smt
+    assert second.gpu == expected_gpu
+    assert first.gpu == expected_gpu
+
+
+@pytest.mark.parametrize(
+    "bad_cached",
+    [
+        None,
+        "text",
+        ["not", "a", "dict"],
+        {"machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": 1024}},
+        {"machineType": "", "machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": 1024}},
+        {"machineType": 123, "machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": 1024}},
+        {"machineType": "c3-standard-44", "machine_type": "c3-standard-44"},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "", "guest_cpus": 4, "memory_mb": 1024}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44"}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44", "guest_cpus": True, "memory_mb": 1024}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44", "guest_cpus": 0, "memory_mb": 1024}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": -1}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": 1024, "accelerators": "bad"}},
+        {"machineType": "c3-standard-44", "machine_type": {"name": "c3-standard-44", "guest_cpus": 4, "memory_mb": 1024, "accelerators": [{"type": "gpu", "count": 0}]}},
+        {"machineType": "n1-standard-8", "machine_type": {"name": "n1-standard-8", "guest_cpus": 8, "memory_mb": 1024}, "guestAccelerators": "bad"},
+        {"machineType": "n1-standard-8", "machine_type": {"name": "n1-standard-8", "guest_cpus": 8, "memory_mb": 1024}, "guestAccelerators": [{"acceleratorType": "nvidia-tesla-t4"}]},
+    ],
+)
+def test_restore_cached_template_rejects_invalid_shapes(bad_cached):
+    assert util.Lookup._restore_cached_template(bad_cached) is None
+
+
+def test_template_info_refetches_and_overwrites_incompatible_cache(tmp_path, mocker):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(mode=0o700)
+    fc = file_cache.FileCache(cache_dir)
+    fc.set("tpl-bad", {"name": "tpl-bad", "machine_type": {"name": "c3-standard-44"}})
+    assert (cache_dir / "tpl-bad").exists()
+    mocker.patch("file_cache.cache", return_value=fc)
+    mt = MachineType(name="c3-standard-44", guest_cpus=44, memory_mb=180224, accelerators=[])
+    ensure_mock = mocker.patch(
+        "util.ensure_execute",
+        return_value={"properties": {"machineType": "c3-standard-44"}},
+    )
+    mocker.patch.object(util.Lookup, "machine_type", return_value=mt)
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+
+    link = "projects/p/global/instanceTemplates/tpl-bad"
+    got = util.Lookup(TstCfg()).template_info(link)
+    got_again = util.Lookup(TstCfg()).template_info(link)
+    assert ensure_mock.call_count == 1
+    assert got.machine_type == mt
+    assert got_again.machine_type == mt
+
+
+def test_template_info_prefetches_uncached_nodeset_templates_and_strips_metadata(mocker, tmp_path):
+    cache = file_cache.FileCache(tmp_path)
+    mocker.patch("file_cache.cache", return_value=cache)
+
+    ns_without_tpl = NSDict(nodeset_name="notpl")
+    cfg = TstCfg(
+        project="hpc-proj",
+        nodeset={
+            "ns0": TstNodeset("ns0", instance_template="projects/hpc-proj/global/instanceTemplates/tpl-0"),
+            "ns1": TstNodeset("ns1", instance_template="projects/hpc-proj/regions/us-central1/instanceTemplates/tpl-1"),
+            "notpl": ns_without_tpl,  # type: ignore[dict-item]
+        },
+    )
+    lkp = util.Lookup(cfg)
+    lkp.hybrid_setup = True
+    lkp.machine_type = Mock(  # type: ignore[method-assign]
+        return_value=util.MachineType(name="c2d-standard-2", guest_cpus=2, memory_mb=8192, accelerators=[])
+    )
+    lkp.machine_types = Mock(return_value={})  # type: ignore[method-assign]
+    mock_compute = Mock()
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=mock_compute)
+
+    batch_mock = mocker.patch(
+        "util.batch_execute",
+        return_value=(
+            {
+                "tpl-0": {"properties": {"machineType": "c2d-standard-2", "metadata": {"items": [{"key": "startup-script", "value": "x" * 1000}]}}},
+                "tpl-1": {"properties": {"machineType": "c2d-standard-2", "metadata": {"items": [{"key": "startup-script", "value": "y" * 1000}]}}},
+            },
+            {},
+        ),
+    )
+    single_mock = mocker.patch("util.ensure_execute")
+
+    t0 = lkp.template_info("projects/hpc-proj/global/instanceTemplates/tpl-0")
+    cache_get = mocker.spy(cache, "get")
+    t1 = lkp.template_info("projects/hpc-proj/regions/us-central1/instanceTemplates/tpl-1")
+    cache_get.assert_not_called()  # tpl-1 is served from memory, not read back from the file cache
+
+    # one request per template, keyed by template name; a failed request is only a warning
+    batch_mock.assert_called_once_with(
+        {
+            "tpl-0": mock_compute.instanceTemplates.return_value.get.return_value,
+            "tpl-1": mock_compute.regionInstanceTemplates.return_value.get.return_value,
+        },
+        log_err=util.log.warning,
+        retry=False,
+    )
+    single_mock.assert_not_called()
+    mock_compute.instanceTemplates().get.assert_called_once_with(
+        project="hpc-proj", instanceTemplate="tpl-0"
+    )
+    mock_compute.regionInstanceTemplates().get.assert_called_once_with(
+        project="hpc-proj", region="us-central1", instanceTemplate="tpl-1"
+    )
+    assert "instance_template" not in ns_without_tpl
+    assert t0.name == "tpl-0"
+    assert t1.name == "tpl-1"
+    assert "metadata" not in t0
+    assert "metadata" not in t1
+
+    # Fresh Lookup reloads both templates from FileCache without any API calls.
+    batch_mock.reset_mock()
+    lkp2 = util.Lookup(cfg)
+    lkp2.hybrid_setup = True
+    lkp2.machine_type = lkp.machine_type  # type: ignore[method-assign]
+    t0_cached = lkp2.template_info("projects/hpc-proj/global/instanceTemplates/tpl-0")
+    t1_cached = lkp2.template_info("projects/hpc-proj/regions/us-central1/instanceTemplates/tpl-1")
+    batch_mock.assert_not_called()
+    single_mock.assert_not_called()
+    assert t0_cached.name == "tpl-0"
+    assert t1_cached.name == "tpl-1"
+    assert "metadata" not in t0_cached
+
+
+def test_prefetch_nodeset_templates_isolates_broken_template(tmp_path, mocker):
+    cache = file_cache.FileCache(tmp_path)
+    mocker.patch("file_cache.cache", return_value=cache)
+    tpl_base = "projects/hpc-proj/global/instanceTemplates"
+    cfg = TstCfg(
+        project="hpc-proj",
+        nodeset={
+            "bad": TstNodeset("bad", instance_template=f"{tpl_base}/tpl-bad"),
+            "good": TstNodeset("good", instance_template=f"{tpl_base}/tpl-good"),
+        },
+    )
+    lkp = util.Lookup(cfg)
+    lkp.hybrid_setup = True
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+    lkp.machine_types = Mock(return_value={})  # type: ignore[method-assign]
+    mocker.patch(
+        "util.batch_execute",
+        return_value=(
+            {
+                "tpl-bad": {"properties": {"machineType": "missing-type"}},
+                "tpl-good": {"properties": {"machineType": "n2-custom-4-8192"}},
+            },
+            {},
+        ),
+    )
+    good_info = lkp.template_info(f"{tpl_base}/tpl-good")
+    assert good_info.name == "tpl-good"
+
+    # The broken template is not hidden: asking for it raises its error.
+    mocker.patch("util.ensure_execute", return_value={"properties": {"machineType": "missing-type"}})
+    with pytest.raises(Exception, match="machine type missing-type not found"):
+        lkp.template_info(f"{tpl_base}/tpl-bad")
+
+
+def test_prefetch_nodeset_templates_tries_failing_machine_types_once(tmp_path, mocker):
+    """A failing machine type list ends the prefetch after one attempt, before the batch request,
+    and the single lookup then raises the error."""
+    mocker.patch("file_cache.cache", return_value=file_cache.FileCache(tmp_path))
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+    tpl_base = "projects/hpc-proj/global/instanceTemplates"
+    cfg = TstCfg(
+        project="hpc-proj",
+        nodeset={f"ns{i}": TstNodeset(f"ns{i}", instance_template=f"{tpl_base}/tpl-{i}") for i in range(5)},
+    )
+    lkp = util.Lookup(cfg)
+    lkp.machine_types = Mock(side_effect=RuntimeError("list failed"))  # type: ignore[method-assign]
+    batch_mock = mocker.patch("util.batch_execute")
+    mocker.patch("util.ensure_execute", return_value={"properties": {"machineType": "c2d-standard-2"}})
+
+    for name in ("tpl-0", "tpl-1"):
+        with pytest.raises(RuntimeError, match="list failed"):
+            lkp.template_info(f"{tpl_base}/{name}")
+
+    batch_mock.assert_not_called()
+    assert lkp.machine_types.call_count == 3  # once in the prefetch, once per single lookup
+
+
+def test_prefetch_nodeset_templates_caches_copy_taken_before_publishing(tmp_path, mocker):
+    """A reader that changes a prefetched template does not change what is written to the file cache."""
+    cache = file_cache.FileCache(tmp_path)
+    mocker.patch("file_cache.cache", return_value=cache)
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+    tpl_base = "projects/hpc-proj/global/instanceTemplates"
+    cfg = TstCfg(
+        project="hpc-proj",
+        nodeset={f"ns{i}": TstNodeset(f"ns{i}", instance_template=f"{tpl_base}/tpl-{i}") for i in range(2)},
+    )
+    mocker.patch(
+        "util.batch_execute",
+        return_value=({f"tpl-{i}": {"properties": {"machineType": "n2-custom-4-8192"}} for i in range(2)}, {}),
+    )
+
+    class ReadOnPublish(dict):
+        def __setitem__(self, name, tpl):
+            super().__setitem__(name, tpl)
+            tpl.advancedMachineFeatures  # reading a missing attribute adds the key to the template
+
+    lkp = util.Lookup(cfg)
+    lkp.machine_types = Mock(return_value={})  # type: ignore[method-assign]
+    lkp._prefetched_templates = ReadOnPublish()
+    assert "advancedMachineFeatures" in lkp.template_info(f"{tpl_base}/tpl-0")
+    cached = cache.get("tpl-0")
+    assert cached is not None and "advancedMachineFeatures" not in cached
+
+
+def test_prefetch_nodeset_templates_nocache_fallback_and_single_bypass(tmp_path, mocker):
+    tpl_base = "projects/hpc-proj/global/instanceTemplates"
+    mt = util.MachineType(name="c2d-standard-2", guest_cpus=2, memory_mb=8192, accelerators=[])
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+    mocker.patch.object(util.Lookup, "machine_types", return_value={})
+
+    cfg2 = TstCfg(
+        project="hpc-proj",
+        nodeset={
+            "ns0": TstNodeset("ns0", instance_template=f"{tpl_base}/tpl-0"),
+            "ns1": TstNodeset("ns1", instance_template=f"{tpl_base}/tpl-1"),
+        },
+    )
+
+    # 1. NoCache still serves prefetched templates from memory without serial fallback GETs.
+    mocker.patch("file_cache.cache", return_value=file_cache.NoCache())
+    batch_mock = mocker.patch(
+        "util.batch_execute",
+        return_value=(
+            {
+                "tpl-0": {"properties": {"machineType": "c2d-standard-2"}},
+                "tpl-1": {"properties": {"machineType": "c2d-standard-2"}},
+            },
+            {},
+        ),
+    )
+    single_mock = mocker.patch("util.ensure_execute")
+    lkp_nc = util.Lookup(cfg2)
+    lkp_nc.machine_type = Mock(return_value=mt)  # type: ignore[method-assign]
+    assert lkp_nc.template_info(f"{tpl_base}/tpl-0").name == "tpl-0"
+    assert lkp_nc.template_info(f"{tpl_base}/tpl-1").name == "tpl-1"
+    batch_mock.assert_called_once()
+    single_mock.assert_not_called()
+
+    # 2. Partial batch failure falls back to single ensure_execute for the missing template.
+    cache_part = file_cache.FileCache(tmp_path / "partial")
+    (tmp_path / "partial").mkdir(mode=0o700)
+    mocker.patch("file_cache.cache", return_value=cache_part)
+    batch_mock = mocker.patch(
+        "util.batch_execute",
+        return_value=({"tpl-0": {"properties": {"machineType": "c2d-standard-2"}}}, {"tpl-1": (Mock(), RuntimeError("404"))}),
+    )
+    single_mock = mocker.patch(
+        "util.ensure_execute",
+        return_value={"properties": {"machineType": "c2d-standard-2"}},
+    )
+    lkp_part = util.Lookup(cfg2)
+    lkp_part.machine_type = Mock(return_value=mt)  # type: ignore[method-assign]
+    assert lkp_part.template_info(f"{tpl_base}/tpl-0").name == "tpl-0"
+    assert lkp_part.template_info(f"{tpl_base}/tpl-1").name == "tpl-1"
+    batch_mock.assert_called_once()
+    single_mock.assert_called_once()
+
+    # 3. Outer batch_execute exception logs warning and falls back to ensure_execute, which also
+    #    strips metadata. The batch is not tried again for the next template.
+    cache_err = file_cache.FileCache(tmp_path / "outer_err")
+    (tmp_path / "outer_err").mkdir(mode=0o700)
+    mocker.patch("file_cache.cache", return_value=cache_err)
+    batch_mock = mocker.patch("util.batch_execute", side_effect=RuntimeError("batch endpoint 502"))
+    single_mock = mocker.patch(
+        "util.ensure_execute",
+        return_value={"properties": {"machineType": "c2d-standard-2", "metadata": {"items": []}}},
+    )
+    # 3 nodesets, so that 2 templates are still uncached after the first lookup
+    cfg3 = TstCfg(
+        project="hpc-proj",
+        nodeset={**cfg2.nodeset, "ns2": TstNodeset("ns2", instance_template=f"{tpl_base}/tpl-2")},
+    )
+    lkp_err = util.Lookup(cfg3)
+    lkp_err.machine_type = Mock(return_value=mt)  # type: ignore[method-assign]
+    for name in ("tpl-0", "tpl-1"):
+        tpl = lkp_err.template_info(f"{tpl_base}/{name}")
+        assert tpl.name == name and "metadata" not in tpl
+    batch_mock.assert_called_once()
+    assert single_mock.call_count == 2
+
+    # 4. Single missing template (1 of 2 already cached) skips batch_execute and uses ensure_execute.
+    cache_one = file_cache.FileCache(tmp_path / "single_missing")
+    (tmp_path / "single_missing").mkdir(mode=0o700)
+    cache_one.set("tpl-0", {"name": "tpl-0", "machineType": "c2d-standard-2", "machine_type": mt})
+    mocker.patch("file_cache.cache", return_value=cache_one)
+    batch_mock = mocker.patch("util.batch_execute")
+    single_mock = mocker.patch(
+        "util.ensure_execute",
+        return_value={"properties": {"machineType": "c2d-standard-2"}},
+    )
+    lkp_one = util.Lookup(cfg2)
+    lkp_one.machine_type = Mock(return_value=mt)  # type: ignore[method-assign]
+    assert lkp_one.template_info(f"{tpl_base}/tpl-1").name == "tpl-1"
+    batch_mock.assert_not_called()
+    single_mock.assert_called_once()
+
+
+def test_prefetch_nodeset_templates_lock_serializes_concurrent_callers(tmp_path, mocker):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    cache = file_cache.FileCache(tmp_path)
+    mocker.patch("file_cache.cache", return_value=cache)
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+
+    tpl_base = "projects/hpc-proj/global/instanceTemplates"
+    n_threads = 4
+    cfg = TstCfg(
+        project="hpc-proj",
+        nodeset={
+            f"ns{i}": TstNodeset(f"ns{i}", instance_template=f"{tpl_base}/tpl-{i}")
+            for i in range(n_threads)
+        },
+    )
+    lkp = util.Lookup(cfg)
+    lkp.machine_type = Mock(  # type: ignore[method-assign]
+        return_value=util.MachineType(name="c2d-standard-2", guest_cpus=2, memory_mb=8192, accelerators=[])
+    )
+    lkp.machine_types = Mock(return_value={})  # type: ignore[method-assign]
+
+    batch_calls = 0
+    calls_lock = threading.Lock()
+    start_barrier = threading.Barrier(n_threads, timeout=5)
+
+    def slow_batch(reqs, **_kwargs):
+        nonlocal batch_calls
+        with calls_lock:
+            batch_calls += 1
+        time.sleep(0.05)
+        return ({t: {"properties": {"machineType": "c2d-standard-2"}} for t in reqs}, {})
+
+    mocker.patch("util.batch_execute", side_effect=slow_batch)
+    single_mock = mocker.patch("util.ensure_execute")
+
+    def worker(idx: int):
+        start_barrier.wait()
+        return lkp.template_info(f"{tpl_base}/tpl-{idx}").name
+
+    with ThreadPoolExecutor(max_workers=n_threads) as exe:
+        names = list(exe.map(worker, range(n_threads)))
+
+    assert names == [f"tpl-{i}" for i in range(n_threads)]
+    assert batch_calls == 1
+    single_mock.assert_not_called()

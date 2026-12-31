@@ -24,7 +24,7 @@ import (
 )
 
 func TestParseSingleVolume(t *testing.T) {
-	sm := &StorageManager{}
+	sm := &StorageManager{cloud: &stubCustomCloudMounts{schemes: defaultCloudMountSchemes}}
 
 	tests := []struct {
 		name        string
@@ -746,49 +746,49 @@ func TestParseSingleVolume(t *testing.T) {
 
 func TestGCSFuseProfile_SameBucketTwoProfilesPassesValidation(t *testing.T) {
 	sm := &StorageManager{}
-	if err := sm.ValidateMounts([]string{
+	if err := sm.ValidateJobMounts([]string{
 		"gs://shared;/train;ro;profile=training",
 		"gs://shared;/ckpt;rw;profile=checkpointing",
 	}); err != nil {
 		t.Errorf("same bucket under two profiles must be allowed, got: %v", err)
 	}
 
-	if err := sm.ValidateMounts([]string{
+	if err := sm.ValidateJobMounts([]string{
 		"gs://shared/train;/train;ro",
 		"gs://shared/eval;/eval;ro",
 	}); err != nil {
 		t.Errorf("distinct subpaths on the same inline bucket must be allowed, got: %v", err)
 	}
 
-	if err := sm.ValidateMounts([]string{
+	if err := sm.ValidateJobMounts([]string{
 		"gs://shared/train;/train;ro;profile=training",
 		"gs://shared/eval;/eval;ro;profile=training",
 	}); err != nil {
 		t.Errorf("distinct subpaths on the same profile bucket must be allowed, got: %v", err)
 	}
 
-	if err := sm.ValidateMounts([]string{
+	if err := sm.ValidateJobMounts([]string{
 		"gs://bkt;/a;profile=training;options=implicit-dirs",
 		"gs://bkt;/c;profile=training;options=file-cache:max-size-mb:2000",
 	}); err != nil {
 		t.Errorf("same bucket+profile with distinct options= must be allowed, got: %v", err)
 	}
 
-	if err := sm.ValidateMounts([]string{
+	if err := sm.ValidateJobMounts([]string{
 		"gs://bkt;/a;profile=training;options=implicit-dirs",
 		"gs://bkt;/c;profile=training;options=implicit-dirs",
 	}); err == nil {
 		t.Error("expected a duplicate-source error for identical bucket+profile+options")
 	}
 
-	if err := sm.ValidateMounts([]string{
+	if err := sm.ValidateJobMounts([]string{
 		"gs://shared;/a;ro;profile=training",
 		"gs://shared;/b;ro;profile=training",
 	}); err == nil {
 		t.Error("expected a duplicate-source error for identical source+profile")
 	}
 
-	if err := sm.ValidateMounts([]string{"gs://shared;/a", "gs://shared;/b"}); err == nil {
+	if err := sm.ValidateJobMounts([]string{"gs://shared;/a", "gs://shared;/b"}); err == nil {
 		t.Error("expected a duplicate-source error for repeated profile-less sources")
 	}
 }
@@ -803,7 +803,7 @@ func TestGCSFuseProfile_InvalidSourceFailsPreflight(t *testing.T) {
 		"gs:///;/data;profile=training",
 		"gs:///;/data",
 	} {
-		if err := sm.ValidateMounts([]string{mount}); err == nil {
+		if err := sm.ValidateJobMounts([]string{mount}); err == nil {
 			t.Errorf("ValidateMounts(%q) = nil, want an error before the image build", mount)
 		}
 	}
@@ -901,7 +901,7 @@ func TestInlineAttributes_AcceptedWithoutProfile(t *testing.T) {
 }
 
 func TestInlineAttributes_ProfileOnlyKeyIsWarnedNotRejected(t *testing.T) {
-	sm := &StorageManager{}
+	sm := &StorageManager{cloud: &stubCustomCloudMounts{schemes: defaultCloudMountSchemes}}
 
 	infos, manifests, err := sm.ProcessMounts(
 		[]string{"gs://my-bucket;/data;attributes=anywhereCacheZones=us-central1-a,us-central1-b"},
@@ -943,7 +943,7 @@ func TestPVCSourceValidation_DNS1123ColonsAndControlChars(t *testing.T) {
 	sm := &StorageManager{}
 
 	// Colons in PVC subPath (e.g., ISO-8601 checkpoint directories) and hostPath are valid.
-	if err := sm.ValidateMounts([]string{"shared-pvc/checkpoints/2026-04-14T12:00:00Z;/ckpt", "/host/path:with:colon;/host-dst"}); err != nil {
+	if err := sm.ValidateJobMounts([]string{"shared-pvc/checkpoints/2026-04-14T12:00:00Z;/ckpt", "/host/path:with:colon;/host-dst"}); err != nil {
 		t.Fatalf("expected PVC subPath and hostPath containing ':' to pass, got: %v", err)
 	}
 	pm, err := sm.ParseSingleVolume("shared-pvc/checkpoints/2026-04-14T12:00:00Z;/ckpt")
@@ -969,7 +969,7 @@ func TestPVCSourceValidation_DNS1123ColonsAndControlChars(t *testing.T) {
 		{"bad:pvc/sub;/data", "unsupported scheme: bad"},
 	}
 	for _, tc := range invalidCases {
-		if err := sm.ValidateMounts([]string{tc.mount}); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+		if err := sm.ValidateJobMounts([]string{tc.mount}); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
 			t.Errorf("ValidateMounts(%q) = %v, want substring %q", tc.mount, err, tc.wantSub)
 		}
 	}
@@ -979,13 +979,13 @@ func TestNFSValidation_UnbracketedIPv6CanonicalizationAndHostShare(t *testing.T)
 	sm := &StorageManager{}
 
 	// Canonical IPv6 and case-insensitive hostnames deduplicate as duplicates, while share stays case-sensitive.
-	if err := sm.ValidateMounts([]string{"nfs://[2001:0db8::1]/export;/d1", "nfs://[2001:db8::1]/export;/d2"}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://[2001:db8::1]/export") {
+	if err := sm.ValidateJobMounts([]string{"nfs://[2001:0db8::1]/export;/d1", "nfs://[2001:db8::1]/export;/d2"}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://[2001:db8::1]/export") {
 		t.Errorf("expected canonical IPv6 duplicate rejection, got: %v", err)
 	}
-	if err := sm.ValidateMounts([]string{"nfs://NFS.Example.Com/Export;/d1", "nfs://nfs.example.com/Export;/d2"}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://nfs.example.com/Export") {
+	if err := sm.ValidateJobMounts([]string{"nfs://NFS.Example.Com/Export;/d1", "nfs://nfs.example.com/Export;/d2"}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://nfs.example.com/Export") {
 		t.Errorf("expected case-insensitive hostname duplicate rejection, got: %v", err)
 	}
-	if err := sm.ValidateMounts([]string{"nfs://nfs.example.com/Export;/d1", "nfs://nfs.example.com/export;/d2"}); err != nil {
+	if err := sm.ValidateJobMounts([]string{"nfs://nfs.example.com/Export;/d1", "nfs://nfs.example.com/export;/d2"}); err != nil {
 		t.Errorf("expected case-sensitive shares Export vs export to stay distinct, got: %v", err)
 	}
 	if pm, err := sm.ParseSingleVolume("nfs://NFS.Example.Com./Export;/d1"); err != nil || pm.Src != "nfs://nfs.example.com./Export" {
@@ -1015,7 +1015,7 @@ func TestNFSValidation_UnbracketedIPv6CanonicalizationAndHostShare(t *testing.T)
 		{"nfs://10.0.0.1:02049/export;/data", "invalid port"},
 	}
 	for _, tc := range invalidCases {
-		if err := sm.ValidateMounts([]string{tc.mount}); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+		if err := sm.ValidateJobMounts([]string{tc.mount}); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
 			t.Errorf("ValidateMounts(%q) = %v, want substring %q", tc.mount, err, tc.wantSub)
 		}
 	}
@@ -1151,5 +1151,42 @@ func TestCanonicalizeOnlyDirMountOptions(t *testing.T) {
 		if pm.Options != tc.wantOpts {
 			t.Errorf("parseSingleVolume(%q).Options = %q, want %q", tc.mount, pm.Options, tc.wantOpts)
 		}
+	}
+}
+
+func TestStorageManager_CustomCloudMountsSchemeParsing(t *testing.T) {
+	sm := &StorageManager{cloud: &stubCustomCloudMounts{schemes: []string{" s3:// ", "s3://", "", "nfs://"}}}
+	pm, err := sm.ParseSingleVolume("s3://my-bucket;/data")
+	if err != nil || pm.Src != "s3://my-bucket" || pm.Dest != "/data" {
+		t.Fatalf("ParseSingleVolume(s3://) = (%+v, %v), want src=s3://my-bucket dest=/data", pm, err)
+	}
+	if sm.isCloudMountSource("nfs://10.0.0.1/export") {
+		t.Errorf("isCloudMountSource(nfs://) = true, want false even if backend lists nfs://")
+	}
+
+	errCases := []struct {
+		name    string
+		cloud   CloudMounts
+		input   string
+		wantSub string
+	}{
+		{"nil cloud backend advertises nfs:// only", nil, "pvc://claim;/data", "Only nfs:// scheme is supported."},
+		{"nil cloud backend does not hint gs:// is supported", nil, "gs://my-bucket", "Expected format: <src>;<dest>"},
+		{"nil cloud backend missing nfs:// destination", nil, "nfs://10.0.0.1/export", "Missing destination."},
+		{"missing destination for custom scheme", &stubCustomCloudMounts{schemes: []string{"s3://"}}, "s3://my-bucket", "Missing destination."},
+		{"deduplicated 2-scheme list", &stubCustomCloudMounts{schemes: []string{" s3:// ", "s3://", "", "nfs://"}}, "pvc://claim;/data", "Only s3:// and nfs:// schemes are supported."},
+		{"0-scheme backend uses singular grammar", &stubCustomCloudMounts{schemes: []string{}}, "pvc://claim;/data", "Only nfs:// scheme is supported."},
+		{"3-scheme backend uses Oxford comma", &stubCustomCloudMounts{schemes: []string{"s3://", "az://"}}, "pvc://claim;/data", "Only s3://, az://, and nfs:// schemes are supported."},
+		{"GCS-only profile rejected on custom scheme", &stubCustomCloudMounts{schemes: []string{"s3://"}}, "s3://my-bucket;/data;profile=training", "profile="},
+		{"GCS-only options rejected on custom scheme", &stubCustomCloudMounts{schemes: []string{"s3://"}}, "s3://my-bucket;/data;options=implicit-dirs", "options="},
+		{"GCS-only attributes rejected on custom scheme", &stubCustomCloudMounts{schemes: []string{"s3://"}}, "s3://my-bucket;/data;attributes=k=v", "attributes="},
+	}
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sm := &StorageManager{cloud: tc.cloud}
+			if _, err := sm.ParseSingleVolume(tc.input); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Errorf("ParseSingleVolume(%q) err = %v, want substring %q", tc.input, err, tc.wantSub)
+			}
+		})
 	}
 }

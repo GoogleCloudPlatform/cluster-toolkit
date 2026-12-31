@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/clusterdirector"
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/modulereader"
 	"hpc-toolkit/pkg/modulewriter"
 	"maps"
@@ -145,6 +146,15 @@ func IsAgentEnv() bool {
 		}
 	}
 	return false
+}
+
+// isTestDataEnv reports whether GHPC_TEST_DATA is set to a truthy value
+// (any non-empty value other than "0", "false", "off", "no", or "disable"),
+// allowing automated evaluation and validation harnesses to tag events as test
+// data even when no GCP project ID is resolved.
+func isTestDataEnv() bool {
+	val := strings.TrimSpace(os.Getenv(testDataEnvVar))
+	return val != "" && !isDisabledEnvVal(val)
 }
 
 func isDisabledEnvVal(val string) bool {
@@ -723,9 +733,9 @@ func getMultiplier(key string, m config.Module, bp config.Blueprint) int {
 	return 1
 }
 
-// Logic taken from pkg/config/hardware.go.
+// Logic taken from pkg/hardware/hardware.go.
 func getTPUNodeCount(m config.Module, bp config.Blueprint, topMachineType string) (int, bool) {
-	if !config.IsTPU(topMachineType) {
+	if !hardware.IsTPU(topMachineType) {
 		return 0, false
 	}
 
@@ -741,7 +751,7 @@ func getTPUNodeCount(m config.Module, bp config.Blueprint, topMachineType string
 		}
 	}
 
-	if nodes, err := config.CalculateAcceleratorNodes(topMachineType, tpuTopologyStr, 0); err == nil {
+	if nodes, err := hardware.CalculateAcceleratorNodes(topMachineType, tpuTopologyStr, 0); err == nil {
 		return nodes, true
 	}
 
@@ -1253,13 +1263,13 @@ func getModuleDynamicNodeCounts(m config.Module, bp config.Blueprint, targetKeys
 // Returns "CPU", "GPU", "TPU", or "Other".
 func detectMachineCategory(mType string) string {
 	mType = strings.ToLower(strings.TrimSpace(mType))
-	mType = config.ResolveMachineType(mType)
+	mType = hardware.ResolveMachineType(mType)
 
-	if config.IsTPU(mType) {
+	if hardware.IsTPU(mType) {
 		return "TPU"
 	}
 
-	mappings := config.GetMachineMappings()
+	mappings := hardware.GetMachineMappings()
 
 	for family, label := range mappings.MachineFamilyToLabelMap {
 		if strings.HasPrefix(mType, family) && strings.Contains(label, "nvidia") {
@@ -1271,10 +1281,10 @@ func detectMachineCategory(mType string) string {
 		return "GPU"
 	}
 
-	for _, p := range mappings.CpuMachineFamilies {
-		if strings.HasPrefix(mType, p) {
-			return "CPU"
-		}
+	if slices.ContainsFunc(mappings.CpuMachineFamilies, func(p string) bool {
+		return strings.HasPrefix(mType, p)
+	}) {
+		return "CPU"
 	}
 
 	if isCPUFallback(mType) {

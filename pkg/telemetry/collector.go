@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -138,7 +138,11 @@ func (c *Collector) CollectMetrics(errorCode int, err error) {
 	c.metadata[DYNAMIC_MAX_NODE_COUNTS] = getDynamicNodeCounts(c.blueprint, "max")
 	c.metadata[OS_NAME] = getOSName()
 	c.metadata[OS_VERSION] = getOSVersion()
-	c.metadata[TERRAFORM_VERSION] = getTerraformVersion()
+	if isJobCommand(c.eventCmd) {
+		c.metadata[TERRAFORM_VERSION] = ""
+	} else {
+		c.metadata[TERRAFORM_VERSION] = getTerraformVersion()
+	}
 	c.metadata[INSTALLATION_MODE] = c.installationMode
 	c.metadata[IS_AI_ASSISTED] = strconv.FormatBool(isAIAssisted(c.blueprint, c.eventCmd, c.eventArgs))
 	if _, exists := c.metadata[EXPORT_TO_CLUSTER_DIRECTOR]; !exists {
@@ -266,6 +270,14 @@ func getCommandName(cmd *cobra.Command) string {
 	} else {
 		return strings.TrimPrefix(path, "gcluster ")
 	}
+}
+
+func isJobCommand(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	name := getCommandName(cmd)
+	return name == "job" || strings.HasPrefix(name, "job ")
 }
 
 func getCmdFlags(cmd *cobra.Command) string {
@@ -575,9 +587,10 @@ func getErrorType(err error) string {
 	return ErrTypeUnknown
 }
 
-// This method returns "true" for test projects, and "false" otherwise.
+// getIsTestData returns "true" when GHPC_TEST_DATA is truthy or projectID is
+// a known test project, and "false" otherwise.
 func getIsTestData(projectID string) string {
-	if slices.Contains(testProjects, projectID) {
+	if isTestDataEnv() || slices.Contains(testProjects, projectID) {
 		return "true"
 	}
 	return "false"

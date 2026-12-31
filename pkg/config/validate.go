@@ -117,14 +117,8 @@ func validateModule(p ModulePath, m Module, bp Blueprint) error {
 		return BpError{p.Source, err}
 	}
 
-	errs := Errors{}
-	if m.ID == "" {
-		errs.At(p.ID, EmptyModuleID)
-	}
-	if m.ID == "vars" { // invalid module ID
-		errs.At(p.ID, errors.New("module id cannot be 'vars'"))
-	}
-	return errs.
+	return (&Errors{}).
+		At(p.ID, m.ID.Validate()).
 		Add(validateSettings(p, m, info)).
 		Add(validateOutputs(p, m, info)).
 		Add(validateModuleUseReferences(p, m, bp)).

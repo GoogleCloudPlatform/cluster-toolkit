@@ -1044,14 +1044,38 @@ process_custom_roles() {
 		fi
 
 		local protected=false
+		local role_prefix="${role_id%%.*}"
 		if [[ -n "${EXCLUSION_MAP[${role_id}]:-}" ]]; then
 			protected=true
 		else
+			local protected_name
 			for protected_name in "${!EXCLUSION_MAP[@]}"; do
 				# Role ids carry the deployment name with dashes replaced by underscores.
 				if [[ "$role_id" == *"${protected_name//-/_}"* ]]; then
 					protected=true
 					log "DEBUG" "Custom role $role_id is protected because it contains protected resource name: $protected_name"
+					break
+				fi
+			done
+		fi
+
+		if [[ "$protected" == "false" ]]; then
+			local build_prefix
+			for build_prefix in "${!ACTIVE_BUILD_PREFIXES[@]}"; do
+				if [[ "$role_prefix" == *"${build_prefix//-/_}"* ]]; then
+					protected=true
+					log "DEBUG" "Custom role $role_id is protected because it matches active Cloud Build prefix: $build_prefix"
+					break
+				fi
+			done
+		fi
+
+		if [[ "$protected" == "false" ]]; then
+			local deployment
+			for deployment in "${!PROTECTED_DEPLOYMENTS[@]}"; do
+				if [[ "$role_prefix" == "${deployment//-/_}" ]]; then
+					protected=true
+					log "DEBUG" "Custom role $role_id is protected because it belongs to protected deployment: $deployment"
 					break
 				fi
 			done
@@ -1580,4 +1604,6 @@ main() {
 	fi
 }
 
-main
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+	main
+fi

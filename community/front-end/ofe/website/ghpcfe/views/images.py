@@ -12,14 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-""" clusters.py """
+""" images.py """
 
 import os
 from asgiref.sync import sync_to_async
 from django.shortcuts import get_object_or_404
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import redirect_to_login
-from django.contrib.auth.mixins import UserPassesTestMixin
 from django.core.exceptions import PermissionDenied
 from django.urls import reverse_lazy
 from django.conf import settings
@@ -32,17 +31,31 @@ from django.views import generic
 from django.views.generic.edit import CreateView
 from ..models import StartupScript, Image, Credential
 from ..forms import StartupScriptForm, ImageForm, ImageImportForm
+from ..permissions import (
+    ClusterAdminRequiredMixin,
+    SuperUserRequiredMixin,
+    is_cluster_admin,
+)
 from ..cluster_manager.image import ImageBackend
 from ..cluster_manager.cloud_info import get_region_zone_info
 from ..cluster_manager.image_import import *
 from ..views.asyncview import BackendAsyncView
 from pathlib import Path
-import json
 from django.contrib import messages
 
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def _can_access_image_resource(user, obj):
+    if not getattr(user, "is_authenticated", False):
+        return False
+    return (
+        is_cluster_admin(user)
+        or user == obj.owner
+        or obj.authorised_users.filter(pk=user.pk).exists()
+    )
 
 
 class ImagesListView(LoginRequiredMixin, generic.ListView):
@@ -53,7 +66,7 @@ class ImagesListView(LoginRequiredMixin, generic.ListView):
 
     def get_queryset(self):
         # If user is admin, return all objects.
-        if self.request.user.has_admin_role():
+        if is_cluster_admin(self.request.user):
             startup_scripts = StartupScript.objects.all()
             images = Image.objects.all()
             return startup_scripts, images
@@ -67,16 +80,16 @@ class ImagesListView(LoginRequiredMixin, generic.ListView):
             authorized_images = Image.objects.filter(authorised_users=self.request.user)
             
             # Combine the owned and authorized objects
-            startup_scripts |= authorized_startup_scripts
-            images |= authorized_images
-            
+            startup_scripts = (
+                startup_scripts | authorized_startup_scripts
+            ).distinct()
+            images = (images | authorized_images).distinct()
+
             return startup_scripts, images
         
     def get_context_data(self, *args, **kwargs):
         loading = 0
-        admin_view = 0        
-        if self.request.user.has_admin_role():
-            admin_view = 1
+        admin_view = 1 if is_cluster_admin(self.request.user) else 0
         context = super().get_context_data(*args, **kwargs)
         context["loading"] = loading
         context["admin_view"] = admin_view
@@ -95,12 +108,7 @@ class StartupScriptDetailView(LoginRequiredMixin, generic.DetailView):
     template_name = "image/startup-script-view.html"
 
     def is_admin_or_authorized_user(self, startup_script):
-        user = self.request.user
-        return (
-            user.has_admin_role()
-            or user == startup_script.owner
-            or user in startup_script.authorised_users.all()
-        )
+        return _can_access_image_resource(self.request.user, startup_script)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -123,7 +131,7 @@ class StartupScriptDetailView(LoginRequiredMixin, generic.DetailView):
         context["navtab"] = "image"
         return context
     
-class StartupScriptCreateView(LoginRequiredMixin, generic.CreateView):
+class StartupScriptCreateView(ClusterAdminRequiredMixin, generic.CreateView):
     """Custom CreateView for StartupScript model"""
 
     success_url = reverse_lazy("images")
@@ -141,14 +149,11 @@ class StartupScriptCreateView(LoginRequiredMixin, generic.CreateView):
         return super().form_valid(form)
 
 
-class StartupScriptDeleteView(UserPassesTestMixin, generic.View):
+class StartupScriptDeleteView(SuperUserRequiredMixin, generic.View):
     """Custom view for deleting StartupScript objects"""
 
-    def test_func(self):
-        return self.request.user.is_superuser
-
     def post(self, request, *args, **kwargs):
-        startup_script = StartupScript.objects.get(pk=self.kwargs['pk'])
+        startup_script = get_object_or_404(StartupScript, pk=self.kwargs["pk"])
         file_path = Path(settings.MEDIA_ROOT) / startup_script.content.name
         try:
             os.remove(file_path)
@@ -164,16 +169,14 @@ class StartupScriptDeleteView(UserPassesTestMixin, generic.View):
         response = {'success': True}
         return JsonResponse(response)
 
-class ImageCreateView(LoginRequiredMixin, CreateView):
+class ImageCreateView(ClusterAdminRequiredMixin, CreateView):
     """Custom CreateView for Image model"""
 
     form_class = ImageForm
     template_name = "image/image-create.html"
 
     def get_success_url(self):
-        image = self.object
-        success_url = reverse("backend-create-image", kwargs={"pk": image.pk})
-        return success_url
+        return reverse("images")
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
@@ -188,7 +191,15 @@ class ImageCreateView(LoginRequiredMixin, CreateView):
     # Set currently logged-in user as owner.
     def form_valid(self, form):
         form.instance.owner = self.request.user
-        return super().form_valid(form)
+        response = super().form_valid(form)
+        BackendAsyncView.start_background_task(
+            self.request.user,
+            "Create Image",
+            BackendCreateImage().cmd,
+            self.object,
+            self.object.cloud_credential,
+        )
+        return response
     
 class ImageDetailView(LoginRequiredMixin, generic.DetailView):
     """Custom DetailView for Image model"""
@@ -197,12 +208,7 @@ class ImageDetailView(LoginRequiredMixin, generic.DetailView):
     template_name = "image/image-view.html"
 
     def is_admin_or_authorized_user(self, image):
-        user = self.request.user
-        return (
-            user.has_admin_role()
-            or user == image.owner
-            or user in image.authorised_users.all()
-        )
+        return _can_access_image_resource(self.request.user, image)
     
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -218,14 +224,11 @@ class ImageDetailView(LoginRequiredMixin, generic.DetailView):
             raise PermissionDenied()
 
 
-class ImageDeleteView(UserPassesTestMixin, generic.View):
+class ImageDeleteView(SuperUserRequiredMixin, generic.View):
     """Custom view for deleting Image objects"""
 
-    def test_func(self):
-        return self.request.user.is_superuser
-
     def post(self, request, *args, **kwargs):
-        image = Image.objects.get(pk=self.kwargs['pk'])
+        image = get_object_or_404(Image, pk=self.kwargs["pk"])
         if image.source_image_project == "Imported":
             image.delete()
             response = {'success': True, 'import': True}
@@ -241,12 +244,7 @@ class ImageStatusView(LoginRequiredMixin, generic.View):
     """Custom view for Image model that returns Image status"""
 
     def is_admin_or_authorized_user(self, image):
-        user = self.request.user
-        return (
-            user.has_admin_role()
-            or user == image.owner
-            or user in image.authorised_users.all()
-        )
+        return _can_access_image_resource(self.request.user, image)
 
     def get(self, request, pk, *args, **kwargs):
         image = get_object_or_404(Image, pk=pk)
@@ -272,11 +270,11 @@ class BackendCreateImage(BackendAsyncView):
         img_backend = ImageBackend(image)
         img_backend.prepare()
         
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(reverse("images"))
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
@@ -285,7 +283,7 @@ class BackendCreateImage(BackendAsyncView):
             reverse("images")
         )
     
-class BackendListRegions(LoginRequiredMixin, generic.View):
+class BackendListRegions(ClusterAdminRequiredMixin, generic.View):
     """Custom view that returns json of available GCP regions."""
 
     def get(self, request, pk, *args, **kwargs):
@@ -294,7 +292,7 @@ class BackendListRegions(LoginRequiredMixin, generic.View):
         return JsonResponse(regions)
 
 
-class ImageImportView(LoginRequiredMixin, CreateView):
+class ImageImportView(ClusterAdminRequiredMixin, CreateView):
     """Custom CreateView for Image model"""
 
     form_class = ImageImportForm
@@ -318,11 +316,9 @@ class ImageImportView(LoginRequiredMixin, CreateView):
 
     def get_context_data(self, **kwargs):
         prexisting_images_list = self.get_image_list()
-        prexisting_images_json = json.dumps(prexisting_images_list)
         context = super().get_context_data(**kwargs)
         context["navtab"] = "image"
         context["image_choice"] = prexisting_images_list
-        context["image_jsonstr"] = prexisting_images_json
         return context
     
     # Set currently logged-in user as owner.

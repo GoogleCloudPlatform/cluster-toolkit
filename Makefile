@@ -34,9 +34,12 @@ endif
 
 # RULES MEANT TO BE USED DIRECTLY
 
+# Strip DWARF/symtab by default (override with GO_STRIP_FLAGS="" for local dlv/gdb debugging);
+# omit -trimpath so .go.buildinfo keeps -ldflags version metadata (tools/build_wheels.py).
+GO_STRIP_FLAGS ?= -s -w
 gcluster: warn-go-version warn-terraform-version warn-packer-version $(shell find ./cmd ./pkg gcluster.go -type f)
 	$(info **************** building gcluster ************************)
-	@CGO_ENABLED=0 go build -ldflags="-X 'main.gitTagVersion=$(GIT_TAG_VERSION)' -X 'main.gitBranch=$(GIT_BRANCH)' -X 'main.gitCommitInfo=$(GIT_COMMIT_INFO)' -X 'main.gitCommitHash=$(GIT_COMMIT_HASH)' -X 'main.gitInitialHash=$(GIT_INITIAL_HASH)' -X 'main.gitIsOfficial=$(GIT_IS_OFFICIAL)' -X 'main.installationMode=$(INSTALLATION_MODE)'" gcluster.go
+	@CGO_ENABLED=0 go build -ldflags="$(GO_STRIP_FLAGS) -X 'main.gitTagVersion=$(GIT_TAG_VERSION)' -X 'main.gitBranch=$(GIT_BRANCH)' -X 'main.gitCommitInfo=$(GIT_COMMIT_INFO)' -X 'main.gitCommitHash=$(GIT_COMMIT_HASH)' -X 'main.gitInitialHash=$(GIT_INITIAL_HASH)' -X 'main.gitIsOfficial=$(GIT_IS_OFFICIAL)' -X 'main.installationMode=$(INSTALLATION_MODE)'" gcluster.go
 	@ln -sf gcluster ghpc
 
 ghpc: gcluster
@@ -58,7 +61,7 @@ install: install-user
 
 endif
 
-tests: warn-terraform-version warn-packer-version test-engine validate_golden_copy validate_configs packer-check validate-docs test-agentgateway test-ml-diagnostics-installer test-hotfix
+tests: warn-terraform-version warn-packer-version test-engine validate_golden_copy validate_configs packer-check validate-docs test-agentgateway test-ml-diagnostics-installer test-hotfix test-startup-scripts
 
 format: warn-go-version warn-terraform-version warn-packer-version terraform-format packer-format
 	$(info **************** formatting go code *******************)
@@ -256,7 +259,8 @@ lint-skills:
 
 test-skills:
 	$(info **************** running skills unit tests and evals ***************)
-	@python3 -m unittest tools.tests.test_run_eval tools.tests.test_validate_readme_snippets
+	@python3 -m unittest discover -s tools/tests/skills_eval -t . -p 'test_*.py'
+	@python3 -m unittest tools.tests.test_validate_readme_snippets
 	@python3 skills/xpk-to-clustertoolkit/scripts/parse_xpk_to_gcluster_test.py
 	@python3 tools/run_eval.py --all
 
@@ -305,6 +309,9 @@ test-agentgateway:
 agentgateway-static:
 	python3 tools/validate_configs/agentgateway/validate_static.py
 
-.PHONY: test-ml-diagnostics-installer
+.PHONY: test-ml-diagnostics-installer test-startup-scripts
 test-ml-diagnostics-installer:
 	python3 -m unittest tests.test_install_ml_diagnostics_agent
+
+test-startup-scripts:
+	python3 -m unittest tests.test_needrestart_guard tests.test_wait_for_startup_status

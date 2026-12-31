@@ -153,10 +153,10 @@ def update_job_yaml(content: str, zones_to_inject: str = None) -> tuple:
         if re.search(r'name:\s*["\']?EXCLUDE_ZONES["\']?\s*(?:#.*)?$', line):
             # Check backwards (if value: preceded name:)
             for b in range(abs_i - 1, max(target_start, abs_i - 3), -1):
-                if lines[b].strip().startswith("#"):
-                    continue
                 if re.match(r"^[ ]*-\s*", lines[b + 1]):
                     break
+                if lines[b].strip().startswith("#"):
+                    continue
                 vm = re.search(r'value:\s*["\']?([^"\'#\n]*)["\']?', lines[b])
                 if vm:
                     value_line_idx = b

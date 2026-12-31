@@ -389,6 +389,19 @@ func withAllErrors(t *testing.T, resp []byte) []byte {
 	return marshalResponse(t, r)
 }
 
+// hvGPUs lists the GPU UUIDs in the clean dsx-hv-plugin response, each once,
+// in response order.
+func hvGPUs(t *testing.T) []string {
+	t.Helper()
+	var uuids []string
+	for _, m := range hvClean(t).Measurements {
+		if m.Entity.GPU != nil && !slices.Contains(uuids, m.Entity.GPU.UUID) {
+			uuids = append(uuids, m.Entity.GPU.UUID)
+		}
+	}
+	return uuids
+}
+
 // hvGPUChecks lists the checks the clean dsx-hv-plugin response reports per
 // GPU, each once, in response order.
 func hvGPUChecks(t *testing.T) []string {
@@ -606,7 +619,7 @@ func (h *lifecycleHarness) wantTestResult(t *testing.T, test engine.TestSpec, he
 			Error:    m.Error,
 			Messages: m.Messages,
 		}
-		base, ok := healthyValues[m.CheckID+" "+entityName(m.Entity)]
+		base, ok := healthyValuesFor(healthyValues, m)
 		switch {
 		case m.Error != "":
 			c.Result = engine.CheckNoResult
@@ -630,6 +643,21 @@ func (h *lifecycleHarness) wantTestResult(t *testing.T, test engine.TestSpec, he
 		}
 	}
 	return result
+}
+
+// healthyValuesFor returns the clean golden's values to compare against m.
+// On a clean node, XID checks are reported on the node because no GPU logged
+// one; when a GPU logs an XID, the measurement sits on that GPU, so a GPU
+// measurement with no per-GPU baseline falls back to the check's node entry.
+func healthyValuesFor(healthy map[string]map[string]any, m api.Measurement) (map[string]any, bool) {
+	if v, ok := healthy[m.CheckID+" "+entityName(m.Entity)]; ok {
+		return v, true
+	}
+	if m.Entity.GPU != nil {
+		v, ok := healthy[m.CheckID+" node"]
+		return v, ok
+	}
+	return nil, false
 }
 
 // wantSummary is the expected LatestDetectionResult built from tests:
@@ -880,10 +908,21 @@ func readTestRequest(t *testing.T, pluginDir, name string) api.TestPluginRequest
 	return *env.Request
 }
 
-// hvWithXID returns the clean dsx-hv-plugin response with one event of the
-// given XID. The tool reports XID checks on the node, not on a GPU, each under
+// xidCountSignal returns the single count signal (xid_counts or
+// fatal_xid_counts) of an XID check measurement from the clean golden.
+func xidCountSignal(t *testing.T, m api.Measurement) string {
+	t.Helper()
+	signals := slices.Sorted(maps.Keys(m.Values))
+	if len(signals) != 1 {
+		t.Fatalf("clean HV golden reports %s with signals %q, want one XID count signal", m.CheckID, signals)
+	}
+	return signals[0]
+}
+
+// hvWithXID returns the clean dsx-hv-plugin response with one node-scoped
+// event of the given XID (as when no single GPU UUID is attributed), under
 // the one count signal the clean response gives it (xid_counts or
-// fatal_xid_counts).
+// fatal_xid_counts). For per-GPU XID attribution, use hvWithGPUXIDs.
 func hvWithXID(t *testing.T, xid string) []byte {
 	t.Helper()
 	checkID := "gpu_xid_" + xid
@@ -892,9 +931,77 @@ func hvWithXID(t *testing.T, xid string) []byte {
 	if i < 0 {
 		t.Fatalf("clean HV golden has no check %q", checkID)
 	}
-	signals := slices.Sorted(maps.Keys(clean.Measurements[i].Values))
-	if len(signals) != 1 {
-		t.Fatalf("clean HV golden reports %s with signals %q, want one XID count signal", checkID, signals)
+	signal := xidCountSignal(t, clean.Measurements[i])
+	return hvWithFault(t, checkID, 1, map[string]any{signal: map[string]any{xid: 1}})
+}
+
+// gpuXIDFault is an XID fault to report on each GPU in gpus.
+type gpuXIDFault struct {
+	xid  string
+	gpus []string
+}
+
+// indexGPUXIDFaults validates faults and indexes them by check ID.
+func indexGPUXIDFaults(t *testing.T, faults []gpuXIDFault) map[string]gpuXIDFault {
+	t.Helper()
+	if len(faults) == 0 {
+		t.Fatal("hvWithGPUXIDs requires at least one fault")
 	}
-	return hvWithFault(t, checkID, 1, map[string]any{signals[0]: map[string]any{xid: 1}})
+	byCheck := make(map[string]gpuXIDFault, len(faults))
+	for _, f := range faults {
+		if f.xid == "" || len(f.gpus) == 0 {
+			t.Fatalf("gpuXIDFault %+v must set xid and at least one GPU UUID", f)
+		}
+		checkID := "gpu_xid_" + f.xid
+		if _, dup := byCheck[checkID]; dup {
+			t.Fatalf("hvWithGPUXIDs got duplicate check %q", checkID)
+		}
+		for _, uuid := range f.gpus {
+			if uuid == "" {
+				t.Fatalf("gpuXIDFault for %s has empty GPU UUID", checkID)
+			}
+		}
+		byCheck[checkID] = f
+	}
+	return byCheck
+}
+
+// hvWithGPUXIDs returns the clean dsx-hv-plugin response with each fault's XID
+// reported on its GPUs instead of the clean node-wide zero count, matching how
+// health-validation v0.4.0 attributes logged XIDs to the GPUs that logged them.
+// Each fault replaces the clean node measurement for gpu_xid_<xid> with one
+// failing GPU measurement per UUID in fault.gpus, in order.
+func hvWithGPUXIDs(t *testing.T, faults ...gpuXIDFault) []byte {
+	t.Helper()
+	byCheck := indexGPUXIDFaults(t, faults)
+	resp := hvClean(t)
+	out := make([]api.Measurement, 0, len(resp.Measurements)+len(faults))
+	replaced := make(map[string]bool, len(byCheck))
+	for _, m := range resp.Measurements {
+		f, ok := byCheck[m.CheckID]
+		if !ok {
+			out = append(out, m)
+			continue
+		}
+		if replaced[m.CheckID] {
+			t.Fatalf("clean HV golden reports %q more than once", m.CheckID)
+		}
+		signal := xidCountSignal(t, m)
+		for _, uuid := range f.gpus {
+			out = append(out, api.Measurement{
+				CheckID:  m.CheckID,
+				Entity:   api.Entity{GPU: &api.GPURef{UUID: uuid}},
+				Values:   map[string]any{signal: map[string]any{f.xid: 1}},
+				Messages: []string{m.CheckID + " failed"},
+			})
+		}
+		replaced[m.CheckID] = true
+	}
+	for checkID := range byCheck {
+		if !replaced[checkID] {
+			t.Fatalf("clean HV golden has no check %q", checkID)
+		}
+	}
+	resp.Measurements = out
+	return marshalResponse(t, resp)
 }

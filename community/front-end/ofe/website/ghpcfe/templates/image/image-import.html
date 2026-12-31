@@ -41,7 +41,6 @@
 
 
 {% block content %}
-  {{ prexisting_images_json }}
   <h2>Import an existing image</h2>  
 
   {% if form.non_field_errors %}
@@ -97,13 +96,13 @@
   </form>
 
 
+  {{ image_choice|json_script:"image-list-data" }}
   <script>
-    var image_list_str = '{{ image_jsonstr|safe }}';
-    var image_list_json = JSON.parse(image_list_str);
+    var image_list_json = JSON.parse(document.getElementById("image-list-data").textContent);
 
     function updateImageDrop(json_list, credential_id){
       var dropdown_img_obj = document.getElementById('dropdown');
-      dropdown_img_obj.innerHTML = "";
+      dropdown_img_obj.replaceChildren();
       for (var i = 0; i < json_list.length; i++) {
         var [cred_id, image_name, image_desc, image_fam] = json_list[i]
         if (parseInt(cred_id) == parseInt(credential_id)){

@@ -18,6 +18,7 @@
 package engine_test
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -237,6 +238,19 @@ func TestOrchestratorResumeRules(t *testing.T) {
 			t.Errorf("report.JourneyID = %q, want a new journey", report.JourneyID)
 		}
 		h.wantOpen(report.JourneyID, 1)
+	})
+
+	t.Run("2.10 Resume when the open journey failed a verdict the spec no longer has", func(t *testing.T) {
+		h := newHarness(t)
+		h.writeJourney(openRebootJourney(openJourneyID, 1, setupBootID))
+		h.validation.err = fmt.Errorf("%w: %q", engine.ErrVerdictNotInSpec, "old_verdict")
+		before := h.snapshot()
+
+		report, err := h.run(orchActionReboot)
+
+		requireError(t, report, err, engine.ErrVerdictNotInSpec)
+		h.wantCalls(callValidation)
+		h.wantUntouched(before)
 	})
 }
 

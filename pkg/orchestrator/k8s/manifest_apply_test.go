@@ -18,6 +18,9 @@ import (
 	"errors"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/shell"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -39,7 +42,6 @@ func TestKnownApplyResourceMappings_Scopes(t *testing.T) {
 		{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "WorkloadPriorityClass"},
 		{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "Topology"},
 		{Group: "kueue.x-k8s.io", Version: "v1alpha1", Kind: "Topology"},
-		{Group: "checkpointing.gke.io", Version: "v1", Kind: "CheckpointConfiguration"},
 		{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"},
 		{Group: "scheduling.k8s.io", Version: "v1", Kind: "PriorityClass"},
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"},
@@ -203,7 +205,7 @@ metadata:
   name: train-1
   namespace: team-a
 `
-	attempted, err := orc.ApplyManifestYAML([]byte(manifest), "team-a")
+	attempted, err := orc.applyManifestYAML([]byte(manifest), "team-a")
 	if err != nil || !attempted {
 		t.Fatalf("applyManifestYAML() = (attempted=%v, err=%v), want (true, nil)", attempted, err)
 	}
@@ -275,7 +277,7 @@ func TestApplyManifestYAML_PreValidationZeroAPICalls(t *testing.T) {
 			orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 			orc.KubeClient = kc
 
-			attempted, err := orc.ApplyManifestYAML([]byte(tc.manifest), tc.namespace)
+			attempted, err := orc.applyManifestYAML([]byte(tc.manifest), tc.namespace)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("applyManifestYAML() err = %v, want substring %q", err, tc.wantErr)
 			}
@@ -296,7 +298,7 @@ func TestApplyManifestYAML_PinnedContextNamespaceFallback(t *testing.T) {
 	orc.KubeconfigLoader = k8stest.StaticLoader(cfg)
 
 	manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-ctx\n"
-	if _, err := orc.ApplyManifestYAML([]byte(manifest), ""); err != nil {
+	if _, err := orc.applyManifestYAML([]byte(manifest), ""); err != nil {
 		t.Fatalf("applyManifestYAML() err = %v", err)
 	}
 	if len(kc.Applied) != 1 || kc.Applied[0].Namespace != "ctx-ns" || kc.Applied[0].Object.GetNamespace() != "ctx-ns" {
@@ -319,7 +321,7 @@ func TestApplyManifestYAML_CustomCRDLazyDiscovery(t *testing.T) {
 	orc.KubeClient = kc
 
 	manifest := "apiVersion: ml.example.com/v1alpha1\nkind: TrainingRun\nmetadata:\n  name: run-1\n"
-	if _, err := orc.ApplyManifestYAML([]byte(manifest), "ml"); err != nil {
+	if _, err := orc.applyManifestYAML([]byte(manifest), "ml"); err != nil {
 		t.Fatalf("applyManifestYAML(custom CRD) err = %v", err)
 	}
 	if len(kc.Applied) != 1 || kc.Applied[0].GVR != customGVR || kc.Applied[0].Namespace != "ml" {
@@ -337,7 +339,7 @@ func TestApplyManifestYAML_PartialApplyFailureRollbackTracking(t *testing.T) {
 	orc.KubeClient = kc
 
 	manifest := "apiVersion: v1\nkind: Service\nmetadata:\n  name: job-1\n---\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: job-1\n"
-	attempted, err := orc.ApplyManifestYAML([]byte(manifest), "ml")
+	attempted, err := orc.applyManifestYAML([]byte(manifest), "ml")
 	if !attempted {
 		t.Fatalf("attempted = false, want true after Service succeeded and Job failed")
 	}
@@ -354,7 +356,7 @@ func TestApplyManifestYAML_PartialApplyFailureRollbackTracking(t *testing.T) {
 		ApplyErrs: map[string]error{"resourceflavors": apierrors.NewForbidden(schema.GroupResource{Group: "kueue.x-k8s.io", Resource: "resourceflavors"}, "rf-1", errors.New("denied"))},
 	}
 	orc.KubeClient = rfKC
-	attempted, err = orc.ApplyManifestYAML([]byte("apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-1\n"), "")
+	attempted, err = orc.applyManifestYAML([]byte("apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-1\n"), "")
 	if !attempted || err == nil || !strings.Contains(err.Error(), `failed to apply ResourceFlavor "rf-1":`) || strings.Contains(err.Error(), "in namespace") {
 		t.Fatalf("cluster-scoped applyManifestYAML() = (attempted=%v, err=%v), want cluster-scoped format without namespace", attempted, err)
 	}
@@ -370,7 +372,7 @@ func TestApplyManifestFile_ResetsGVRCache(t *testing.T) {
 		t.Fatalf("ResolveGVR(Widget) err = %v", err)
 	}
 	orc.Executor = k8stest.NewMockExecutor(map[string][]shell.CommandResult{"kubectl apply -f": {{ExitCode: 0}}})
-	if err := orc.ApplyManifestFile("/tmp/addon.yaml"); err != nil {
+	if err := orc.applyManifestFile("/tmp/addon.yaml"); err != nil {
 		t.Fatalf("applyManifestFile() err = %v", err)
 	}
 	if _, found, fetched := orc.gvrCache.lookup(widgetGVK); found || fetched {
@@ -390,11 +392,11 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 		}
 
 		namespacedDoc := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-1\n"
-		if _, err := orc.ApplyManifestYAML([]byte(namespacedDoc), "team-a"); err != nil {
+		if _, err := orc.applyManifestYAML([]byte(namespacedDoc), "team-a"); err != nil {
 			t.Fatalf("applyManifestYAML(explicit ns) err = %v", err)
 		}
 		clusterScopedDoc := "apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-1\n"
-		if _, err := orc.ApplyManifestYAML([]byte(clusterScopedDoc), ""); err != nil {
+		if _, err := orc.applyManifestYAML([]byte(clusterScopedDoc), ""); err != nil {
 			t.Fatalf("applyManifestYAML(cluster-scoped) err = %v", err)
 		}
 		if loadCalls != 0 {
@@ -408,7 +410,7 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 		orc.KubeClient = kc
 
 		doc := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-trim\n  namespace: ' team-a '\n"
-		if _, err := orc.ApplyManifestYAML([]byte(doc), "team-a"); err != nil {
+		if _, err := orc.applyManifestYAML([]byte(doc), "team-a"); err != nil {
 			t.Fatalf("applyManifestYAML(padded ns) err = %v", err)
 		}
 		if len(kc.Applied) != 1 || kc.Applied[0].Namespace != "team-a" || kc.Applied[0].Object.GetNamespace() != "team-a" {
@@ -422,7 +424,7 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 		orc.KubeClient = kc
 
 		doc := "apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-blank-ns\n  namespace: '  '\n"
-		if _, err := orc.ApplyManifestYAML([]byte(doc), "team-a"); err != nil {
+		if _, err := orc.applyManifestYAML([]byte(doc), "team-a"); err != nil {
 			t.Fatalf("applyManifestYAML(cluster-scoped blank ns) err = %v", err)
 		}
 		if len(kc.Applied) != 1 || kc.Applied[0].Namespace != "" {
@@ -432,4 +434,56 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 			t.Errorf("cluster-scoped object retained metadata.namespace: %#v", kc.Applied[0].Object.Object["metadata"])
 		}
 	})
+}
+
+func TestValidateWorkloadName(t *testing.T) {
+	t.Parallel()
+	for _, valid := range []string{"", "a", "my-job-1"} {
+		if err := ValidateWorkloadName(valid); err != nil {
+			t.Errorf("ValidateWorkloadName(%q) err = %v, want nil", valid, err)
+		}
+	}
+	for _, invalid := range []string{"123", "1job", "Upper", "bad_name", "-start", "end-", "bad\"quote", "line\nbreak"} {
+		err := ValidateWorkloadName(invalid)
+		if err == nil || !strings.Contains(err.Error(), "DNS-1035") {
+			t.Errorf("ValidateWorkloadName(%q) err = %v, want DNS-1035 error", invalid, err)
+		}
+	}
+}
+
+func TestApplyWorkloadManifestWithTracking_DryRunOutPermissions(t *testing.T) {
+	t.Parallel()
+	outPath := filepath.Join(t.TempDir(), "dry-run.yaml")
+	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	manifest := "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: demo\nspec:\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: main\n        image: busybox\n"
+	attempted, err := orc.ApplyWorkloadManifestWithTracking(manifest, outPath, "demo", "Kubernetes", nil)
+	if err != nil || attempted {
+		t.Fatalf("ApplyWorkloadManifestWithTracking(dry-run) = (%v, %v), want (false, nil)", attempted, err)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(outPath)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", outPath, err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("dry-run manifest mode = %04o, want 0600", got)
+	}
+
+	// Overwriting an existing 0644 regular file must tighten permissions to 0600.
+	if err := os.Chmod(outPath, 0644); err != nil {
+		t.Fatalf("Chmod(%s): %v", outPath, err)
+	}
+	attempted, err = orc.ApplyWorkloadManifestWithTracking(manifest, outPath, "demo", "Kubernetes", nil)
+	if err != nil || attempted {
+		t.Fatalf("ApplyWorkloadManifestWithTracking(dry-run overwrite) = (%v, %v), want (false, nil)", attempted, err)
+	}
+	info, err = os.Stat(outPath)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", outPath, err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("overwritten dry-run manifest mode = %04o, want 0600", got)
+	}
 }

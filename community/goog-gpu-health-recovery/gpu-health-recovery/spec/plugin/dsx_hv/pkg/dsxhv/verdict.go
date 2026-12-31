@@ -20,9 +20,9 @@ import (
 )
 
 // nodeVerdictSchemaVersion is the NodeVerdict.schema_version the plugin
-// understands: health-validation toolkit/v0.3.3 (commit c956a46). Any other
+// understands: health-validation v0.4.0 (commit d2356c2). Any other
 // value fails fast so renamed or restructured fields are never misread.
-const nodeVerdictSchemaVersion = "0.3"
+const nodeVerdictSchemaVersion = "0.7"
 
 // nodeVerdict holds the parts of health-validation's NodeVerdict the plugin
 // reads. Everything else, including the vendor evaluation fields, is only
@@ -52,6 +52,10 @@ type checkResult struct {
 	// ObservedValues stays raw: it may be omitted, null, or malformed, and its
 	// numbers must keep their exact literals.
 	ObservedValues json.RawMessage `json:"observed_values"`
+	// AffectedEntities stays raw so an entry that is not a string does not
+	// fail the verdict. It is only read to attribute a result that has no
+	// observed_values.gpu_id; see entityFor.
+	AffectedEntities json.RawMessage `json:"affected_entities"`
 	// Messages is free text, only shown in the report. As for every field the
 	// plugin reads, a null counts as omitted, so a null entry reads as "".
 	Messages []string `json:"messages"`
@@ -83,8 +87,8 @@ type schemaVersionError struct {
 }
 
 // nonStringSchemaVersion formats a schema_version that is not a string. A
-// short number, true, false or null is shown as written, so the number 0.3
-// stays distinct from the string "0.3"; an object, an array, or anything long
+// short number, true, false or null is shown as written, so the number 0.7
+// stays distinct from the string "0.7"; an object, an array, or anything long
 // is quoted and cut like any other input value.
 func nonStringSchemaVersion(raw json.RawMessage) string {
 	if len(raw) == 0 || raw[0] == '{' || raw[0] == '[' || len(raw) > maxQuotedRaw {

@@ -61,7 +61,6 @@
   {% endif %}
 
   {% if object.status == "n" %}
-    <a href="{% url 'job-update' object.id %}" class="btn btn-primary">Edit</a>
     <a href="{% url 'job-delete' object.id %}" class="btn btn-primary">Delete</a>
   {% endif %}
 

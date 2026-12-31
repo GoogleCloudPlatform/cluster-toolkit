@@ -843,6 +843,37 @@ func (s *zeroSuite) TestGroupNameValidate(c *C) {
 	c.Check(GroupName("12g").Validate(), IsNil)
 }
 
+func (s *zeroSuite) TestModuleIDValidate(c *C) {
+	// Invalid
+	for _, bad := range []ModuleID{
+		"",
+		"vars",
+		"../escape",
+		"a/b",
+		`a\b`,
+		"a..b",
+		".",
+		"..",
+		"-mod",
+		"mod name",
+		"mod\x00id",
+	} {
+		c.Check(bad.Validate(), NotNil, Commentf("expected error for %q", bad))
+	}
+
+	// Valid
+	for _, good := range []ModuleID{
+		"m",
+		"_m",
+		"mod_1",
+		"mod-1",
+		"1mod",
+		"a_b-c",
+	} {
+		c.Check(good.Validate(), IsNil, Commentf("expected nil error for %q", good))
+	}
+}
+
 func (s *zeroSuite) TestEvalVars(c *C) {
 	{ // OK
 		vars := NewDict(map[string]cty.Value{

@@ -124,6 +124,9 @@ deployment_groups:
       - type: data
         destination: /tmp/Symphony/hostRequestors.json
         source: $(ghpc_stage("resources/hostRequestors.json"))
+      - type: data
+        destination: /tmp/Symphony/hf-provider-requirements.txt
+        source: $(ghpc_stage("resources/hf-provider-requirements.txt"))
       - type: shell
         destination: install_symphony.sh
         source: $(ghpc_stage("scripts/install_symphony.sh"))

@@ -15,7 +15,6 @@
 package k8s
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -79,7 +78,7 @@ func TestKubectlHelpers_PinContext(t *testing.T) {
 	if res := g.KubectlWithTimeout(time.Second, "exec", "pod/p"); res.ExitCode != 0 {
 		t.Errorf("kubectlWithTimeout call was not pinned; calls=%v", rec.Calls)
 	}
-	if err := g.KubectlStream("logs", "-f"); err != nil {
+	if err := g.kubectlStream("logs", "-f"); err != nil {
 		t.Fatal(err)
 	}
 	want := "kubectl --context " + k8stest.TestContext + " logs -f"
@@ -215,7 +214,7 @@ func identKubectlCmdArgIndex(call *ast.CallExpr) int {
 func isAllowedKubectlWrapper(relPath, funcName string) bool {
 	switch relPath {
 	case "k8s/kubectl.go":
-		return funcName == "Kubectl" || funcName == "KubectlWithTimeout" || funcName == "KubectlStream"
+		return funcName == "Kubectl" || funcName == "KubectlWithTimeout" || funcName == "kubectlStream"
 	case "gke/kube_auth.go":
 		return funcName == "probeGKEServerVersion"
 	default:
@@ -254,7 +253,7 @@ func validateKubectlInvocation(relPath, funcName string, call *ast.CallExpr, cmd
 	if allowPinned && isPinnedWithContextArg(relPath, call, cmdIdx) {
 		return ""
 	}
-	return "runs kubectl without the pinned context; use c.Kubectl / c.KubectlWithTimeout / c.KubectlStream (or WithContext in pkg/orchestrator, orchestrator.WithContext in other packages)"
+	return "runs kubectl without the pinned context; use c.Kubectl / c.KubectlWithTimeout / c.kubectlStream (or WithContext in pkg/orchestrator, orchestrator.WithContext in other packages)"
 }
 
 func isWithContextFun(relPath string, fun ast.Expr) bool {
@@ -361,7 +360,7 @@ func f() {
 			relPath: "k8s/kubectl.go",
 			src: `package k8s
 func Kubectl(args ...string) { o.Executor.ExecuteCommand("kubectl", orchestrator.WithContext(o.KubeContext, args)...) }
-func KubectlStream(args ...string) error { return o.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(o.KubeContext, args)...) }
+func kubectlStream(args ...string) error { return o.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(o.KubeContext, args)...) }
 func ProbeContext() { o.Executor.ExecuteCommand("kubectl", orchestrator.WithContext(ctx, args)...) }
 func KubectlWithTimeout() { o.Executor.ExecuteCommandWithTimeout(d, "kubectl", "get", "pods") }`,
 			wantSubstrs: []string{
@@ -469,128 +468,6 @@ func other() { exec.CommandContext(ctx, "kubectl", "port-forward") }`,
 				}
 			}
 		})
-	}
-}
-
-func TestHasAPIGroupVersion(t *testing.T) {
-	const testGroupVersion = "kueue.x-k8s.io"
-	const rawCmd = "kubectl get --raw /apis/kueue.x-k8s.io --request-timeout=10s"
-
-	t.Run("present API group returns true, pins context, and bounds timeout", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			rawCmd: {{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}},
-		})
-		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "k8s-ctx"
-
-		ok, err := orc.HasAPIGroupVersion(testGroupVersion)
-		if err != nil || !ok {
-			t.Fatalf("HasAPIGroupVersion = (%v, %v), want (true, nil)", ok, err)
-		}
-		mockExec.AssertAllKubectlPinned(t, "k8s-ctx")
-		if len(mockExec.Timeouts) != 1 || mockExec.Timeouts[0] != apiGroupProbeTimeout {
-			t.Errorf("timeouts = %v, want [%v]", mockExec.Timeouts, apiGroupProbeTimeout)
-		}
-	})
-
-	t.Run("404 NotFound markers in stderr or stdout return false without error", func(t *testing.T) {
-		for _, res := range []shell.CommandResult{
-			{ExitCode: 1, Stderr: "Error from server (NotFound): group missing"},
-			{ExitCode: 1, Stderr: "the server could not find the requested resource"},
-			{ExitCode: 1, Stdout: "404 page not found"},
-		} {
-			mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{rawCmd: {res}})
-			orc := newMockedTestClient(mockExec)
-			orc.KubeContext = "generic-ctx"
-
-			ok, err := orc.HasAPIGroupVersion(testGroupVersion)
-			if err != nil || ok {
-				t.Errorf("res %+v: HasAPIGroupVersion = (%v, %v), want (false, nil)", res, ok, err)
-			}
-			if !slices.Equal(mockExec.Timeouts, []time.Duration{apiGroupProbeTimeout}) {
-				t.Errorf("timeouts = %v, want [%v]", mockExec.Timeouts, apiGroupProbeTimeout)
-			}
-			mockExec.AssertAllKubectlPinned(t, "generic-ctx")
-		}
-	})
-}
-
-func TestHasAPIGroupVersion_ErrorsAndBlankInputs(t *testing.T) {
-	t.Parallel()
-	const testGroupVersion = "kueue.x-k8s.io"
-	const rawCmd = "kubectl get --raw /apis/kueue.x-k8s.io --request-timeout=10s"
-	errExecNotFound := errors.New(`exec: "kubectl": executable file not found in $PATH`)
-	errWarnOnly := errors.New("exit status 1")
-
-	for _, tc := range []struct {
-		name          string
-		res           shell.CommandResult
-		wantErrSubstr string
-		wantWrapped   error
-	}{
-		{name: "deadline exceeded wrapped before stderr", res: shell.CommandResult{ExitCode: 0, Stderr: "404 page not found", Err: context.DeadlineExceeded}, wantErrSubstr: "timed out", wantWrapped: context.DeadlineExceeded},
-		{name: "skips WARNING and klog WMMDD lines", res: shell.CommandResult{ExitCode: 1, Stderr: "WARNING: kubeconfig perm\nW1120 12:00:00.000000 1 loader.go:1] warn\nError from server (Forbidden): denied"}, wantErrSubstr: "Forbidden"},
-		{name: "stderr warnings only fall through to stdout", res: shell.CommandResult{ExitCode: 1, Stderr: "\nWARNING: deprecated\nW1120 12:00:00.000000 1 loader.go:1] warn", Stdout: "proxy 503 unavailable"}, wantErrSubstr: "503 unavailable"},
-		{name: "stderr warnings only with empty stdout wraps res.Err", res: shell.CommandResult{ExitCode: 1, Stderr: "WARNING: deprecated\nW1120 12:00:00.000000 1 loader.go:1] warn", Err: errWarnOnly}, wantErrSubstr: "exit status 1", wantWrapped: errWarnOnly},
-		{name: "non-klog W1234x line is preserved", res: shell.CommandResult{ExitCode: 1, Stderr: "W1234x real error"}, wantErrSubstr: "W1234x real error"},
-		{name: "port 4040 connection refused", res: shell.CommandResult{ExitCode: 1, Stderr: "dial tcp 127.0.0.1:4040: connect: connection refused"}, wantErrSubstr: "connection refused"},
-		{name: "kubectl not in PATH wraps res.Err", res: shell.CommandResult{ExitCode: 1, Err: errExecNotFound}, wantErrSubstr: "executable file not found", wantWrapped: errExecNotFound},
-		{name: "stdout error fallback", res: shell.CommandResult{ExitCode: 1, Stdout: "gateway 502 bad gateway"}, wantErrSubstr: "502 bad gateway"},
-		{name: "empty output falls back to exit status", res: shell.CommandResult{ExitCode: 2}, wantErrSubstr: "exit status 2"},
-		{name: "exit 0 non-JSON HTML proxy response", res: shell.CommandResult{ExitCode: 0, Stdout: "<html>login</html>"}, wantErrSubstr: "non-JSON"},
-		{name: "exit 0 empty stdout", res: shell.CommandResult{ExitCode: 0, Stdout: "   "}, wantErrSubstr: "non-JSON"},
-	} {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{rawCmd: {tc.res}})
-		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "err-ctx"
-		ok, err := orc.HasAPIGroupVersion(testGroupVersion)
-		if err == nil || ok {
-			t.Errorf("%s: expected error from HasAPIGroupVersion, got (%v, %v)", tc.name, ok, err)
-			continue
-		}
-		if tc.wantWrapped != nil && !errors.Is(err, tc.wantWrapped) {
-			t.Errorf("%s: expected wrapped %v, got %v", tc.name, tc.wantWrapped, err)
-		}
-		if !strings.Contains(err.Error(), tc.wantErrSubstr) || strings.HasSuffix(err.Error(), ": ") {
-			t.Errorf("%s: err = %q, want substring %q", tc.name, err.Error(), tc.wantErrSubstr)
-		}
-		if !slices.Equal(mockExec.Timeouts, []time.Duration{apiGroupProbeTimeout}) {
-			t.Errorf("%s: timeouts = %v, want [%v]", tc.name, mockExec.Timeouts, apiGroupProbeTimeout)
-		}
-		mockExec.AssertAllKubectlPinned(t, "err-ctx")
-	}
-	assertHasAPIGroupVersionBlankGuards(t, testGroupVersion)
-}
-
-func assertHasAPIGroupVersionBlankGuards(t *testing.T, nonBlankGV string) {
-	t.Helper()
-	blankExec := k8stest.NewMockExecutor(nil)
-	orcBlank := newMockedTestClient(blankExec)
-	for _, blank := range []string{"  ", "/ /", "/ / /", "///"} {
-		if ok, err := orcBlank.HasAPIGroupVersion(blank); err != nil || ok {
-			t.Fatalf("HasAPIGroupVersion(%q) = (%v, %v), want (false, nil)", blank, ok, err)
-		}
-	}
-	if ok, err := orcBlank.HasAPIGroupVersion(nonBlankGV); err == nil || ok || !strings.Contains(err.Error(), "--context") {
-		t.Fatalf("blank kubeContext HasAPIGroupVersion(%q) = (%v, %v), want explicit --context error", nonBlankGV, ok, err)
-	}
-	if len(blankExec.Calls) != 0 {
-		t.Fatalf("expected 0 kubectl calls on blank kubeContext, got %v", blankExec.Calls)
-	}
-}
-
-func TestCmdErrorText_AvoidsNilString(t *testing.T) {
-	if got := CmdErrorText(shell.CommandResult{ExitCode: 2}); got != "exit code 2" || strings.Contains(got, "<nil>") {
-		t.Errorf("cmdErrorText(empty stderr, nil err) = %q, want %q", got, "exit code 2")
-	}
-	if got := CmdErrorText(shell.CommandResult{ExitCode: 1, Err: errors.New("boom")}); got != "boom" {
-		t.Errorf("cmdErrorText(empty stderr, err) = %q, want %q", got, "boom")
-	}
-	if got := CmdErrorText(shell.CommandResult{ExitCode: 1, Stderr: "permission denied", Err: errors.New("boom")}); got != "permission denied" {
-		t.Errorf("cmdErrorText(stderr + err) = %q, want %q", got, "permission denied")
-	}
-	if got := CmdErrorText(shell.CommandResult{ExitCode: 1, Stderr: "  \n\t ", Err: errors.New("boom")}); got != "boom" {
-		t.Errorf("cmdErrorText(whitespace stderr + err) = %q, want %q", got, "boom")
 	}
 }
 

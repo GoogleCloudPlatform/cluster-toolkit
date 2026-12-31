@@ -46,20 +46,32 @@ func runVerdictHV(t *testing.T, stdout []byte, exitCode int) (*result, *response
 }
 
 type baseline struct {
-	name, catalog string
-	exit          int
+	name string
+	exit int
+	// measurements is the number of measurements.
+	measurements int
+	// gpus are the GPUs that each per-GPU check reports for.
+	gpus []string
+	// gpuEntities and nodeEntities count the measurements by entity.
+	gpuEntities, nodeEntities int
+	// xidGPU is the GPU that the XID checks report for, or "" when they
+	// report for the node.
+	xidGPU string
 	// xidCount is the per-code XID count in the fixture.
-	xidCount   int
-	maxOutage  int
-	hasMessage bool
+	xidCount  int
+	maxOutage int
+	// failing means every evaluated check fails, with a message, except the
+	// ones allFailPassingChecks lists.
+	failing bool
 }
 
 var baselines = []baseline{
-	{name: cleanFixture, catalog: cleanCatalogVersion, exit: 0, xidCount: 0, maxOutage: 0},
-	{name: kmsgFixture, catalog: kmsgCatalogVersion, exit: 1, xidCount: 1, maxOutage: 33, hasMessage: true},
+	{name: cleanFixture, exit: 0, measurements: cleanMeasurements, gpus: gpuUUIDs, gpuEntities: 40, nodeEntities: 105},
+	{name: allFailFixture, exit: 1, measurements: allFailMeasurements, gpus: allFailGPUUUIDs, gpuEntities: 127, nodeEntities: 8,
+		xidGPU: allFailXIDGPU, xidCount: 1, maxOutage: 33, failing: true},
 }
 
-// forBaselines runs fn once per v0.3.2 baseline, in parallel.
+// forBaselines runs fn once per v0.4.0-rc.1 baseline, in parallel.
 func forBaselines(t *testing.T, fn func(t *testing.T, b baseline, r *result, resp *response, v verdict)) {
 	t.Helper()
 	for _, b := range baselines {
@@ -116,14 +128,17 @@ func TestMinimalSyntheticSmoke(t *testing.T) {
 func TestMappingCountAndOrder(t *testing.T) {
 	t.Parallel()
 	forBaselines(t, func(t *testing.T, b baseline, r *result, resp *response, v verdict) {
-		// 70 check_results + 1 skipped - 1 dropped gpu_compute_apps.
-		if len(resp.Measurements) != 70 {
-			t.Fatalf("measurements = %d, want 70", len(resp.Measurements))
+		if len(resp.Measurements) != b.measurements {
+			t.Fatalf("measurements = %d, want %d", len(resp.Measurements), b.measurements)
 		}
-		// check_id matches byte for byte, in check_results order.
+		// check_id matches byte for byte: check_results order without
+		// gpu_compute_apps, then skipped_checks order.
 		var want []string
-		for _, cr := range v.results() {
-			want = append(want, cr.(map[string]any)["check_id"].(string))
+		for _, cr := range v.measured() {
+			want = append(want, cr["check_id"].(string))
+		}
+		for _, sc := range v["skipped_checks"].([]any) {
+			want = append(want, sc.(map[string]any)["check_id"].(string))
 		}
 		var got []string
 		distinct := map[string]bool{}
@@ -134,8 +149,8 @@ func TestMappingCountAndOrder(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("checkIds = %q, want %q", got, want)
 		}
-		if len(distinct) != 40 {
-			t.Errorf("distinct checkIds = %d, want 40", len(distinct))
+		if len(distinct) != fixtureDistinctChecks {
+			t.Errorf("distinct checkIds = %d, want %d", len(distinct), fixtureDistinctChecks)
 		}
 		// gpu_compute_apps is dropped from measurements but kept in raw_output.
 		if n := len(byCheck(resp, "gpu_compute_apps")); n != 0 {
@@ -144,15 +159,15 @@ func TestMappingCountAndOrder(t *testing.T) {
 		if !strings.Contains(string(r.raw.NodeVerdict), `"gpu_compute_apps"`) {
 			t.Errorf("gpu_compute_apps missing from raw_output.node_verdict")
 		}
-		// Each per-GPU check appears once per GPU.
+		// Each per-GPU check appears once per GPU of the fixture.
 		for _, c := range gpuChecks {
 			var uuids []string
 			for _, m := range byCheck(resp, c) {
 				uuids = append(uuids, gpuUUID(m))
 			}
 			sort.Strings(uuids)
-			if !slices.Equal(uuids, gpuUUIDs) {
-				t.Errorf("%s GPUs = %q, want %q", c, uuids, gpuUUIDs)
+			if !slices.Equal(uuids, b.gpus) {
+				t.Errorf("%s GPUs = %q, want %q", c, uuids, b.gpus)
 			}
 		}
 	})
@@ -167,10 +182,37 @@ func TestMappingComputeAppsInBoth(t *testing.T) {
 	if n := len(byCheck(resp, "gpu_compute_apps")); n != 0 {
 		t.Errorf("gpu_compute_apps measurements = %d, want 0", n)
 	}
-	if len(resp.Measurements) != 70 {
-		t.Errorf("measurements = %d, want 70", len(resp.Measurements))
+	if len(resp.Measurements) != cleanMeasurements {
+		t.Errorf("measurements = %d, want %d", len(resp.Measurements), cleanMeasurements)
 	}
 	wantNodeVerdict(t, r, stdout)
+}
+
+// TestMappingComputeAppsDisabled verifies the deployed --config shape where
+// gpu_compute_apps is absent from check_results and appears only in
+// skipped_checks with CHECK_DISABLED: health-validation runs once with no
+// retry, gpu_compute_apps is dropped from measurements while other
+// CHECK_DISABLED entries remain skipped measurements, and raw_output preserves
+// node_verdict verbatim with no compute_process_cmdlines.
+func TestMappingComputeAppsDisabled(t *testing.T) {
+	t.Parallel()
+	stdout := t3aComputeAppsDisabled(t).json(t)
+	r, resp, f := runVerdictHV(t, stdout, 0)
+	f.wantRuns(t, 1)
+	if n := len(byCheck(resp, "gpu_compute_apps")); n != 0 {
+		t.Errorf("gpu_compute_apps measurements = %d, want 0", n)
+	}
+	if len(resp.Measurements) != cleanMeasurements {
+		t.Errorf("measurements = %d, want %d", len(resp.Measurements), cleanMeasurements)
+	}
+	// Other CHECK_DISABLED entries (such as ib_port_state) still become
+	// skipped measurements.
+	checkSkippedMeasurement(t, one(t, resp, "ib_port_state"), "ib_port_state",
+		"skipped by health-validation: CHECK_DISABLED (experimental check, off unless enabled)", true, true)
+	wantNodeVerdict(t, r, stdout)
+	if strings.Contains(string(r.raw.NodeVerdict), `"compute_process_cmdlines"`) {
+		t.Errorf("raw_output.node_verdict unexpectedly contains compute_process_cmdlines")
+	}
 }
 
 // TestMappingNullCheckResults verifies that null check_results maps to [],
@@ -267,8 +309,8 @@ func TestMappingOrderResultsThenSkips(t *testing.T) {
 func TestMappingEmittedValues(t *testing.T) {
 	t.Parallel()
 	specEmittedValues := loadSpecEmittedValues(t)
-	if len(specEmittedValues) != 37 {
-		t.Fatalf("%s: testRegistry[%s] has %d checks, want 37", specFile, testID, len(specEmittedValues))
+	if len(specEmittedValues) != 58 {
+		t.Fatalf("%s: testRegistry[%s] has %d checks, want 58", specFile, testID, len(specEmittedValues))
 	}
 	forBaselines(t, func(t *testing.T, b baseline, r *result, resp *response, v verdict) {
 		seen := map[string]bool{}
@@ -304,7 +346,7 @@ func TestMappingEmittedValues(t *testing.T) {
 			}
 		}
 		// Non-emitted keys survive in raw_output.
-		for _, k := range []string{`"gpu_id"`, `"compute_process_cmdlines"`, `"outage_durations"`, `"events"`, `"since"`, `"online_cpu_count"`, `"possible_cpu_count"`} {
+		for _, k := range []string{`"gpu_id"`, `"compute_process_cmdlines"`, `"outage_durations"`, `"events"`, `"pci_address"`, `"online_cpu_count"`, `"possible_cpu_count"`} {
 			if !strings.Contains(string(r.raw.NodeVerdict), k) {
 				t.Errorf("%s missing from raw_output.node_verdict", k)
 			}
@@ -428,44 +470,81 @@ func TestMappingMessages(t *testing.T) {
 }
 
 // TestMappingBaselineMessagesAndErrors verifies baseline message pass-through
-// and error omission: messages are [] when omitted and passed through verbatim
-// otherwise; error is omitted on every successful measurement.
+// and errors: messages are [] when omitted and passed through verbatim
+// otherwise; error is omitted on every measurement of a check result and set
+// on every measurement of a skipped check.
 func TestMappingBaselineMessagesAndErrors(t *testing.T) {
 	t.Parallel()
 	forBaselines(t, func(t *testing.T, b baseline, r *result, resp *response, v verdict) {
-		for i, m := range resp.Measurements {
-			if m.Error != nil {
-				t.Errorf("%s error = %q, want omitted", m.CheckID, *m.Error)
-			}
-			var want []string
-			if ms, ok := v.results()[i].(map[string]any)["messages"].([]any); ok {
-				for _, s := range ms {
-					want = append(want, s.(string))
-				}
-			}
-			if want == nil {
-				want = []string{}
-			}
-			if m.Messages == nil || !slices.Equal(m.Messages, want) {
-				t.Errorf("%s messages = %#v, want %#v", m.CheckID, m.Messages, want)
-			}
-			if b.hasMessage && (len(m.Messages) < 1 || len(m.Messages) > 6) {
-				t.Errorf("%s has %d messages, want 1-6", m.CheckID, len(m.Messages))
-			}
+		measured := v.measured()
+		if want := len(measured) + fixtureSkips; len(resp.Measurements) != want {
+			t.Fatalf("measurements = %d, want %d", len(resp.Measurements), want)
 		}
-		// On the wire: no "error" key at all, in any measurement (nor in the
-		// envelope, which holds a response).
-		if strings.Contains(string(r.stdout), `"error"`) {
-			t.Errorf("stdout contains an \"error\" key")
+		passing := allFailPassingChecks()
+		for i, m := range resp.Measurements {
+			if i >= len(measured) {
+				checkBaselineSkippedMeasurement(t, m)
+				continue
+			}
+			checkBaselineMeasuredMessages(t, b, m, measured[i], passing)
+		}
+		// On the wire: an "error" key only in the measurements of the skipped
+		// checks (and none in the envelope, which holds a response).
+		if got := strings.Count(string(r.stdout), `"error"`); got != fixtureSkips {
+			t.Errorf("stdout contains %d \"error\" keys, want %d", got, fixtureSkips)
 		}
 	})
+}
+
+func checkBaselineSkippedMeasurement(t *testing.T, m measurement) {
+	t.Helper()
+	if m.Error == nil || !strings.HasPrefix(*m.Error, "skipped by health-validation: ") {
+		t.Errorf("%s error = %s, want a skip error", m.CheckID, errText(m))
+	}
+	if m.Messages == nil || len(m.Messages) != 0 {
+		t.Errorf("%s messages = %#v, want []", m.CheckID, m.Messages)
+	}
+}
+
+func checkBaselineMeasuredMessages(t *testing.T, b baseline, m measurement, raw map[string]any, passing map[string]bool) {
+	t.Helper()
+	if m.Error != nil {
+		t.Errorf("%s error = %q, want omitted", m.CheckID, *m.Error)
+	}
+	want := wantRawMessages(raw)
+	if m.Messages == nil || !slices.Equal(m.Messages, want) {
+		t.Errorf("%s messages = %#v, want %#v", m.CheckID, m.Messages, want)
+	}
+	// In the failing fixture, health-validation writes a message on
+	// every evaluated check that fails and on none that passes.
+	if b.failing && len(m.Values) != 0 {
+		switch {
+		case passing[m.CheckID] && len(m.Messages) != 0:
+			t.Errorf("%s has %d messages, want none (the check passes)", m.CheckID, len(m.Messages))
+		case !passing[m.CheckID] && (len(m.Messages) < 1 || len(m.Messages) > 6):
+			t.Errorf("%s has %d messages, want 1-6", m.CheckID, len(m.Messages))
+		}
+	}
+}
+
+func wantRawMessages(raw map[string]any) []string {
+	var want []string
+	if ms, ok := raw["messages"].([]any); ok {
+		for _, s := range ms {
+			want = append(want, s.(string))
+		}
+	}
+	if want == nil {
+		want = []string{}
+	}
+	return want
 }
 
 // TestMappingVendorFieldsIgnored verifies that vendor evaluation fields are
 // never copied into a Measurement and stay in raw_output.node_verdict.
 func TestMappingVendorFieldsIgnored(t *testing.T) {
 	t.Parallel()
-	stdout := readTestdata(t, kmsgFixture)
+	stdout := readTestdata(t, allFailFixture)
 	r, resp := runVerdict(t, stdout, 1)
 	vendorFields := []string{"severity", "overall_severity", "severity_by_domain", "recommended_action", "affected_components",
 		"affected_entities", "thresholds", "condition_scope", "maturity_level", "nvidia_endorsed", "span_id", "trace_id"}
@@ -492,8 +571,8 @@ func TestMappingUnknownFields(t *testing.T) {
 	stdout := t19UnknownFields(t).json(t)
 	r, resp, f := runVerdictHV(t, stdout, 0)
 	f.wantRuns(t, 1) // no retry
-	if want := 70 + 1 + len(unknownChecksWithoutValues); len(resp.Measurements) != want {
-		t.Errorf("measurements = %d, want %d (70 + future_check + unknown checks without values)", len(resp.Measurements), want)
+	if want := cleanMeasurements + 1 + len(unknownChecksWithoutValues); len(resp.Measurements) != want {
+		t.Errorf("measurements = %d, want %d (the clean fixture + future_check + unknown checks without values)", len(resp.Measurements), want)
 	}
 	for _, id := range unknownChecksWithoutValues {
 		m := one(t, resp, id)
@@ -527,29 +606,37 @@ func TestMappingUnknownFields(t *testing.T) {
 // Entity attribution.
 
 // TestEntityBaselines verifies entity attribution on both baselines (GPU UUIDs
-// from observed_values.gpu_id, node fallback, ignoring events[].pci_address,
-// and no spurious gpu_id type warnings).
+// from observed_values.gpu_id, node fallback, XID checks on the node or on
+// the GPU that logged the XIDs, and no spurious gpu_id type warnings).
 func TestEntityBaselines(t *testing.T) {
 	t.Parallel()
 	forBaselines(t, func(t *testing.T, b baseline, r *result, resp *response, v verdict) {
+		measured := v.measured()
+		if want := len(measured) + fixtureSkips; len(resp.Measurements) != want {
+			t.Fatalf("measurements = %d, want %d", len(resp.Measurements), want)
+		}
 		var gpus, nodes int
 		for i, m := range resp.Measurements {
-			obs, _ := v.results()[i].(map[string]any)["observed_values"].(map[string]any)
+			// A skipped check has no observed_values and goes to the node.
+			var obs map[string]any
+			if i < len(measured) {
+				obs, _ = measured[i]["observed_values"].(map[string]any)
+			}
 			if checkBaselineMeasurementEntity(t, m, obs) {
 				gpus++
 			} else {
 				nodes++
 			}
 		}
-		if gpus != 40 || nodes != 30 {
-			t.Errorf("entities: %d gpu + %d node, want 40 + 30", gpus, nodes)
+		if gpus != b.gpuEntities || nodes != b.nodeEntities {
+			t.Errorf("entities: %d gpu + %d node, want %d + %d", gpus, nodes, b.gpuEntities, b.nodeEntities)
 		}
 		for _, c := range hostChecks {
 			if !isNode(one(t, resp, c)) {
 				t.Errorf("%s is not attributed to the node", c)
 			}
 		}
-		checkBaselineXIDEntities(t, resp)
+		checkBaselineXIDEntities(t, b, resp)
 		// String gpu_ids and host checks without gpu_id never log a
 		// gpu_id type warning.
 		if line := gpuIDWarning(r); line != "" {
@@ -583,19 +670,28 @@ func checkBaselineMeasurementEntity(t *testing.T, m measurement, obs map[string]
 	return false
 }
 
-func checkBaselineXIDEntities(t *testing.T, resp *response) {
+// checkBaselineXIDEntities checks that every XID check result is attributed
+// to b.xidGPU, or to the node when the fixture names no GPU, and that the
+// skipped XID checks are attributed to the node.
+func checkBaselineXIDEntities(t *testing.T, b baseline, resp *response) {
 	t.Helper()
 	xids := 0
 	for _, m := range resp.Measurements {
-		if strings.HasPrefix(m.CheckID, "gpu_xid_") {
-			xids++
+		if !strings.HasPrefix(m.CheckID, "gpu_xid_") {
+			continue
+		}
+		xids++
+		switch {
+		case m.Error != nil || b.xidGPU == "":
 			if !isNode(m) {
-				t.Errorf("%s entity = %+v, want node (events[].pci_address is not used)", m.CheckID, m.Entity)
+				t.Errorf("%s entity = %+v, want node", m.CheckID, m.Entity)
 			}
+		case gpuUUID(m) != b.xidGPU || m.Entity.Node != nil:
+			t.Errorf("%s entity = %+v, want gpu.uuid %q", m.CheckID, m.Entity, b.xidGPU)
 		}
 	}
-	if xids != 26 {
-		t.Errorf("XID measurements = %d, want 26", xids)
+	if xids != fixtureXIDMeasurements {
+		t.Errorf("XID measurements = %d, want %d", xids, fixtureXIDMeasurements)
 	}
 }
 
@@ -606,10 +702,10 @@ func gpuIDWarning(r *result) string {
 	return stderrLine(r, "gpu_id")
 }
 
-// TestEntityVariants verifies entity attribution for each gpu_id variant (and
-// ignoring affected_entities), that gpu_id is never emitted in values, and
-// that a stderr warning is logged only when gpu_id is present but not a
-// string.
+// TestEntityVariants verifies entity attribution for each gpu_id variant
+// (affected_entities names the GPU only when gpu_id is missing), that gpu_id
+// is never emitted in values, and that a stderr warning is logged only when
+// gpu_id is present but not a string.
 func TestEntityVariants(t *testing.T) {
 	t.Parallel()
 	cases := t13EntityCases()
@@ -666,21 +762,36 @@ func TestXIDBaselines(t *testing.T) {
 			m := one(t, resp, fmt.Sprintf("gpu_xid_%d", c))
 			wantValues(t, m, fmt.Sprintf(`{"fatal_xid_counts": {"%d": %d}}`, c, b.xidCount))
 		}
-		checkBaselineNoEmittedChecks(t, b, resp)
+		// Neither fixture logged these XIDs.
+		for _, c := range quietCriticalXIDCodes {
+			m := one(t, resp, fmt.Sprintf("gpu_xid_%d", c))
+			wantValues(t, m, fmt.Sprintf(`{"xid_counts": {"%d": 0}}`, c))
+		}
+		// The failing fixture logged one fatal Xid 149 of one subtype, which
+		// fails gpu_xid_149 above and that subtype's check here.
+		for _, sub := range nvlink5SubXIDCodes {
+			want := 0
+			if b.failing && sub == allFailSubXIDCode {
+				want = b.xidCount
+			}
+			m := one(t, resp, "gpu_xid_149_"+sub)
+			wantValues(t, m, fmt.Sprintf(`{"sub_xid_code_counts": {"149.%s": %d}}`, strings.ToUpper(sub), want))
+		}
+		wantValues(t, one(t, resp, recoveryActionCheck), noRecoveryActionsJSON)
+		checkBaselineUnmappedXIDChecks(t, resp)
 		checkBaselineRDMAAndRaw(t, b, r, resp)
 	})
 }
 
-func checkBaselineNoEmittedChecks(t *testing.T, b baseline, resp *response) {
+// checkBaselineUnmappedXIDChecks checks that XID checks the spec does not
+// evaluate get empty values and no error.
+func checkBaselineUnmappedXIDChecks(t *testing.T, resp *response) {
 	t.Helper()
-	for _, id := range noEmittedValuesChecks {
+	for _, id := range unmappedXIDChecks {
 		m := one(t, resp, id)
 		wantValues(t, m, `{}`)
-		if !isNode(m) {
-			t.Errorf("%s entity = %+v, want node", id, m.Entity)
-		}
-		if b.hasMessage && len(m.Messages) == 0 {
-			t.Errorf("%s has no messages", id)
+		if m.Error != nil {
+			t.Errorf("%s error = %q, want omitted", id, *m.Error)
 		}
 	}
 }
@@ -698,12 +809,12 @@ func checkBaselineRDMAAndRaw(t *testing.T, b baseline, r *result, resp *response
 		}
 	}
 	// Raw XID and rdma fields stay only in raw_output.node_verdict.
-	for _, k := range []string{`"event_count"`, `"xid_counts"`, `"fatal_xid_counts"`, `"since"`, `"outage_durations"`, `"flap_events"`} {
+	for _, k := range []string{`"events"`, `"pci_address"`, `"xid_counts"`, `"fatal_xid_counts"`, `"sub_xid_code_counts"`, `"recovery_action_counts"`, `"outage_durations"`} {
 		if !strings.Contains(string(r.raw.NodeVerdict), k) {
 			t.Errorf("%s missing from raw_output.node_verdict", k)
 		}
 	}
-	if b.name == kmsgFixture && !strings.Contains(string(r.raw.NodeVerdict), `"0008:06:00"`) {
+	if b.name == allFailFixture && !strings.Contains(string(r.raw.NodeVerdict), `"0008:06:00"`) {
 		t.Errorf("events[].pci_address missing from raw_output.node_verdict")
 	}
 }
@@ -712,18 +823,22 @@ func checkBaselineRDMAAndRaw(t *testing.T, b baseline, r *result, resp *response
 // when the raw map has 27.
 func TestXIDNarrowing(t *testing.T) {
 	t.Parallel()
-	v := kmsgVerdict(t)
-	raw := v.result(t, "gpu_xid_79", 0)["observed_values"].(map[string]any)["xid_counts"].(map[string]any)
-	if len(raw) != 27 {
-		t.Fatalf("fixture gpu_xid_79 xid_counts has %d keys, want 27", len(raw))
+	raw := map[string]any{}
+	for code := 60; code < 87; code++ {
+		raw[fmt.Sprint(code)] = num("1")
 	}
-	_, resp := runVerdict(t, readTestdata(t, kmsgFixture), 1)
+	if len(raw) != 27 {
+		t.Fatalf("xid_counts has %d keys, want 27", len(raw))
+	}
+	obs := xidObs(raw, map[string]any{"79": num("1")})
+	_, resp := runVerdict(t, synthetic(t, []any{checkResult("gpu_xid_79", obs)}, nil).json(t), 1)
 	m := one(t, resp, "gpu_xid_79")
 	xc, ok := m.Values["xid_counts"].(map[string]any)
 	if !ok || len(xc) != 1 || len(m.Values) != 1 {
 		t.Errorf("gpu_xid_79 values = %v, want only xid_counts with one key", m.Values)
 	}
-	for _, k := range []string{"count", "fatal_count", "event_count", "events", "since", "fatal_xid_counts"} {
+	wantValues(t, m, `{"xid_counts": {"79": 1}}`)
+	for _, k := range []string{"events", "gpu_id", "pci_address", "fatal_xid_counts"} {
 		if _, ok := m.Values[k]; ok {
 			t.Errorf("gpu_xid_79 values contain %q", k)
 		}

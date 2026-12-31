@@ -143,7 +143,7 @@ variable "network_profile" {
   This field can be set only at resource creation time. For example, the
   following are valid URLs:
   - https://www.googleapis.com/compute/beta/projects/{projectId}/global/networkProfiles/{network_profile_name}
-  - projects/{projectId}/global/networkProfiles/{network_profile_name}}
+  - projects/{projectId}/global/networkProfiles/{network_profile_name}
   EOT
   type        = string
   nullable    = false

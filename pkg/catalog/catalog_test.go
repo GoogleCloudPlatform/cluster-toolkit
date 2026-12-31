@@ -249,6 +249,7 @@ func verifyCommunityAndSpecialBlueprints(t *testing.T, byPath map[string]Bluepri
 		"community/examples/hpc-slinky/hpc-slinky.yaml":       "slurm-on-gke (slinky)",
 		"community/examples/slurm-gke/slurm-gke.yaml":         "slurm-on-gke (slinky)",
 		"community/examples/flux-framework/flux-cluster.yaml": "flux",
+		"community/examples/hpc-ocs.yaml":                     "ocs",
 	} {
 		if bp, ok := byPath[path]; !ok || bp.Scheduler != wantSched {
 			t.Errorf("expected %s scheduler=%s, got %+v", path, wantSched, bp)
@@ -293,15 +294,40 @@ func verifyMultiBlueprintDescriptions(t *testing.T, byPath map[string]BlueprintE
 	}
 }
 
-func TestSkipAIAssistedAndYAMLQuoting(t *testing.T) {
-	root := testRepoRoot(t)
-	tmpDir := t.TempDir()
-	aiBP := filepath.Join(tmpDir, "custom.yaml")
-	content := "blueprint_name: custom\nai_assisted: true\ndeployment_groups:\n- group: primary\n  modules:\n  - id: net\n    source: modules/network/vpc\n"
-	if err := os.WriteFile(aiBP, []byte(content), 0644); err != nil {
-		t.Fatalf("failed to write temp blueprint: %v", err)
+func clearGitEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || !strings.HasPrefix(k, "GIT_") {
+			continue
+		}
+		switch k {
+		case "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM":
+			continue
+		}
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
 	}
-	if _, ok := parseBlueprintEntry(root, aiBP, nil, nil); ok {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("failed to create dir for %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write %s: %v", path, err)
+	}
+}
+
+func TestSkipAIAssistedAndYAMLQuoting(t *testing.T) {
+	tmpRepo := t.TempDir()
+	aiBP := filepath.Join(tmpRepo, "examples", "custom.yaml")
+	aiContent := "blueprint_name: custom\nai_assisted: true\ndeployment_groups:\n- group: primary\n  modules:\n  - id: net\n    source: modules/network/vpc\n"
+	writeTestFile(t, aiBP, aiContent)
+	if _, ok := parseBlueprintEntry(tmpRepo, aiBP, nil, nil); ok {
 		t.Errorf("expected blueprint with ai_assisted: true to be skipped by parseBlueprintEntry")
 	}
 	for _, s := range []string{"line1\nline2", "col1\tcol2", "cr\rreturn"} {
@@ -309,20 +335,44 @@ func TestSkipAIAssistedAndYAMLQuoting(t *testing.T) {
 			t.Errorf("expected needsQuotedYAMLString(%q) to be true", s)
 		}
 	}
-	untrackedDeploy := filepath.Join(root, "examples", "hpc-slurm-deployment.yaml")
-	if err := os.WriteFile(untrackedDeploy, []byte("vars:\n  project_id: leaked-project\n"), 0644); err != nil {
-		t.Fatalf("failed to write untracked deployment file: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Remove(untrackedDeploy) })
 
-	blueprints, err := ScanBlueprints(root, nil)
+	clearGitEnv(t)
+	if err := exec.Command("git", "init", tmpRepo).Run(); err != nil {
+		t.Skipf("git init unavailable: %v", err)
+	}
+	verifyTrackedVsUntrackedScan(t, tmpRepo)
+}
+
+func verifyTrackedVsUntrackedScan(t *testing.T, tmpRepo string) {
+	t.Helper()
+	examplesDir := filepath.Join(tmpRepo, "examples")
+	slurmContent := "blueprint_name: hpc-slurm\nvars:\n  project_id:\ndeployment_groups:\n- group: primary\n  modules:\n  - id: net\n    source: modules/network/vpc\n"
+	writeTestFile(t, filepath.Join(examplesDir, "hpc-slurm.yaml"), slurmContent)
+	if out, err := exec.Command("git", "-C", tmpRepo, "add", "examples/hpc-slurm.yaml", "examples/custom.yaml").CombinedOutput(); err != nil {
+		t.Fatalf("git add failed: %v\n%s", err, out)
+	}
+
+	writeTestFile(t, filepath.Join(examplesDir, "hpc-slurm-deployment.yaml"), "vars:\n  project_id: leaked-project\n")
+	untrackedBPContent := "blueprint_name: untracked-blueprint\ndeployment_groups:\n- group: primary\n  modules:\n  - id: net\n    source: modules/network/vpc\n"
+	writeTestFile(t, filepath.Join(examplesDir, "untracked-blueprint.yaml"), untrackedBPContent)
+
+	blueprints, err := ScanBlueprints(tmpRepo, nil)
 	if err != nil {
 		t.Fatalf("ScanBlueprints failed with untracked file present: %v", err)
 	}
-	verifyAllDeploymentFilesPaired(t, root, blueprints)
 	byPath := indexBlueprintsByPath(t, blueprints)
-	if slurm := byPath["examples/hpc-slurm.yaml"]; slurm.DeploymentPath != "" || slurm.Vars["project_id"] != nil {
+	slurm, ok := byPath["examples/hpc-slurm.yaml"]
+	if !ok {
+		t.Fatalf("expected tracked examples/hpc-slurm.yaml in catalog, got %v", blueprints)
+	}
+	if slurm.DeploymentPath != "" || slurm.Vars["project_id"] != nil {
 		t.Errorf("untracked deployment file leaked into hpc-slurm catalog entry: deployment_path=%q project_id=%v", slurm.DeploymentPath, slurm.Vars["project_id"])
+	}
+	if _, leaked := byPath["examples/untracked-blueprint.yaml"]; leaked {
+		t.Errorf("untracked blueprint examples/untracked-blueprint.yaml must be skipped by ScanBlueprints")
+	}
+	if _, aiLeaked := byPath["examples/custom.yaml"]; aiLeaked {
+		t.Errorf("ai_assisted blueprint examples/custom.yaml must be skipped by ScanBlueprints")
 	}
 }
 
@@ -523,8 +573,26 @@ func verifyLLMsRenderOutputs(t *testing.T, cat Catalog) {
 	if strings.Contains(llms1, "a4xm_reservation_name") {
 		t.Errorf("RenderLLMsTxt must not contain non-existent variable name a4xm_reservation_name")
 	}
+	verifyPerPoolReservationVars(t, llms1)
 	verifyLLMsMatrixRows(t, llms1, cat.Blueprints)
 	verifyLLMsFullOutput(t, cat)
+}
+
+func verifyPerPoolReservationVars(t *testing.T, llms string) {
+	t.Helper()
+	found := false
+	for line := range strings.SplitSeq(llms, "\n") {
+		perPool := strings.Contains(line, "GKE per-pool reservation variables")
+		found = found || perPool
+		for _, v := range []string{"`trainer_reservation_affinity`", "`rollout_reservation_affinity`"} {
+			if strings.Contains(line, "reservation variables") && strings.Contains(line, v) != perPool {
+				t.Errorf("%s must be listed only as a GKE per-pool reservation variable, got line: %s", v, line)
+			}
+		}
+	}
+	if !found {
+		t.Error("RenderLLMsTxt is missing the GKE per-pool reservation variables")
+	}
 }
 
 func verifyLLMsMatrixRows(t *testing.T, llmsTxt string, blueprints []BlueprintEntry) {
@@ -648,12 +716,7 @@ func TestModuleServicesForSourceRelativeLocalDir(t *testing.T) {
 }
 
 func TestScanBlueprintsInUntrackedBundleInsideGitRepo(t *testing.T) {
-	for _, kv := range os.Environ() {
-		if k, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "GIT_") {
-			t.Setenv(k, "")
-			_ = os.Unsetenv(k)
-		}
-	}
+	clearGitEnv(t)
 	parentGitRepo := t.TempDir()
 	if err := exec.Command("git", "init", parentGitRepo).Run(); err != nil {
 		t.Skipf("git init unavailable: %v", err)
@@ -790,6 +853,27 @@ func TestInferAcceleratorsAndWorkloads(t *testing.T) {
 			if !allowedWorkloads[w] {
 				t.Errorf("%s has non-canonical workload %q", bp.Path, w)
 			}
+		}
+	}
+}
+
+func TestInferSchedulerOpenClusterScheduler(t *testing.T) {
+	cases := []struct {
+		sources []string
+		want    string
+	}{
+		{[]string{"modules/network/vpc", "community/modules/scheduler/ocs-qmaster", "community/modules/compute/ocs-execd"}, "ocs"},
+		{[]string{"community/modules/compute/ocs-execd"}, "ocs"},
+		// A path that merely contains the letters must not match.
+		{[]string{"docs/tutorials/some-module", "modules/network/vpc"}, "none"},
+	}
+	for _, tc := range cases {
+		modules := make([]ModuleSummary, len(tc.sources))
+		for i, source := range tc.sources {
+			modules[i] = ModuleSummary{Source: source}
+		}
+		if got := inferScheduler(modules); got != tc.want {
+			t.Errorf("inferScheduler(%v) = %q, want %q", tc.sources, got, tc.want)
 		}
 	}
 }

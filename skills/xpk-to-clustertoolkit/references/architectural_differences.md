@@ -30,7 +30,7 @@ When migrating workflows from XPK to Cluster Toolkit, understand these core stru
 ## 2. TPU Workload Topology & Node Count
 
 - **XPK**: Accepts `--num-nodes` alongside `--tpu-type` in `xpk workload create`.
-- **Cluster Toolkit**: `gcluster job submit` explicitly rejects `--num-nodes` for TPU jobs (`cmd/job/submit.go:226 (validateTPUFlags)`). In Cluster Toolkit, TPU node counts are computed deterministically from the slice `--topology` and accelerator machine type (`pkg/config/hardware.go`). Passing `--num-nodes` to a TPU job causes a validation failure.
+- **Cluster Toolkit**: `gcluster job submit` explicitly rejects `--num-nodes` for TPU jobs (`cmd/job/submit.go:226 (validateTPUFlags)`). In Cluster Toolkit, TPU node counts are computed deterministically from the slice `--topology` and accelerator machine type (`pkg/hardware/hardware.go`). Passing `--num-nodes` to a TPU job causes a validation failure.
 
 ---
 

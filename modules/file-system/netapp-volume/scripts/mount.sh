@@ -19,6 +19,13 @@ LOCAL_MOUNT=$3
 FS_TYPE=$4
 MOUNT_OPTIONS=$5
 
+for arg_name in SERVER_IPS REMOTE_MOUNT LOCAL_MOUNT FS_TYPE MOUNT_OPTIONS; do
+	if [[ "${!arg_name}" == *[[:space:]]* ]]; then
+		echo "Invalid ${arg_name}: must not contain whitespace or newline characters" >&2
+		exit 1
+	fi
+done
+
 # accept a list of colon-separated IPs and randomly pick one to enable load balancing
 # In recent changes cluster toolkit doesn't seem to use this file anymore,
 # which makes all mounts use the first IP in the list. Needs to be investigated in future.

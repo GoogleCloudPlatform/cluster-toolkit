@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -717,5 +718,88 @@ func TestSetTelemetryProjectID_Wiring(t *testing.T) {
 	cluster.OnTelemetryProjectResolved("wired-cluster-proj")
 	if got, set := telemetryCollector.GetProjectID(); got != "wired-cluster-proj" || !set {
 		t.Errorf("after cluster hook, telemetryCollector.GetProjectID() = (%q, %v), want (%q, true)", got, set, "wired-cluster-proj")
+	}
+}
+
+func TestExecute_LazyTfVersion(t *testing.T) {
+	_, resetTelemetryState := setupIsolatedExecuteTest(t)
+	origTfVersion := tfVersionFunc
+	origCommitInfo := GitCommitInfo
+	origTagVersion := GitTagVersion
+	origBranch := GitBranch
+	origTmpl := rootCmd.VersionTemplate()
+	t.Cleanup(func() {
+		tfVersionFunc = origTfVersion
+		GitCommitInfo = origCommitInfo
+		GitTagVersion = origTagVersion
+		GitBranch = origBranch
+		rootCmd.SetVersionTemplate(origTmpl)
+		_ = rootCmd.Flags().Set("version", "false")
+		_ = rootCmd.Flags().Set("help", "false")
+		_ = job.JobCmd.Flags().Set("help", "false")
+	})
+
+	GitCommitInfo = "v1.111.0-test"
+	GitTagVersion = "v1.111.0"
+	GitBranch = "develop"
+
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		tfVer     string
+		tfErr     error
+		wantCalls int
+		wantSub   string
+		forbidSub string
+	}{
+		{
+			name:      "gcluster job --help never calls tfVersionFunc",
+			args:      []string{"job", "--help"},
+			tfVer:     "1.12.2",
+			wantCalls: 0,
+		},
+		{
+			name:      "--version calls tfVersionFunc lazily and renders Terraform version",
+			args:      []string{"--version"},
+			tfVer:     "1.12.2",
+			wantCalls: 1,
+			wantSub:   "Terraform version: 1.12.2\n",
+		},
+		{
+			name:      "--version omits Terraform line when tfVersionFunc fails",
+			args:      []string{"--version"},
+			tfErr:     errors.New("terraform not found"),
+			wantCalls: 1,
+			forbidSub: "Terraform version:",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetTelemetryState()
+			_ = rootCmd.Flags().Set("version", "false")
+			_ = rootCmd.Flags().Set("help", "false")
+			_ = job.JobCmd.Flags().Set("help", "false")
+			var calls int
+			tfVersionFunc = func() (string, error) {
+				calls++
+				return tc.tfVer, tc.tfErr
+			}
+			var out bytes.Buffer
+			rootCmd.SetOut(&out)
+			rootCmd.SetErr(&out)
+			rootCmd.SetArgs(tc.args)
+
+			if err := Execute(); err != nil {
+				t.Fatalf("Execute(%v) err = %v", tc.args, err)
+			}
+			if calls != tc.wantCalls {
+				t.Errorf("tfVersionFunc called %d times, want %d", calls, tc.wantCalls)
+			}
+			if tc.wantSub != "" && !strings.Contains(out.String(), tc.wantSub) {
+				t.Errorf("output = %q, want substring %q", out.String(), tc.wantSub)
+			}
+			if tc.forbidSub != "" && strings.Contains(out.String(), tc.forbidSub) {
+				t.Errorf("output = %q, want no %q", out.String(), tc.forbidSub)
+			}
+		})
 	}
 }

@@ -13,7 +13,6 @@
 # limitations under the License.
 """ workbench.py """
 
-import json
 from collections import defaultdict
 from asgiref.sync import sync_to_async
 
@@ -41,25 +40,41 @@ from ..models import (
     FilesystemImpl,
 )
 from ..forms import WorkbenchForm, WorkbenchMountPointForm
+from ..permissions import ClusterAdminRequiredMixin, is_cluster_admin
 from ..cluster_manager import cloud_info
 from ..cluster_manager.workbenchinfo import WorkbenchInfo
 from .asyncview import BackendAsyncView
 
 
+def _workbenches_for_user(qs, user):
+    if not getattr(user, "is_authenticated", False):
+        return qs.none()
+    if is_cluster_admin(user):
+        return qs
+    return qs.filter(Q(owner=user) | Q(trusted_user=user)).distinct()
+
+
 class WorkbenchListView(LoginRequiredMixin, generic.ListView):
-    """Custom ListView for Cluster model"""
+    """Custom ListView for Workbench model"""
 
     model = Workbench
     template_name = "workbench/list.html"
 
+    def get_queryset(self):
+        return _workbenches_for_user(super().get_queryset(), self.request.user)
+
     def get_context_data(self, *args, **kwargs):
         loading = 0
-        for cluster in Workbench.objects.all():
-            if cluster.status in ["c", "i", "t"]:
+        workbenches = getattr(self, "object_list", None)
+        if workbenches is None:
+            workbenches = self.get_queryset()
+        for workbench in workbenches:
+            if workbench.status in ["c", "i", "t"]:
                 loading = 1
                 break
         context = super().get_context_data(*args, **kwargs)
         context["loading"] = loading
+        context["admin_view"] = 1 if is_cluster_admin(self.request.user) else 0
         context["navtab"] = "workbench"
         return context
 
@@ -70,15 +85,19 @@ class WorkbenchDetailView(LoginRequiredMixin, generic.DetailView):
     model = Workbench
     template_name = "workbench/detail.html"
 
+    def get_queryset(self):
+        return _workbenches_for_user(super().get_queryset(), self.request.user)
+
     def get_context_data(self, **kwargs):
         """Perform extra query to populate instance types data"""
         context = super().get_context_data(**kwargs)
+        context["admin_view"] = 1 if is_cluster_admin(self.request.user) else 0
         context["navtab"] = "workbench"
 
         return context
 
 
-class WorkbenchCreateView1(LoginRequiredMixin, generic.ListView):
+class WorkbenchCreateView1(ClusterAdminRequiredMixin, generic.ListView):
     """Custom view for the first step of cluster creation"""
 
     model = Credential
@@ -98,7 +117,7 @@ class WorkbenchCreateView1(LoginRequiredMixin, generic.ListView):
         )
 
 
-class WorkbenchCreateView2(LoginRequiredMixin, CreateView):
+class WorkbenchCreateView2(ClusterAdminRequiredMixin, CreateView):
     """Custom CreateView for Workbench model"""
 
     template_name = "workbench/create_form.html"
@@ -151,6 +170,13 @@ class WorkbenchCreateView2(LoginRequiredMixin, CreateView):
         for wb_mp in mountpoints:
             wb_mp.save()
         form.save_m2m()
+        BackendAsyncView.start_background_task(
+            self.request.user,
+            "Create Workbench",
+            BackendCreateWorkbench().cmd,
+            self.object,
+            self.object.cloud_credential.detail,
+        )
         messages.success(
             self.request,
             "A record for this workbench has been created. Please add any "
@@ -180,19 +206,16 @@ class WorkbenchCreateView2(LoginRequiredMixin, CreateView):
             cluster_subnets[icluster.subnet.id][icluster.id] = icluster.name
 
         context["cluster_subnets"] = dict(cluster_subnets)
-        context["subnet_regions"] = json.dumps(subnet_regions)
-        context["region_info"] = json.dumps(region_info)
+        context["subnet_regions"] = subnet_regions
+        context["region_info"] = region_info
         context["navtab"] = "workbench"
         return context
 
     def get_success_url(self):
-        # Redirect to backend view that creates cluster files
-        return reverse(
-            "backend-create-workbench", kwargs={"pk": self.object.pk}
-        )
+        return reverse("workbench-update", kwargs={"pk": self.object.pk})
 
 
-class WorkbenchUpdate(LoginRequiredMixin, UpdateView):
+class WorkbenchUpdate(ClusterAdminRequiredMixin, UpdateView):
     """Custom DetailView for Cluster model"""
 
     model = Workbench
@@ -256,10 +279,7 @@ class WorkbenchUpdate(LoginRequiredMixin, UpdateView):
         return FormClass(instance=self.object, **kwargs)
 
     def get_success_url(self):
-        # Update the Terraform
-        return reverse(
-            "backend-update-workbench", kwargs={"pk": self.object.pk}
-        )
+        return reverse("workbench-detail", kwargs={"pk": self.object.pk})
 
     def form_valid(self, form):
         context = self.get_context_data()
@@ -276,15 +296,21 @@ class WorkbenchUpdate(LoginRequiredMixin, UpdateView):
             self.object = form.save()
             workbenchmountpoints.instance = self.object
             workbenchmountpoints.save()
+        BackendAsyncView.start_background_task(
+            self.request.user,
+            "Update Workbench",
+            BackendUpdateWorkbench().cmd,
+            self.object,
+        )
         msg = (
             "Workbench configuration updated. Click 'create' to provision "
             "the workbench"
         )
         messages.success(self.request, msg)
-        return super().form_valid(form)
+        return HttpResponseRedirect(self.get_success_url())
 
 
-class WorkbenchDeleteView(LoginRequiredMixin, DeleteView):
+class WorkbenchDeleteView(ClusterAdminRequiredMixin, DeleteView):
     """Custom DeleteView for Workbench model"""
 
     model = Workbench
@@ -301,7 +327,7 @@ class WorkbenchDeleteView(LoginRequiredMixin, DeleteView):
         return reverse("workbench")
 
 
-class WorkbenchDestroyView(LoginRequiredMixin, generic.DetailView):
+class WorkbenchDestroyView(ClusterAdminRequiredMixin, generic.DetailView):
     """Custom View to confirm Workbench destroy"""
 
     model = Workbench
@@ -314,7 +340,7 @@ class WorkbenchDestroyView(LoginRequiredMixin, generic.DetailView):
 
 
 class BackendCreateWorkbench(BackendAsyncView):
-    """A view to make async call to create a new cluster"""
+    """A view to make async call to create a new workbench"""
 
     @sync_to_async
     def get_orm(self, workbench_id):
@@ -326,11 +352,13 @@ class BackendCreateWorkbench(BackendAsyncView):
 
         WorkbenchInfo(workbench).create_workbench_dir(creds)
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("workbench-update", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
@@ -341,7 +369,7 @@ class BackendCreateWorkbench(BackendAsyncView):
 
 
 class BackendStartWorkbench(BackendAsyncView):
-    """A view to make async call to create a new cluster"""
+    """A view to make async call to start a workbench"""
 
     @sync_to_async
     def get_orm(self, workbench_id):
@@ -352,11 +380,13 @@ class BackendStartWorkbench(BackendAsyncView):
 
         WorkbenchInfo(workbench).start()
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("workbench-detail", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
@@ -395,7 +425,7 @@ class BackendDestroyWorkbench(BackendAsyncView):
 
 
 class BackendUpdateWorkbench(BackendAsyncView):
-    """A view to make async call to create a new cluster"""
+    """A view to make async call to update a workbench"""
 
     @sync_to_async
     def get_orm(self, workbench_id):
@@ -406,11 +436,13 @@ class BackendUpdateWorkbench(BackendAsyncView):
 
         WorkbenchInfo(workbench).copy_startup_script()
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("workbench-detail", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)

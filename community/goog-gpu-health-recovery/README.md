@@ -30,39 +30,46 @@ On a Compute Engine instance, the tool picks the `--platform` value from the ins
 ### Prerequisites
 
 - A [supported instance](#supported-platforms) with the NVIDIA driver installed.
-- [NVIDIA health-validation](https://github.com/dsx-ai-factory/health-validation) (release `toolkit/v0.3.3`, output schema `0.3`), installed from upstream or with the Makefile target below (including the permissions its checks need, such as reading the system journal).
+- [NVIDIA health-validation](https://github.com/dsx-ai-factory/health-validation) (release `v0.4.0`, output schema `0.7`), built with `make build-all` below or installed separately from upstream. See the [health-validation prerequisites](https://github.com/dsx-ai-factory/health-validation/blob/v0.4.0/README.md#prerequisites) and [integration guide](https://github.com/dsx-ai-factory/health-validation/blob/v0.4.0/docs/integration.md) for its system requirements, permissions (such as reading the system journal), and setup:
+  - [NVIDIA DCGM](https://github.com/NVIDIA/DCGM) 4 (`libdcgm.so.4` and a running `nv-hostengine`), used for the GPU power, power-limit, performance-state, and throttle checks and `nvlink_fabric` (reported as `NO_RESULT` without it). Check whether your OS image already includes DCGM 4 and has `nv-hostengine` running (for example, `ldconfig -p | grep libdcgm.so.4` and `systemctl status nvidia-dcgm` or `pgrep -x nv-hostengine`) before installing it.
 - Write access to `/var/lib/gpu-health-recovery` and `/var/log/gpu-health-recovery`.
-- [Go 1.25](https://go.dev/dl/) or later and `make` to build and install the binaries.
+- [Go 1.25](https://go.dev/dl/) or later and `make` to build and install the binaries (plus `git`, `gcc`, and network access when building `health-validation` with `make build-all` or `make build-dsx-hv`).
 
-### Install
+### Install and Upgrade
 
-Run the following on the instance from the top of your `cluster-toolkit` checkout to build and install `gpu-health-recovery`, its plugins, the spec, the cloud config, and the default `dsx-hv-plugin` config:
+Run the following on the instance from the top of your `cluster-toolkit` checkout to build and install `gpu-health-recovery`, its plugins, the spec, the configs, and the pinned `health-validation` release (the `health-validation` build may download a newer Go toolchain):
 
 ```bash
 cd community/goog-gpu-health-recovery/gpu-health-recovery
-make build
-sudo make install
+make build-all
+sudo make install-all
 ```
 
-`sudo make install` installs to these paths:
+To upgrade an existing installation after pulling a newer release, run `make build-all` and `sudo make upgrade` to update all binaries and Google-managed configs together. Any customized `health_recovery_spec.yaml` is backed up to `.bak.<timestamp>` so you can re-apply local edits.
+
+`sudo make install-all` (and `sudo make upgrade`) installs to these paths:
 
 | Path | Contents |
 | :--- | :--- |
 | `/usr/local/bin/gpu-health-recovery` | `gpu-health-recovery` binary |
+| `/usr/local/bin/health-validation` | Pinned NVIDIA `health-validation` binary (`HEALTH_VALIDATION_PATH`) |
 | `/usr/lib/gpu-health-recovery/plugins/` | Plugin binaries |
 | `/usr/lib/gpu-health-recovery/plugins/dsx-hv-plugin.config.json` | Default `dsx-hv-plugin` config (kept on reinstall) |
-| `/etc/gpu-health-recovery/health_recovery_spec.yaml` | Default spec (overwritten on reinstall) |
+| `/usr/lib/gpu-health-recovery/plugins/dsx-hv-plugin.health-validation.yaml` | `health-validation` configuration that `dsx-hv-plugin` runs it with (Google-managed, overwritten on reinstall) |
+| `/etc/gpu-health-recovery/health_recovery_spec.yaml` | Default spec (existing differing file is backed up to `.bak.<timestamp>` before replacement) |
 | `/etc/gpu-health-recovery/cloud_config.json` | Cloud config that maps machine types to platforms (Google-managed, overwritten on reinstall) |
 | `/var/lib/gpu-health-recovery` and `/var/log/gpu-health-recovery` | State and log directories |
 
-The Makefile can also build and install the pinned `health-validation` release to `/usr/local/bin/health-validation` (requires `git`, `gcc`, and network access; the build may download a newer Go toolchain). Run from the same directory:
+If you installed `health-validation` separately from upstream (and do not want `install-all` to overwrite `/usr/local/bin/health-validation`), or want to build only the Go components without `git`, `gcc`, or network access, use the split targets instead:
 
 ```bash
-make build-dsx-hv
-sudo make install-dsx-hv
+make build
+sudo make install
 ```
 
-If `health-validation` is not at `/usr/local/bin/health-validation`, run `sudo make install HEALTH_VALIDATION_PATH=/abs/path/to/health-validation`. Re-running `make install` leaves an existing `/usr/lib/gpu-health-recovery/plugins/dsx-hv-plugin.config.json` alone, so edit it directly if you need to change the path later.
+You can also build and install `health-validation` on its own with `make build-dsx-hv` and `sudo make install-dsx-hv`.
+
+If `health-validation` is not at `/usr/local/bin/health-validation`, pass `HEALTH_VALIDATION_PATH=/abs/path/to/health-validation` to `sudo make install-all` (or `sudo make install`). Re-running install leaves an existing `/usr/lib/gpu-health-recovery/plugins/dsx-hv-plugin.config.json` intact: `install-all` (and `upgrade`) fails before modifying files if that config points to a different path than `HEALTH_VALIDATION_PATH`, while `install` and `install-dsx-hv` print a warning. Edit `dsx-hv-plugin.config.json` directly if you need to move `health-validation`.
 
 ### Quick Start
 
@@ -86,7 +93,7 @@ You can run the tool at any time, for example before or after a job, or after a 
    | :--- | :--- | :--- | :--- |
    | `approve-emergent-maintenance` | Off-host | [Starts pending emergent maintenance](https://docs.cloud.google.com/ai-hypercomputer/docs/manage/host-events#start-maintenance) | Start a fresh run |
    | `report-faulty-host` | Off-host | [Reports the host as faulty](https://docs.cloud.google.com/ai-hypercomputer/docs/manage/report-faulty-host) for repair | Start a fresh run |
-   | `reboot-os` | On-host | Reboots the guest OS | Resume with `--resume-after-recovery=reboot-os` |
+   | `reboot-os` | On-host | Reboots the guest OS (currently also used where `health-validation` recommends `reset_gpu`; see [troubleshooting](docs/troubleshooting.md#the-report-recommends-reboot-os-but-health-validation-says-reset_gpu)) | Resume with `--resume-after-recovery=reboot-os` |
    | `hold-node` | None | Holds the instance drained for [sub-block repair](https://docs.cloud.google.com/ai-hypercomputer/docs/manage/report-faulty-sub-block) | Start a fresh run |
 
    From Cloud Shell or another machine with IAM permission to manage the instance, run the `gcloud` commands unchanged. Make sure the instance's project is the active `gcloud` project there.
@@ -100,7 +107,7 @@ You can run the tool at any time, for example before or after a job, or after a 
 
 #### Example Output
 
-This recovery report is trimmed to the fields you act on. The `gpu_xid_149` check failed, and the recommended action is `reboot-os`:
+This recovery report is trimmed to the fields you act on. The `gpu_xid_48` check failed on one GPU, and the recommended action is `reboot-os`:
 
 ```json
 {
@@ -108,7 +115,7 @@ This recovery report is trimmed to the fields you act on. The `gpu_xid_149` chec
   "journey_status": "OPEN",
   "latest_detection_result": {
     "status": "UNHEALTHY",
-    "pass_count": 67,
+    "pass_count": 88,
     "no_result_count": 0,
     "fail_count": 1,
     "failed_checks": [
@@ -116,8 +123,9 @@ This recovery report is trimmed to the fields you act on. The `gpu_xid_149` chec
         "test_id": "dsx-hv-passive-check",
         "checks": [
           {
-            "check_id": "gpu_xid_149",
-            "messages": ["GPU Xid 149 detected: NVLink NETIR error (Fatal)."]
+            "entity": {"gpu": {"uuid": "GPU-00000000-0000-4000-8000-000000000004"}},
+            "check_id": "gpu_xid_48",
+            "messages": ["GPU Xid 48 detected: double bit ECC error."]
           }
         ]
       }
@@ -126,10 +134,12 @@ This recovery report is trimmed to the fields you act on. The `gpu_xid_149` chec
   "recovery_guide": {
     "action_id": "reboot-os",
     "recovery_command": "sudo systemctl reboot",
-    "customer_message": "Detected gpu_xid_149 on the node. Follow these steps: ..."
+    "customer_message": "Detected gpu_xid_48 on GPU (GPU-00000000-0000-4000-8000-000000000004). Follow these steps: ..."
   }
 }
 ```
+
+An XID check reports for the GPU that logged the XID, so `entity` names that GPU. `reboot-os` still applies to the whole node.
 
 <details>
 <summary>Full JSON reports (recovery and pass)</summary>
@@ -145,7 +155,7 @@ Recovery report, as the first run prints it:
   "journey_status": "OPEN",
   "latest_detection_result": {
     "status": "UNHEALTHY",
-    "pass_count": 67,
+    "pass_count": 88,
     "no_result_count": 0,
     "fail_count": 1,
     "failed_checks": [
@@ -154,17 +164,19 @@ Recovery report, as the first run prints it:
         "checks": [
           {
             "entity": {
-              "node": {}
+              "gpu": {
+                "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+              }
             },
-            "check_id": "gpu_xid_149",
+            "check_id": "gpu_xid_48",
             "result": "FAIL",
             "values": {
-              "fatal_xid_counts": {
-                "149": 1
+              "xid_counts": {
+                "48": 1
               }
             },
             "messages": [
-              "GPU Xid 149 detected: NVLink NETIR error (Fatal)."
+              "GPU Xid 48 detected: double bit ECC error."
             ]
           }
         ]
@@ -175,10 +187,12 @@ Recovery report, as the first run prints it:
     "verdicts": [
       {
         "target": {
-          "node": {}
+          "gpu": {
+            "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+          }
         },
         "failures": [
-          "gpu_xid_149"
+          "gpu_xid_48"
         ]
       }
     ]
@@ -194,7 +208,7 @@ Recovery report, as the first run prints it:
     "next_validation_suite_on_return": [
       "passive-suite"
     ],
-    "customer_message": "Detected gpu_xid_149 on the node. Follow these steps: (1) Drain the node and stop running GPU workloads. (2) Run the command listed in 'recovery_command' field. (3) After the command completes and the instance is back up, run 'sudo gpu-health-recovery run' again with the same flags as this run, adding or updating --resume-after-recovery=reboot-os, to re-validate GPU health."
+    "customer_message": "Detected gpu_xid_48 on GPU (GPU-00000000-0000-4000-8000-000000000004). Follow these steps: (1) Drain the node and stop running GPU workloads. (2) Run the command listed in 'recovery_command' field. (3) After the command completes and the instance is back up, run 'sudo gpu-health-recovery run' again with the same flags as this run, adding or updating --resume-after-recovery=reboot-os, to re-validate GPU health."
   }
 }
 ```
@@ -210,7 +224,7 @@ Pass report, from the resume run after the reboot:
   "journey_status": "CLOSED",
   "latest_detection_result": {
     "status": "HEALTHY",
-    "pass_count": 68,
+    "pass_count": 89,
     "no_result_count": 0,
     "fail_count": 0
   }

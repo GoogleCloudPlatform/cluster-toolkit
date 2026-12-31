@@ -71,10 +71,10 @@ func collectWarnings() (func(string), *[]string) {
 	return func(s string) { ws = append(ws, s) }, &ws
 }
 
-// TestBuildMeasurementsGolden runs the checked-in toolkit/v0.3.2 outputs
+// TestBuildMeasurementsGolden runs the checked-in v0.4.0-rc.1 outputs
 // through the mapping and compares with the checked-in measurement goldens.
 func TestBuildMeasurementsGolden(t *testing.T) {
-	for _, name := range []string{"v032_clean_default_run", "v032_kmsg_all_fail"} {
+	for _, name := range []string{"v040_gb300_clean", "v040_gb300_all_fail", "v040_vr_clean"} {
 		t.Run(name, func(t *testing.T) {
 			v := mustParseVerdict(t, string(readRepoFile(t, testdataDir+"/"+name+".json")))
 			warn, warnings := collectWarnings()
@@ -104,19 +104,30 @@ func TestBuildMeasurements(t *testing.T) {
 	}{
 		{
 			name:    "null check_results",
-			verdict: `{"schema_version":"0.3","check_results":null,"skipped_checks":[]}`,
+			verdict: `{"schema_version":"0.7","check_results":null,"skipped_checks":[]}`,
 			want:    `[]`,
 		},
 		{
 			name: "gpu_compute_apps dropped from both lists without retry",
-			verdict: `{"schema_version":"0.3",
+			verdict: `{"schema_version":"0.7",
 				"check_results":[{"check_id":"gpu_compute_apps","skipped":false,"messages":["measurement unavailable: x"]}],
 				"skipped_checks":[{"check_id":"gpu_compute_apps","skip_reason":"SIGNAL_UNAVAILABLE_DEPLOYMENT_MODEL"}]}`,
 			want: `[]`,
 		},
 		{
+			name: "gpu_compute_apps dropped when only in skipped_checks as CHECK_DISABLED",
+			verdict: `{"schema_version":"0.7",
+				"check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":{"gpu_count":4}}],
+				"skipped_checks":[
+					{"check_id":"gpu_compute_apps","skip_reason":"CHECK_DISABLED","skip_detail":"disabled by operator configuration"},
+					{"check_id":"ib_port_state","skip_reason":"CHECK_DISABLED","skip_detail":"experimental check, off unless enabled"}]}`,
+			want: `[
+				{"check_id":"gpu_count","entity":{"node":{}},"messages":[],"values":{"gpu_count":4}},
+				{"check_id":"ib_port_state","entity":{"node":{}},"error":"skipped by health-validation: CHECK_DISABLED (experimental check, off unless enabled)","messages":[],"values":{}}]`,
+		},
+		{
 			name: "skipped_checks with and without skip_detail, after check_results",
-			verdict: `{"schema_version":"0.3",
+			verdict: `{"schema_version":"0.7",
 				"check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":{"gpu_count":4}}],
 				"skipped_checks":[
 					{"check_id":"rdma_linkflap_fatal","skip_reason":"SENSOR_MISSING","skip_detail":"no measurement of category infiniband was supplied"},
@@ -138,7 +149,7 @@ func TestBuildMeasurements(t *testing.T) {
 		},
 		{
 			name: "skipped check_results entries are skips, not collection failures",
-			verdict: `{"schema_version":"0.3","check_results":[
+			verdict: `{"schema_version":"0.7","check_results":[
 				{"check_id":"gpu_power_limit","skipped":true,"observed_values":{},"messages":["not supported on this GPU"]},
 				{"check_id":"gpu_power_limit","skipped":true},
 				{"check_id":"gpu_power_limit","skipped":true,"messages":[""]}]}`,
@@ -149,7 +160,7 @@ func TestBuildMeasurements(t *testing.T) {
 		},
 		{
 			name: "collection failures: messages on empty/omitted, plugin reason when plugin-detected",
-			verdict: `{"schema_version":"0.3","check_results":[
+			verdict: `{"schema_version":"0.7","check_results":[
 				{"check_id":"gpu_sensor_throttle","skipped":false,"severity":"CRITICAL","messages":["measurement unavailable: nvml timeout","second"]},
 				{"check_id":"gpu_count","skipped":false,"observed_values":{},"messages":[]},
 				{"check_id":"numa_node_count","skipped":false,"observed_values":null,"messages":[""]},
@@ -169,7 +180,7 @@ func TestBuildMeasurements(t *testing.T) {
 		},
 		{
 			name: "entity attribution",
-			verdict: `{"schema_version":"0.3","check_results":[
+			verdict: `{"schema_version":"0.7","check_results":[
 				{"check_id":"nvlink_p2p","skipped":false,"observed_values":{"gpu_id":"GPU-a","unhealthy_p2p_peer_count":0},"affected_entities":[{"gpu_id":"GPU-b"}]},
 				{"check_id":"nvlink_p2p","skipped":false,"observed_values":{"gpu_id":"","unhealthy_p2p_peer_count":0}},
 				{"check_id":"nvlink_p2p","skipped":false,"observed_values":{"gpu_id":null,"unhealthy_p2p_peer_count":0}},
@@ -188,8 +199,35 @@ func TestBuildMeasurements(t *testing.T) {
 			wantWarnings: 3,
 		},
 		{
+			name: "affected_entities names the GPU when gpu_id is absent or empty",
+			verdict: `{"schema_version":"0.7","check_results":[
+				{"check_id":"gpu_power_limit","skipped":false,"affected_entities":["GPU-a"],"messages":["measurement unavailable: dcgm"]},
+				{"check_id":"gpu_power_limit","skipped":false,"observed_values":null,"affected_entities":["GPU-b"],"messages":["measurement unavailable: dcgm"]},
+				{"check_id":"nvlink_p2p","skipped":false,"observed_values":{"gpu_id":"","unhealthy_p2p_peer_count":0},"affected_entities":["GPU-c"]},
+				{"check_id":"nvlink_p2p","skipped":false,"observed_values":{"unhealthy_p2p_peer_count":0},"affected_entities":["GPU-d"]},
+				{"check_id":"nvlink_p2p","skipped":false,"observed_values":{"gpu_id":"GPU-e","unhealthy_p2p_peer_count":0},"affected_entities":["GPU-f"]},
+				{"check_id":"nvlink_p2p","skipped":false,"observed_values":{"gpu_id":7,"unhealthy_p2p_peer_count":0},"affected_entities":["GPU-g"]},
+				{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":{"79":1}},"affected_entities":["0000:02:81"]},
+				{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":{"79":1}},"affected_entities":["GPU-h","GPU-i"]},
+				{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":{"79":1}},"affected_entities":[7]},
+				{"check_id":"gpu_power_limit","skipped":true,"affected_entities":["GPU-j"]}]}`,
+			want: `[
+				{"check_id":"gpu_power_limit","entity":{"gpu":{"uuid":"GPU-a"}},"error":"measurement unavailable: dcgm","messages":["measurement unavailable: dcgm"],"values":{}},
+				{"check_id":"gpu_power_limit","entity":{"gpu":{"uuid":"GPU-b"}},"error":"measurement unavailable: dcgm","messages":["measurement unavailable: dcgm"],"values":{}},
+				{"check_id":"nvlink_p2p","entity":{"gpu":{"uuid":"GPU-c"}},"messages":[],"values":{"unhealthy_p2p_peer_count":0}},
+				{"check_id":"nvlink_p2p","entity":{"gpu":{"uuid":"GPU-d"}},"messages":[],"values":{"unhealthy_p2p_peer_count":0}},
+				{"check_id":"nvlink_p2p","entity":{"gpu":{"uuid":"GPU-e"}},"messages":[],"values":{"unhealthy_p2p_peer_count":0}},
+				{"check_id":"nvlink_p2p","entity":{"node":{}},"messages":[],"values":{"unhealthy_p2p_peer_count":0}},
+				{"check_id":"gpu_xid_79","entity":{"node":{}},"messages":[],"values":{"xid_counts":{"79":1}}},
+				{"check_id":"gpu_xid_79","entity":{"node":{}},"messages":[],"values":{"xid_counts":{"79":1}}},
+				{"check_id":"gpu_xid_79","entity":{"node":{}},"messages":[],"values":{"xid_counts":{"79":1}}},
+				{"check_id":"gpu_power_limit","entity":{"gpu":{"uuid":"GPU-j"}},"error":"skipped by health-validation","messages":[],"values":{}}]`,
+			wantFailures: []string{"gpu_power_limit", "gpu_power_limit"},
+			wantWarnings: 1,
+		},
+		{
 			name: "messages verbatim, unknown fields ignored",
-			verdict: `{"schema_version":"0.3","new_top":1,"check_results":[
+			verdict: `{"schema_version":"0.7","new_top":1,"check_results":[
 				{"check_id":"gpu_count","skipped":false,"observed_values":{"gpu_count":4},"messages":["a\nb","ünï","c"],"new_field":{"x":1}},
 				{"check_id":"brand_new_check","skipped":false,"observed_values":{"x":1},"messages":null}]}`,
 			want: `[
@@ -225,13 +263,70 @@ func TestBuildMeasurements(t *testing.T) {
 	}
 }
 
+// TestAffectedGPU checks which affected_entities values name one GPU. Only
+// an array of exactly one GPU UUID does; everything else leaves the
+// measurement on the node.
+func TestAffectedGPU(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		affected string
+		want     string // the GPU UUID, or "" for none
+	}{
+		{name: "one GPU UUID", affected: `["GPU-00000000-0000-4000-8000-000000000001"]`, want: "GPU-00000000-0000-4000-8000-000000000001"},
+		{name: "one GPU UUID with whitespace", affected: " [ \"GPU-a\" ]\n", want: "GPU-a"},
+		{name: "omitted", affected: ``},
+		{name: "null", affected: `null`},
+		{name: "empty array", affected: `[]`},
+		{name: "two GPU UUIDs", affected: `["GPU-a","GPU-b"]`},
+		{name: "the same GPU UUID twice", affected: `["GPU-a","GPU-a"]`},
+		{name: "GPU UUID and PCI address", affected: `["GPU-a","0000:02:81"]`},
+		{name: "PCI address", affected: `["0000:02:81"]`},
+		{name: "InfiniBand port", affected: `["mlx5_2/1"]`},
+		{name: "prefix only", affected: `["GPU-"]`},
+		{name: "lower-case prefix", affected: `["gpu-a"]`},
+		{name: "prefix not at the start", affected: `[" GPU-a"]`},
+		{name: "empty string", affected: `[""]`},
+		{name: "number entry", affected: `[7]`},
+		{name: "null entry", affected: `[null]`},
+		{name: "object entry", affected: `[{"gpu_id":"GPU-a"}]`},
+		{name: "nested array entry", affected: `[["GPU-a"]]`},
+		{name: "string, not an array", affected: `"GPU-a"`},
+		{name: "object, not an array", affected: `{"gpu_id":"GPU-a"}`},
+		{name: "number, not an array", affected: `7`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := affectedGPU(json.RawMessage(tc.affected))
+			if got != tc.want || ok != (tc.want != "") {
+				t.Errorf("affectedGPU(%s) = (%q, %t), want (%q, %t)", tc.affected, got, ok, tc.want, tc.want != "")
+			}
+		})
+	}
+}
+
+// TestAffectedEntitiesNeverFailTheVerdict checks that an affected_entities
+// of any JSON type still parses: the field is only a fallback for
+// attribution.
+func TestAffectedEntitiesNeverFailTheVerdict(t *testing.T) {
+	for _, affected := range []string{`7`, `"GPU-a"`, `{"a":1}`, `[7,null,{}]`, `null`, `1e309`} {
+		v, err := parseVerdict([]byte(`{"schema_version":"0.7","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":{"gpu_count":4},"affected_entities":` + affected + `}]}`))
+		if err != nil {
+			t.Errorf("parseVerdict(affected_entities %s) = %v, want no error", affected, err)
+			continue
+		}
+		ms, failures := buildMeasurements(v, nil)
+		if len(ms) != 1 || len(failures) != 0 || ms[0].Entity.Node == nil || ms[0].Entity.GPU != nil {
+			t.Errorf("buildMeasurements(affected_entities %s) = %+v with failures %v, want one measurement on the node", affected, ms, failures)
+		}
+	}
+}
+
 // TestEntityWarningBounded checks that the gpu_id warning keeps
 // health-validation's text on one line and bounded: check_id is quoted and
 // the raw gpu_id is quoted and cut.
 func TestEntityWarningBounded(t *testing.T) {
 	warn, warnings := collectWarnings()
 	huge := "{\n" + strings.Repeat(`"k":1,`, 5000) + "\"k\":1\n}"
-	entityFor("gpu_power_limit\nFAKE LOG LINE", observed(t, `{"gpu_id":`+huge+`}`), warn)
+	entityFor("gpu_power_limit\nFAKE LOG LINE", observed(t, `{"gpu_id":`+huge+`}`), nil, warn)
 	if len(*warnings) != 1 {
 		t.Fatalf("warnings = %q, want 1", *warnings)
 	}
@@ -244,7 +339,7 @@ func TestEntityWarningBounded(t *testing.T) {
 
 // TestEntityForNilWarn checks that a nil warn func is allowed.
 func TestEntityForNilWarn(t *testing.T) {
-	if e := entityFor("nvlink_p2p", observed(t, `{"gpu_id":7}`), nil); e.Node == nil || e.GPU != nil {
+	if e := entityFor("nvlink_p2p", observed(t, `{"gpu_id":7}`), nil, nil); e.Node == nil || e.GPU != nil {
 		t.Errorf("entityFor() = %+v, want the node", e)
 	}
 }
@@ -253,7 +348,7 @@ func TestEntityForNilWarn(t *testing.T) {
 // gpu_id warning.
 func TestEntityWarningLongCheckID(t *testing.T) {
 	warn, warnings := collectWarnings()
-	entityFor(strings.Repeat("c", 10000), observed(t, `{"gpu_id":7}`), warn)
+	entityFor(strings.Repeat("c", 10000), observed(t, `{"gpu_id":7}`), nil, warn)
 	if len(*warnings) != 1 {
 		t.Fatalf("warnings = %q, want 1", *warnings)
 	}
@@ -263,7 +358,7 @@ func TestEntityWarningLongCheckID(t *testing.T) {
 // TestBuildMeasurementsEntityInvariant verifies that every measurement has
 // exactly one of node or gpu, and that messages and values are never null.
 func TestBuildMeasurementsEntityInvariant(t *testing.T) {
-	for _, name := range []string{"v032_clean_default_run", "v032_kmsg_all_fail"} {
+	for _, name := range []string{"v040_gb300_clean", "v040_gb300_all_fail", "v040_vr_clean"} {
 		v := mustParseVerdict(t, string(readRepoFile(t, testdataDir+"/"+name+".json")))
 		ms, _ := buildMeasurements(v, func(string) {})
 		for _, m := range ms {
@@ -282,7 +377,7 @@ func TestBuildMeasurementsEntityInvariant(t *testing.T) {
 // collectionFailure.Reason on one line and bounded.
 func TestNonObjectObservedValuesBounded(t *testing.T) {
 	huge := "[" + strings.Repeat("1,", 5000) + "1]"
-	v := mustParseVerdict(t, `{"schema_version":"0.3","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":`+huge+`}]}`)
+	v := mustParseVerdict(t, `{"schema_version":"0.7","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":`+huge+`}]}`)
 	ms, failures := buildMeasurements(v, nil)
 	if len(ms) != 1 || ms[0].Error == nil {
 		t.Fatalf("buildMeasurements() = %+v, want 1 failed measurement", ms)

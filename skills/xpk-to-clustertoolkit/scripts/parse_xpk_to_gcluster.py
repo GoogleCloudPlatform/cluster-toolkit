@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 "Google LLC"
+# Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -116,13 +116,16 @@ def _tpu_machine_type(family: str, chips: int) -> str:
 
 
 
-# Authoritative Go mappings matching pkg/config/hardware.go AcceleratorShorthandMap
+# Authoritative mappings matching pkg/hardware/machine_mappings.json (accelerator_shorthand_map)
 STATIC_ACCELERATOR_SHORTHAND_MAP: dict[str, str] = {
     # GPU mappings
     "l4-1": "g2-standard-12",
     "l4-2": "g2-standard-24",
     "l4-4": "g2-standard-48",
     "l4-8": "g2-standard-96",
+    "rtx-6000-1/8": "g4-standard-6",
+    "rtx-6000-1/4": "g4-standard-12",
+    "rtx-6000-1/2": "g4-standard-24",
     "rtx-6000-1": "g4-standard-48",
     "rtx-6000-2": "g4-standard-96",
     "rtx-6000-4": "g4-standard-192",
@@ -159,7 +162,7 @@ STATIC_ACCELERATOR_SHORTHAND_MAP: dict[str, str] = {
     "tpu7x": "tpu7x-standard-4t",
 }
 
-# 3D topologies matching pkg/config/hardware.go common3DTopologies (keyed by total chips)
+# 3D topologies matching pkg/hardware/hardware.go common3DTopologies (keyed by total chips)
 COMMON_3D_TOPOLOGIES: dict[int, str] = {
     4: "2x2x1",
     8: "2x2x2",
@@ -173,7 +176,7 @@ COMMON_3D_TOPOLOGIES: dict[int, str] = {
     2048: "8x16x16",
 }
 
-# 2D topologies matching pkg/config/hardware.go allowed2DTopologies (keyed by total chips)
+# 2D topologies matching pkg/hardware/hardware.go allowed2DTopologies (keyed by total chips)
 ALLOWED_2D_TOPOLOGIES: dict[int, str] = {
     1: "1x1",
     4: "2x2",

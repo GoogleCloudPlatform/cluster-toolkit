@@ -147,7 +147,7 @@ identify the root of the git repository. Doing so will ensure that the Packer
 module has access to all files within the repository even if it is located in
 a subdirectory.
 
-> **_NOTE:_** If you fail to use `//` notatation when referring to the [SchedMD
+> **_NOTE:_** If you fail to use `//` notation when referring to the [SchedMD
 > packer module][schedmd-packer], it will fail to execute because it refers
 > to Ansible playbooks by a relative path (`../ansible`) that will not be
 > downloaded.

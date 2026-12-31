@@ -33,7 +33,7 @@ vars:
   gke_version_prefix: "1.35."
 
   # Helm chart version shared by agentgateway-crds and agentgateway.
-  agentgateway_version: v1.7.0
+  agentgateway_version: v1.8.1
 
   # Model inference endpoint location that is independent of the cluster's region.
   vertex_location: global
@@ -183,9 +183,6 @@ deployment_groups:
       timeout: 900
       values_yaml:
       - |
-        controller:
-          extraEnv:
-            AGW_ENABLE_EXPERIMENTAL_GATEWAY_API_FEATURES: "false"
         inferenceExtension:
           enabled: false
 

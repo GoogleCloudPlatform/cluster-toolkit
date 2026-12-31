@@ -94,7 +94,7 @@ func runQueueScopedSlicingCase(t *testing.T, tc queueScopedSlicingCase, topos, r
 		return nil, errors.New("unexpected GCE call")
 	}}
 	if tc.sliceAddon {
-		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
 	}
 	orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "np", Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"}, PlacementPolicy: &gkePlacementPolicy{PolicyName: "pol", AcceleratorTopologyMode: tc.poolMode}}}
 
@@ -135,7 +135,7 @@ func TestVerifyDynamicSlicingActive_QueueScoped(t *testing.T) {
 		{Object: map[string]any{"metadata": map[string]any{"name": "pathways-flavor"}, "spec": map[string]any{"nodeLabels": map[string]any{}}}},
 		{Object: map[string]any{"metadata": map[string]any{"name": "flavor-nvidia-h100"}, "spec": map[string]any{"nodeLabels": map[string]any{}}}},
 		{Object: map[string]any{"metadata": map[string]any{"name": "gpu-labeled"}, "spec": map[string]any{"nodeLabels": map[string]any{k8s.GKEAcceleratorLabel: "nvidia-h100"}}}},
-		{Object: map[string]any{"metadata": map[string]any{"name": "unlabeled-flavor"}, "spec": map[string]any{"nodeLabels": map[string]any{nodePoolLabel: "cpu-pool"}}}},
+		{Object: map[string]any{"metadata": map[string]any{"name": "unlabeled-flavor"}, "spec": map[string]any{"nodeLabels": map[string]any{k8s.GKENodePoolLabel: "cpu-pool"}}}},
 	}
 	mergedRG := []any{map[string]any{
 		"coveredResources": []any{"google.com/tpu", "cpu", "memory", "nvidia.com/gpu"},
@@ -241,8 +241,9 @@ func TestVerifyDynamicSlicingActive_MixedClusterNamespaceIsolation(t *testing.T)
 	if got, err := orc.verifyDynamicSlicingActive("tpu7x-standard-4t", "tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", "shared-lq"); err != nil || !got {
 		t.Fatalf("ns-dyn = (%v, %v), want (true, nil)", got, err)
 	}
-	if orc.localQueueClusterQueues["ns-dyn/shared-lq"] != "dyn-cq" {
-		t.Errorf("expected cached ClusterQueue dyn-cq, got %q", orc.localQueueClusterQueues["ns-dyn/shared-lq"])
+	orc.client.KubeClient = nil
+	if cq, err := orc.client.LookupLocalQueueClusterQueue("shared-lq", "ns-dyn"); err != nil || cq != "dyn-cq" {
+		t.Errorf("expected cached ClusterQueue dyn-cq, got (%q, %v)", cq, err)
 	}
 }
 
@@ -266,7 +267,7 @@ func TestResolveTopology_QueueAndNamespaceCacheIsolation(t *testing.T) {
 	}
 	orc.clusterDesc.NodePools = []gkeJobNodePool{{
 		Name:            "pool-0",
-		Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: "2x2x2"}},
+		Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{k8s.GKETPUTopologyLabel: "2x2x2"}},
 		PlacementPolicy: &gkePlacementPolicy{TpuTopology: "2x2x2", AcceleratorTopologyMode: "PROVISION_ONLY"},
 	}}
 
@@ -316,12 +317,12 @@ func TestResolveTPURequirements_MixedClusterStaticTPU7xNotStaticSlicing(t *testi
 	orc.clusterDesc.NodePools = []gkeJobNodePool{
 		{
 			Name:            "static-pool",
-			Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: "2x2x2"}},
+			Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{k8s.GKETPUTopologyLabel: "2x2x2"}},
 			PlacementPolicy: &gkePlacementPolicy{PolicyName: "static-pol", TpuTopology: "2x2x2", AcceleratorTopologyMode: "AUTO_CONNECT"},
 		},
 		{
 			Name:            "dyn-pool",
-			Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: "4x4x4"}},
+			Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{k8s.GKETPUTopologyLabel: "4x4x4"}},
 			PlacementPolicy: &gkePlacementPolicy{PolicyName: "dyn-pol", TpuTopology: "4x4x4", AcceleratorTopologyMode: "PROVISION_ONLY"},
 		},
 	}
@@ -402,7 +403,7 @@ func TestVerifyDynamicSlicingActive_RejectsTPU7x1tAndNormalizesCache(t *testing.
 	if err != nil || !active4t {
 		t.Fatalf("tpu7x-standard-4t mixed-case verifyDynamicSlicingActive = (%v, %v), want (true, nil)", active4t, err)
 	}
-	if _, ok := orc.dynamicSlicingCache[dynamicSlicingCacheKey("tpu7x-standard-4t", "4x4x8_twisted", "default", "dyn-lq")]; !ok {
+	if _, ok := orc.dynamicSlicingCache["tpu7x-standard-4t:4x4x8_twisted:default:dyn-lq"]; !ok {
 		t.Errorf("expected normalized lowercase topology key in dynamicSlicingCache, got keys: %v", orc.dynamicSlicingCache)
 	}
 }

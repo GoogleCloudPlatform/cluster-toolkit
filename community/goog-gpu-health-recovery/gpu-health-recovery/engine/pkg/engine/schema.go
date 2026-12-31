@@ -30,6 +30,12 @@ var ErrLocked = errors.New("another gpu-health-recovery instance is running")
 // journey with a recovery step to check.
 var ErrNoOpenJourney = errors.New("no open journey to resume; run without --resume-after-recovery to start a new check")
 
+// ErrVerdictNotInSpec means ResumeAfterRecovery is set, but the open journey
+// failed a verdict that the current spec no longer has (for example after a
+// check was renamed), so Validation cannot pick the tests to rerun. The error
+// wraps the verdict ID.
+var ErrVerdictNotInSpec = errors.New("the open journey has a verdict that is no longer in the spec (this can happen after a spec update); run without --resume-after-recovery to start a new check")
+
 // ErrAttemptCapReached means the journey already has AttemptCap attempts, so
 // the run stops before calling Detection.
 var ErrAttemptCapReached = errors.New("journey reached the attempt cap")

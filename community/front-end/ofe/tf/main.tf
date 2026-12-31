@@ -35,16 +35,16 @@ locals {
 
   deploy_key1 = var.deployment_key != "" ? filebase64(var.deployment_key) : ""
 
-  server_config_file = <<-EOT
-django_username: "${var.django_su_username}"
-django_password: "${var.django_su_password}"
-django_email: "${var.django_su_email}"
-deploy_key1: "${local.deploy_key1}"
-git_branch: "${var.repo_branch}"
-git_fork: "${var.repo_fork}"
-google_client_id: PLACEHOLDER
-google_client_secret: PLACEHOLDER
-EOT
+  server_config_file = yamlencode({
+    django_username      = var.django_su_username
+    django_password      = var.django_su_password
+    django_email         = var.django_su_email
+    deploy_key1          = local.deploy_key1
+    git_branch           = var.repo_branch
+    git_fork             = var.repo_fork
+    google_client_id     = "PLACEHOLDER"
+    google_client_secret = "PLACEHOLDER"
+  })
 
   default_labels = {
     ghpcfe_id = var.deployment_name,
@@ -126,23 +126,10 @@ resource "google_storage_bucket_object" "config_file" {
 
 
 
-module "pubsub" {
-  source  = "terraform-google-modules/pubsub/google"
-  version = "~> 5.0"
-
-  topic               = var.deployment_name
-  project_id          = var.project_id
-  grant_token_creator = false
-  topic_labels        = local.labels
-  subscription_labels = local.labels
-
-  pull_subscriptions = [
-    {
-      name   = "${var.deployment_name}-c2resp"
-      filter = "NOT attributes:target"
-    }
-  ]
-}
+# Per-cluster C2 command topics (<deployment>-cmd-cluster_<id>), response
+# topics (<deployment>-resp-cluster_<id>), and their subscriptions are created
+# and deleted dynamically by the Frontend per cluster so no shared C2 topic
+# exists across clusters.
 
 
 module "network" {
@@ -155,7 +142,6 @@ module "network" {
 
 
 resource "google_compute_instance" "server_vm" {
-
   name         = "${var.deployment_name}-server"
   machine_type = var.server_instance_type
   zone         = var.zone
@@ -166,7 +152,7 @@ resource "google_compute_instance" "server_vm" {
     startup-script-url      = "${module.control_bucket.bucket.url}/webserver/startup.sh",
     webserver-config-bucket = module.control_bucket.bucket.name,
     terraform-state-bucket  = var.terraform_state_bucket,
-    ghpcfe-c2-topic         = module.pubsub.topic,
+    ghpcfe-c2-topic         = var.deployment_name,
     hostname                = var.webserver_hostname
     deploy_mode             = var.deployment_mode
     deployment_name         = var.deployment_name

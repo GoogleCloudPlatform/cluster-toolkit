@@ -83,8 +83,8 @@ repos:
     language: golang
     additional_dependencies: [github.com/google/addlicense@v1.2.0]
     entry: addlicense
-    args: ['-c', '"Google LLC"', '-l', 'apache']
-    exclude: docs/videos/healthcare-and-life-sciences/lysozyme-example/submit.sh
+    args: ['-c', 'Google LLC', '-l', 'apache']
+    exclude: (docs/videos/healthcare-and-life-sciences/lysozyme-example/submit\.sh|(^|/)third_party/)
     pass_filenames: true
   - id: tests-metadata
     name: tests-metadata
@@ -101,7 +101,7 @@ repos:
     language: python
     language_version: python3
     additional_dependencies: ['pyyaml>=6.0.1']
-    files: '^(AGENTS\.md|CLAUDE\.md|GEMINI\.md|skills/.*|tools/run_eval\.py|tools/skills_eval/.*|tools/tests/test_run_eval\.py)$'
+    files: '^(AGENTS\.md|CLAUDE\.md|GEMINI\.md|skills/.*|tools/run_eval\.py|tools/skills_eval/.*|tools/tests/skills_eval/.*)$'
     pass_filenames: false
     require_serial: true
   - id: hotfix-version-update-tests
@@ -129,7 +129,7 @@ repos:
     require_serial: true
   - id: pytest-check
     name: pytest-check
-    entry: pytest
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && exec pytest'
     language: python
     additional_dependencies:
     - pytest==8.0.0

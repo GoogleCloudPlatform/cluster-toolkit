@@ -24,8 +24,18 @@
 
 # Reference: https://software.intel.com/content/www/us/en/develop/articles/recipe-build-and-run-namd-on-intel-xeon-processors-on-single-node.html
 
-curl -O http://www.ks.uiuc.edu/Research/namd/utilities/stmv.tar.gz
-tar xfz stmv.tar.gz
+STMV_URL="https://www.ks.uiuc.edu/Research/namd/utilities/stmv.tar.gz"
+STMV_SHA256="2ef8beaa22046f2bf4ddc85bb8141391a27041302f101f5302f937d04104ccdd"
+if ! curl -fsSL --proto '=https' --tlsv1.2 -o stmv.tar.gz "${STMV_URL}"; then
+	rm -f stmv.tar.gz
+	exit 1
+fi
+if ! echo "${STMV_SHA256}  stmv.tar.gz" | sha256sum --check --status; then
+	rm -f stmv.tar.gz
+	echo "ERROR: Checksum verification failed for stmv.tar.gz" >&2
+	exit 1
+fi
+tar xfz stmv.tar.gz || exit 1
 sed -i -e '/numsteps/s/500/1000/' stmv/stmv.namd
 sed -i -e '/outputEnergies/s/20/600/' stmv/stmv.namd
 sed -i -e 's/;.*$//' stmv/stmv.namd

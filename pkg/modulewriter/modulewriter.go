@@ -88,24 +88,28 @@ var kinds = map[config.ModuleKind]ModuleWriter{
 //go:embed *.tmpl
 var templatesFS embed.FS
 
-// WriteDeployment writes a deployment directory using modules defined the environment blueprint.
-func WriteDeployment(bp config.Blueprint, deploymentDir string) error {
-	expanded := bp.Clone() // clone to avoid modifying the original blueprint
-
+func prepareDeploymentInput(bp *config.Blueprint, deploymentDir string) error {
 	// TODO: probably not a right place to do "materialize". Consider bubbling it up.
 	if err := bp.Materialize(); err != nil {
 		return err
 	}
-
-	if err := validateModuleIgnores(bp); err != nil {
+	if err := validateModuleIgnores(*bp); err != nil {
 		return err
 	}
-
+	if err := validateDeploymentPaths(*bp, deploymentDir); err != nil {
+		return err
+	}
 	if err := prepDepDir(deploymentDir); err != nil {
 		return err
 	}
+	return stageFiles(*bp, deploymentDir)
+}
 
-	if err := stageFiles(bp, deploymentDir); err != nil {
+// WriteDeployment writes a deployment directory using modules defined the environment blueprint.
+func WriteDeployment(bp config.Blueprint, deploymentDir string) error {
+	expanded := bp.Clone() // clone to avoid modifying the original blueprint
+
+	if err := prepareDeploymentInput(&bp, deploymentDir); err != nil {
 		return err
 	}
 
@@ -159,9 +163,16 @@ func copySharedEmbeddedModules(bp config.Blueprint, deploymentDir string) error 
 		return fmt.Errorf("failed to resolve dependencies: %w", err)
 	}
 
+	embeddedRoot, err := embeddedModulesRoot(deploymentDir)
+	if err != nil {
+		return err
+	}
 	for _, dep := range resolvedDeps {
 		if sourcereader.IsEmbeddedPath(dep) {
-			dst := filepath.Join(deploymentDir, config.SharedModulesDirName, "embedded", dep)
+			dst, err := ConfinedPath(embeddedRoot, sourcereader.ToSlash(dep))
+			if err != nil {
+				return err
+			}
 			if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 				return err
 			}
@@ -246,12 +257,85 @@ func validateModuleIgnores(bp config.Blueprint) error {
 	return nil
 }
 
+func embeddedModulesRoot(deploymentDir string) (string, error) {
+	return ConfinedPath(deploymentDir, config.SharedModulesDirName, "embedded")
+}
+
+// GroupDir validates a deployment group name and returns its confined path under deplRoot.
+func GroupDir(deplRoot string, name config.GroupName) (string, error) {
+	if err := name.Validate(); err != nil {
+		return "", err
+	}
+	return ConfinedPath(deplRoot, string(name))
+}
+
+func validateDeploymentPaths(bp config.Blueprint, deploymentDir string) error {
+	embeddedRoot, err := embeddedModulesRoot(deploymentDir)
+	if err != nil {
+		return err
+	}
+	for _, g := range bp.Groups {
+		gPath, err := GroupDir(deploymentDir, g.Name)
+		if err != nil {
+			return err
+		}
+		for i := range g.Modules {
+			if err := validateModuleDeploymentPath(gPath, embeddedRoot, &g.Modules[i]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateModuleDeploymentPath(gPath, embeddedRoot string, mod *config.Module) error {
+	if mod.Kind == config.TerraformKind && sourcereader.IsEmbeddedPath(mod.Source) {
+		if len(mod.ReconfigureIgnores) > 0 {
+			if err := mod.ID.Validate(); err != nil {
+				return err
+			}
+			instanceSrc := fmt.Sprintf("%s-%s", sourcereader.ToSlash(mod.Source), mod.ID)
+			if _, err := ConfinedPath(embeddedRoot, instanceSrc); err != nil {
+				return err
+			}
+		}
+		_, err := tfDeploymentSource(*mod)
+		return err
+	}
+	if mod.Kind == config.TerraformKind && sourcereader.IsRemotePath(mod.Source) {
+		return nil
+	}
+	if _, _, err := resolveNonEmbeddedModulePaths(gPath, mod); err != nil {
+		return err
+	}
+	if mod.Kind == config.PackerKind && sourcereader.IsRemotePath(mod.Source) {
+		ds, err := DeploymentSource(*mod)
+		if err != nil {
+			return err
+		}
+		if _, err := ConfinedPath(gPath, ds); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func writeSharedEmbeddedOverrides(bp config.Blueprint, deploymentDir string) error {
+	embeddedRoot, err := embeddedModulesRoot(deploymentDir)
+	if err != nil {
+		return err
+	}
 	for _, g := range bp.Groups {
 		for _, mod := range g.Modules {
 			if mod.Kind == config.TerraformKind && sourcereader.IsEmbeddedPath(mod.Source) && len(mod.ReconfigureIgnores) > 0 {
-				instanceSrc := fmt.Sprintf("%s-%s", mod.Source, mod.ID)
-				dst := filepath.Join(deploymentDir, config.SharedModulesDirName, "embedded", instanceSrc)
+				if err := mod.ID.Validate(); err != nil {
+					return err
+				}
+				instanceSrc := fmt.Sprintf("%s-%s", sourcereader.ToSlash(mod.Source), mod.ID)
+				dst, err := ConfinedPath(embeddedRoot, instanceSrc)
+				if err != nil {
+					return err
+				}
 				if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 					return err
 				}
@@ -372,8 +456,108 @@ func writeAgentNotice(deploymentDir string) error {
 	return os.WriteFile(AgentNoticePath(deploymentDir), []byte(content), 0644)
 }
 
+func hasDrivePrefix(e string) bool {
+	if len(e) < 2 || e[1] != ':' {
+		return false
+	}
+	return (e[0] >= 'a' && e[0] <= 'z') || (e[0] >= 'A' && e[0] <= 'Z')
+}
+
+func isInvalidPathElem(e string) bool {
+	return strings.ContainsAny(e, "\\\x00") ||
+		filepath.IsAbs(e) ||
+		path.IsAbs(e) ||
+		filepath.VolumeName(e) != "" ||
+		hasDrivePrefix(e)
+}
+
+func isStrictlyWithin(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
+}
+
+// resolveDeepestExisting resolves symlinks on the longest existing prefix of p
+// and re-attaches any non-existent trailing path segments.
+func resolveDeepestExisting(p string) (string, error) {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if fi, lerr := os.Lstat(cur); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("dangling symlink detected at %q", cur)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p), nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func cleanConfinedRelPath(baseDir string, elem []string) (string, error) {
+	for _, e := range elem {
+		if isInvalidPathElem(e) {
+			return "", fmt.Errorf("invalid path element %q", e)
+		}
+	}
+	relSlash := path.Clean(path.Join(elem...))
+	relOS := filepath.FromSlash(relSlash)
+	if relSlash == "." || !filepath.IsLocal(relOS) {
+		return "", fmt.Errorf("path %q escapes base directory %q", relSlash, baseDir)
+	}
+	return relOS, nil
+}
+
+func verifyNoSymlinkEscape(baseDir, absBase, absTarget string) error {
+	realBase, err := resolveDeepestExisting(absBase)
+	if err != nil {
+		return fmt.Errorf("failed to resolve symlinks for base directory %q: %w", baseDir, err)
+	}
+	realTarget, err := resolveDeepestExisting(absTarget)
+	if err != nil {
+		return fmt.Errorf("failed to resolve symlinks for target path %q: %w", absTarget, err)
+	}
+	if !isStrictlyWithin(realBase, realTarget) {
+		return fmt.Errorf("path %q resolves outside base directory %q", realTarget, realBase)
+	}
+	return nil
+}
+
+// ConfinedPath joins elem onto baseDir and verifies that the cleaned and
+// symlink-resolved result stays strictly within baseDir.
+func ConfinedPath(baseDir string, elem ...string) (string, error) {
+	relOS, err := cleanConfinedRelPath(baseDir, elem)
+	if err != nil {
+		return "", err
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve base directory %q: %w", baseDir, err)
+	}
+	absTarget := filepath.Join(absBase, relOS)
+	if err := verifyNoSymlinkEscape(baseDir, absBase, absTarget); err != nil {
+		return "", err
+	}
+	return filepath.Join(baseDir, relOS), nil
+}
+
 func createGroupDir(deplPath string, g config.Group) (string, error) {
-	gPath := filepath.Join(deplPath, string(g.Name))
+	gPath, err := GroupDir(deplPath, g.Name)
+	if err != nil {
+		return "", err
+	}
 	// Create the deployment group directory if not already created.
 	if _, err := os.Stat(gPath); errors.Is(err, os.ErrNotExist) {
 		if err := os.Mkdir(gPath, 0755); err != nil {
@@ -399,7 +583,7 @@ func DeploymentSource(mod config.Module) (string, error) {
 	case config.TerraformKind:
 		return tfDeploymentSource(mod)
 	case config.PackerKind:
-		return packerDeploymentSource(mod), nil
+		return packerDeploymentSource(mod)
 	default:
 		return "", fmt.Errorf("unexpected module kind %#v", mod.Kind)
 	}
@@ -409,15 +593,31 @@ func DeploymentSource(mod config.Module) (string, error) {
 func tfDeploymentSource(mod config.Module) (string, error) {
 	switch {
 	case sourcereader.IsEmbeddedPath(mod.Source):
-		srcPath := mod.Source
+		srcPath := sourcereader.ToSlash(mod.Source)
 		if len(mod.ReconfigureIgnores) > 0 {
-			srcPath = fmt.Sprintf("%s-%s", mod.Source, mod.ID)
+			if err := mod.ID.Validate(); err != nil {
+				return "", err
+			}
+			srcPath = fmt.Sprintf("%s-%s", srcPath, mod.ID)
 		}
-		return "../" + config.SharedModulesDirName + "/" + filepath.ToSlash(filepath.Join("embedded", srcPath)), nil
+		if strings.ContainsRune(srcPath, '\x00') {
+			return "", fmt.Errorf("invalid embedded module source %q", mod.Source)
+		}
+		cleanSrc := path.Clean(srcPath)
+		if path.IsAbs(cleanSrc) || !sourcereader.IsEmbeddedPath(cleanSrc) {
+			return "", fmt.Errorf("embedded module source %q escapes embedded modules directory", mod.Source)
+		}
+		return "../" + config.SharedModulesDirName + "/embedded/" + cleanSrc, nil
 	case sourcereader.IsLocalPath(mod.Source):
 		clean := filepath.Clean(mod.Source)
 		base := filepath.Base(clean)
+		if base == "." || base == ".." || base == string(filepath.Separator) {
+			return "", fmt.Errorf("invalid local module source %q", mod.Source)
+		}
 		if len(mod.ReconfigureIgnores) > 0 {
+			if err := mod.ID.Validate(); err != nil {
+				return "", err
+			}
 			return fmt.Sprintf("./modules/%s-%s-%s", base, mod.ID, shortHash(clean)), nil
 		}
 		return fmt.Sprintf("./modules/%s-%s", base, shortHash(clean)), nil
@@ -426,12 +626,25 @@ func tfDeploymentSource(mod config.Module) (string, error) {
 	}
 }
 
-func packerDeploymentSource(mod config.Module) string {
+func packerDeploymentSource(mod config.Module) (string, error) {
+	if err := mod.ID.Validate(); err != nil {
+		return "", err
+	}
 	if sourcereader.IsRemotePath(mod.Source) {
 		_, subDir := getter.SourceDirSubdir(mod.Source)
-		return filepath.Join(string(mod.ID), subDir)
+		if subDir == "" {
+			return string(mod.ID), nil
+		}
+		if isInvalidPathElem(subDir) {
+			return "", fmt.Errorf("invalid packer module subdirectory %q", subDir)
+		}
+		joined := path.Clean(path.Join(string(mod.ID), subDir))
+		if joined != string(mod.ID) && !strings.HasPrefix(joined, string(mod.ID)+"/") {
+			return "", fmt.Errorf("packer module subdirectory %q escapes module directory %q", subDir, mod.ID)
+		}
+		return joined, nil
 	}
-	return string(mod.ID)
+	return string(mod.ID), nil
 }
 
 // Returns first 4 characters of md5 sum in hex form
@@ -910,13 +1123,33 @@ func writeModuleReconfigureOverrides(moduleDir string, reconfigIgnores map[strin
 		return fmt.Errorf("failed to marshal reconfigure_ignores override json: %w", err)
 	}
 
-	overridePath := filepath.Join(moduleDir, "override.tf.json")
+	overridePath, err := ConfinedPath(moduleDir, "override.tf.json")
+	if err != nil {
+		return fmt.Errorf("failed to confine override path in %s: %w", moduleDir, err)
+	}
 	if err := os.WriteFile(overridePath, data, 0644); err != nil {
 		return fmt.Errorf("failed to write %s: %w", overridePath, err)
 	}
 
 	logging.Info("generated %s with reconfigured lifecycle ignores", overridePath)
 	return nil
+}
+
+func resolveNonEmbeddedModulePaths(gPath string, mod *config.Module) (string, string, error) {
+	if sourcereader.IsRemotePath(mod.Source) && mod.Kind == config.PackerKind {
+		if err := mod.ID.Validate(); err != nil {
+			return "", "", err
+		}
+		src, _ := getter.SourceDirSubdir(mod.Source)
+		dst, err := ConfinedPath(gPath, string(mod.ID))
+		return src, dst, err
+	}
+	deplSource, err := DeploymentSource(*mod)
+	if err != nil {
+		return "", "", err
+	}
+	dst, err := ConfinedPath(gPath, deplSource)
+	return mod.Source, dst, err
 }
 
 func copySingleNonEmbeddedModule(gPath string, mod *config.Module) error {
@@ -926,17 +1159,9 @@ func copySingleNonEmbeddedModule(gPath string, mod *config.Module) error {
 		}
 	}
 
-	var src, dst string
-	if sourcereader.IsRemotePath(mod.Source) && mod.Kind == config.PackerKind {
-		src, _ = getter.SourceDirSubdir(mod.Source)
-		dst = filepath.Join(gPath, string(mod.ID))
-	} else {
-		deplSource, err := DeploymentSource(*mod)
-		if err != nil {
-			return err
-		}
-		src = mod.Source
-		dst = filepath.Join(gPath, deplSource)
+	src, dst, err := resolveNonEmbeddedModulePaths(gPath, mod)
+	if err != nil {
+		return err
 	}
 
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
@@ -1085,12 +1310,21 @@ func writeDestroyInstructions(w io.Writer, bp config.Blueprint, deploymentDir st
 	fmt.Fprintln(w)
 	for grpIdx := len(bp.Groups) - 1; grpIdx >= 0; grpIdx-- {
 		grp := bp.Groups[grpIdx]
-		grpPath := filepath.Join(deploymentDir, string(grp.Name))
+		grpPath, err := GroupDir(deploymentDir, grp.Name)
+		if err != nil {
+			logging.Warn("skipping destroy instructions for group %q: %v", grp.Name, err)
+			continue
+		}
 		if grp.Kind() == config.TerraformKind {
 			fmt.Fprintf(w, "terraform -chdir=%s destroy\n", grpPath)
 		}
-		if grp.Kind() == config.PackerKind {
-			packerManifests = append(packerManifests, filepath.Join(grpPath, string(grp.Modules[0].ID), "packer-manifest.json"))
+		if grp.Kind() == config.PackerKind && len(grp.Modules) > 0 {
+			manifestPath, err := ConfinedPath(grpPath, string(grp.Modules[0].ID), "packer-manifest.json")
+			if err != nil {
+				logging.Warn("skipping packer manifest in destroy instructions for group %q: %v", grp.Name, err)
+				continue
+			}
+			packerManifests = append(packerManifests, manifestPath)
 		}
 	}
 

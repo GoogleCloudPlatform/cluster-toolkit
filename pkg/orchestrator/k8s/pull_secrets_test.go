@@ -201,24 +201,24 @@ func TestIsForbiddenError(t *testing.T) {
 
 func TestDiscoverImagePullSecrets_ListErrorsAndNamespaceDefault(t *testing.T) {
 	t.Parallel()
-	if got := DiscoverImagePullSecrets(nil, "ns", "", []string{"alpine:3"}); got != "" {
+	if got := discoverImagePullSecrets(nil, "ns", "", []string{"alpine:3"}); got != "" {
 		t.Errorf("expected empty on nil lister, got %q", got)
 	}
 	noImages := &stubResourceLister{err: errors.New("must not list")}
-	if got := DiscoverImagePullSecrets(noImages, "ns", "", nil); got != "" || noImages.gotNS != "" {
+	if got := discoverImagePullSecrets(noImages, "ns", "", nil); got != "" || noImages.gotNS != "" {
 		t.Errorf("expected no list call without images, got %q (ns=%q)", got, noImages.gotNS)
 	}
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New("forbidden"))
 	forbiddenLister := &stubResourceLister{err: forbidden}
-	if got := DiscoverImagePullSecrets(forbiddenLister, "", "", []string{"registry.local/app:v1"}); got != "" || forbiddenLister.gotNS != "default" {
+	if got := discoverImagePullSecrets(forbiddenLister, "", "", []string{"registry.local/app:v1"}); got != "" || forbiddenLister.gotNS != "default" {
 		t.Errorf("got (%q, ns=%q), want (\"\", \"default\")", got, forbiddenLister.gotNS)
 	}
 	timeoutLister := &stubResourceLister{err: errors.New("context deadline exceeded")}
-	if got := DiscoverImagePullSecrets(timeoutLister, "team-ns", "", []string{"registry.local/app:v1"}); got != "" {
+	if got := discoverImagePullSecrets(timeoutLister, "team-ns", "", []string{"registry.local/app:v1"}); got != "" {
 		t.Errorf("expected empty on non-RBAC list error, got %q", got)
 	}
 	okLister := &stubResourceLister{items: []unstructured.Unstructured{makeTestDockerSecret("sec-1", "registry.local")}}
-	if got := DiscoverImagePullSecrets(okLister, "team-ns", "", []string{"registry.local/app:v1"}); got != "sec-1" || okLister.gotNS != "team-ns" || okLister.gotFS != "type=kubernetes.io/dockerconfigjson" {
+	if got := discoverImagePullSecrets(okLister, "team-ns", "", []string{"registry.local/app:v1"}); got != "sec-1" || okLister.gotNS != "team-ns" || okLister.gotFS != "type=kubernetes.io/dockerconfigjson" {
 		t.Errorf("got (%q, ns=%q, fs=%q), want (\"sec-1\", \"team-ns\", \"type=kubernetes.io/dockerconfigjson\")", got, okLister.gotNS, okLister.gotFS)
 	}
 	if okLister.gotGVR != SecretGVR {
@@ -302,8 +302,8 @@ func TestDiscoverImagePullSecrets_MatchingSemantics(t *testing.T) {
 
 	lister := &stubResourceLister{items: secrets}
 	images := []string{"nginx:1.27", "dup.local/app:v1", "harbor.local/team-a/trainer:v1", "harbor.local/team-a/proxy:v1", "unknown.example.com/img:v1"}
-	if got := DiscoverImagePullSecrets(lister, "ml-ns", "", images); got != "hub-default,scoped-v2" {
-		t.Errorf("DiscoverImagePullSecrets = %q, want ambiguous dup.local skipped and scoped-v2 listed once", got)
+	if got := discoverImagePullSecrets(lister, "ml-ns", "", images); got != "hub-default,scoped-v2" {
+		t.Errorf("discoverImagePullSecrets = %q, want ambiguous dup.local skipped and scoped-v2 listed once", got)
 	}
 }
 
@@ -326,7 +326,7 @@ func TestDiscoverImagePullSecrets_DefersToServiceAccount(t *testing.T) {
 	}
 	for _, tc := range cases {
 		lister := &stubResourceLister{items: []unstructured.Unstructured{makeTestDockerSecret("sec-1", "registry.local")}, sa: tc.obj, saErr: tc.err}
-		if got := DiscoverImagePullSecrets(lister, "team-ns", tc.sa, images); got != tc.want || lister.gotSA != tc.wantSA {
+		if got := discoverImagePullSecrets(lister, "team-ns", tc.sa, images); got != tc.want || lister.gotSA != tc.wantSA {
 			t.Errorf("%s: got (%q, sa=%q), want (%q, sa=%q)", tc.name, got, lister.gotSA, tc.want, tc.wantSA)
 		}
 	}
@@ -334,7 +334,7 @@ func TestDiscoverImagePullSecrets_DefersToServiceAccount(t *testing.T) {
 		items:       []unstructured.Unstructured{makeTestDockerSecret("sec-1", "registry.local")},
 		returnNilSA: true,
 	}
-	if got := DiscoverImagePullSecrets(nilSALister, "team-ns", "default", images); got != "sec-1" {
+	if got := discoverImagePullSecrets(nilSALister, "team-ns", "default", images); got != "sec-1" {
 		t.Errorf("(nil, nil) ServiceAccount lookup: got %q, want sec-1", got)
 	}
 }

@@ -15,11 +15,12 @@
 module "template" {
   source = "../instance_template"
 
-  project_id          = var.project_id
-  slurm_cluster_name  = var.slurm_cluster_name
-  slurm_instance_role = "login"
-  slurm_bucket_path   = var.slurm_bucket_path
-  name_prefix         = local.name
+  project_id                     = var.project_id
+  service_account_email_provided = var.service_account_email_provided
+  slurm_cluster_name             = var.slurm_cluster_name
+  slurm_instance_role            = "login"
+  slurm_bucket_path              = var.slurm_bucket_path
+  name_prefix                    = local.name
 
   additional_disks                    = var.login_nodes.additional_disks
   additional_networks                 = var.login_nodes.additional_networks

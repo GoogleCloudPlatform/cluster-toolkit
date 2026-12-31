@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/config"
+	"slices"
 	"strings"
 
 	"github.com/zclconf/go-cty/cty"
@@ -146,6 +147,7 @@ func resolveZones(blueprint config.Blueprint, module *config.Module, globalZone 
 	for z := range source {
 		zones = append(zones, z)
 	}
+	slices.Sort(zones)
 	return zones, nil
 }
 

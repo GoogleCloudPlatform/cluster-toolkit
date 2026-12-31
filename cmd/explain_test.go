@@ -273,6 +273,14 @@ func (s *MySuite) TestExplainHardcodedModuleSourcesExist(c *C) {
 	specs := parseSpecTokens([]string{"slurm", "a3u", "a3ultra", "h200"})
 	c.Check(len(specs), Equals, 2)
 
+	// Open Cluster Scheduler is found under the names of the Sun Grid Engine family.
+	for _, token := range []string{"ocs", "gridengine", "sge", "gridware"} {
+		ocsSpecs := parseSpecTokens([]string{token})
+		c.Assert(len(ocsSpecs), Equals, 1, Commentf("token %s", token))
+		c.Check(ocsSpecs[0].Canonical, Equals, "ocs", Commentf("token %s", token))
+		c.Check(ocsSpecs[0].Category, Equals, "scheduler", Commentf("token %s", token))
+	}
+
 	outGkeLustre, err := runExplainForTest("gke", "a3-megagpu", "lustre")
 	c.Assert(err, IsNil)
 	c.Check(strings.Contains(outGkeLustre, "examples/gke-managed-lustre.yaml"), Equals, true)
@@ -627,6 +635,22 @@ func (s *MySuite) TestExplainWorkloadAcceleratorsAndOtherExactMatches(c *C) {
 	outTPU7xAlias, err := runExplainForTest("tpu7x")
 	c.Assert(err, IsNil)
 	c.Check(strings.Contains(outTPU7xAlias, "Blueprint: examples/gke-tpu-7x/gke-tpu-7x.yaml"), Equals, true)
+
+	for _, q := range []string{"rl", "ppo", "tunix", "reinforcement learning", "reinforcement-learning tpu", "tpu grpo", "gke tpu rlhf"} {
+		outRL, err := runExplainForTest(strings.Fields(q)...)
+		c.Assert(err, IsNil, Commentf("query=%q", q))
+		c.Check(strings.Contains(outRL, "Blueprint: examples/gke-rl-tpu/gke-rl-tpu.yaml"), Equals, true, Commentf("query=%q", q))
+	}
+	for q, want := range map[string]string{
+		"nemo grpo gke": "examples/gke-a3-highgpu/gke-a3-highgpu.yaml",
+		"megatron grpo": "examples/gke-a3-highgpu/gke-a3-highgpu.yaml",
+		"deep learning": "examples/machine-learning/a3-highgpu-8g/a3high-slurm-blueprint.yaml",
+		"gke a4 rlhf":   "examples/gke-a4/gke-a4.yaml",
+	} {
+		out, err := runExplainForTest(strings.Fields(q)...)
+		c.Assert(err, IsNil, Commentf("query=%q", q))
+		c.Check(strings.Contains(out, "Blueprint: "+want), Equals, true, Commentf("query=%q", q))
+	}
 
 	outN2, err := runExplainForTest("n2")
 	c.Assert(err, IsNil)

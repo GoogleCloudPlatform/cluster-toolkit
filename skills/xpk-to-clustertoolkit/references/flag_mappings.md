@@ -52,7 +52,7 @@ This reference provides a comprehensive mapping of commands, flags, and options 
 | `--cluster <name>` | `--cluster <name>` | Target GKE cluster name. |
 | `--project <id>` | `--project <id>` | Google Cloud project ID. |
 | `--zone <zone>` | `--location <zone>` | Google Cloud zone (e.g. `us-central1-a`). |
-| `--tpu-type <type>` | `--compute-type` + `--topology` | Hardware identifier mapped via `pkg/config/hardware.go`. |
+| `--tpu-type <type>` | `--compute-type` + `--topology` | Hardware identifier mapped via `pkg/hardware/hardware.go`. |
 | `--device-type <type>` | `--compute-type` + `--topology` | Hardware identifier (GPU or TPU). |
 | `--num-slices <n>` | `--num-slices <n>` | Number of TPU slices for multi-slice training. |
 | `--num-nodes <n>` | `--num-nodes <n>` | Node count for GPU/CPU workloads. **OMITTED** for TPU workloads (calculated from topology). |

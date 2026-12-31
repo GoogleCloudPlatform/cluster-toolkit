@@ -470,7 +470,7 @@ deployment_groups:
           set -e
           SLURM_ROOT=/opt/apps/adm/slurm
           # Keep pinned slurm-gcp release tag in step with future slurm-gcp upgrades.
-          SLURM_GCP_VERSION=6.13.4
+          SLURM_GCP_VERSION=6.13.5
           PARTITION_NAME=$(h4d_partition.partitions[0].partition_name)
           mkdir -m 0755 -p "${SLURM_ROOT}/scripts"
 

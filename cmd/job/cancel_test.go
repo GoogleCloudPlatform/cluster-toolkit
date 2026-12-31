@@ -15,6 +15,7 @@
 package job
 
 import (
+	"context"
 	"fmt"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/gke"
@@ -37,7 +38,7 @@ func TestCancelCmd_Success(t *testing.T) {
 
 	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
 		g := gke.NewGKEOrchestrator()
-		g.SetExecutor(&mockCancelExecutor{})
+		g.SetExecutor(&mockJobExecutor{})
 		g.SetKubeClient(&mockKubeClient{namespace: "default"})
 		return g
 	}
@@ -54,20 +55,27 @@ func TestCancelCmd_Success(t *testing.T) {
 	}
 }
 
-type mockCancelExecutor struct{}
+type mockJobExecutor struct {
+	onCommand func(name string, args ...string) (shell.CommandResult, bool)
+}
 
-func (m *mockCancelExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
+func (m *mockJobExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
+	if m.onCommand != nil {
+		if res, ok := m.onCommand(name, args...); ok {
+			return res
+		}
+	}
 	if name == "gcloud" && len(args) >= 3 && args[0] == "container" && args[1] == "clusters" && args[2] == "describe" {
 		return shell.CommandResult{ExitCode: 0, Stdout: "{}"}
 	}
 	return shell.CommandResult{ExitCode: 0}
 }
 
-func (m *mockCancelExecutor) ExecuteCommandWithTimeout(_ time.Duration, name string, args ...string) shell.CommandResult {
+func (m *mockJobExecutor) ExecuteCommandWithTimeout(_ time.Duration, name string, args ...string) shell.CommandResult {
 	return m.ExecuteCommand(name, args...)
 }
 
-func (m *mockCancelExecutor) ExecuteCommandStream(name string, args ...string) error {
+func (m *mockJobExecutor) ExecuteCommandStream(name string, args ...string) error {
 	return nil
 }
 
@@ -78,10 +86,6 @@ type mockKubeClient struct {
 
 func (m *mockKubeClient) ListWorkloads(namespace string, workloadName string) ([]string, error) {
 	return nil, nil
-}
-
-func (m *mockKubeClient) DeleteJobSet(namespace string, name string) error {
-	return m.err
 }
 
 func (m *mockKubeClient) ListResources(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error) {
@@ -102,6 +106,14 @@ func (m *mockKubeClient) ApplyResource(gvr schema.GroupVersionResource, namespac
 
 func (m *mockKubeClient) ResolveGVR(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error) {
 	return schema.GroupVersionResource{}, false, m.err
+}
+
+func (m *mockKubeClient) HasAPIGroupVersion(ctx context.Context, groupVersion string) (bool, error) {
+	return m.err == nil, m.err
+}
+
+func (m *mockKubeClient) CheckAccess(ctx context.Context, verb, group, resource, namespace string) (bool, error) {
+	return m.err == nil, m.err
 }
 
 func (m *mockKubeClient) ListJobSets(namespace string, labelSelector string) ([]orchestrator.JobStatus, error) {
@@ -136,7 +148,7 @@ func TestCancelCmd_JobNotFound(t *testing.T) {
 
 	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
 		g := gke.NewGKEOrchestrator()
-		g.SetExecutor(&mockCancelExecutor{})
+		g.SetExecutor(&mockJobExecutor{})
 		g.SetKubeClient(&mockKubeClient{err: fmt.Errorf("job not found in any namespace")})
 		return g
 	}

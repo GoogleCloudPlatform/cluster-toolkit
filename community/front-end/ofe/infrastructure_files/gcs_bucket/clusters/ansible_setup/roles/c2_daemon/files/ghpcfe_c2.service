@@ -12,6 +12,8 @@ Environment=GRPC_ENABLE_FORK_SUPPORT=false
 PIDFile=/run/ghpcefe.pid
 ExecStart=/usr/local/sbin/ghpcfe_c2daemon.py
 ExecStop=/bin/kill -s INT $MAINPID
+Restart=on-failure
+RestartSec=5
 RestartForceExitStatus=123
 
 [Install]

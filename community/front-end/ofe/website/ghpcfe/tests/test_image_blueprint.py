@@ -67,6 +67,10 @@ def _load_image_module():
     google_exceptions.NotFound = type("NotFound", (Exception,), {})
     google_cloud = types.ModuleType("google.cloud")
     google_cloud.compute_v1 = mock.MagicMock()
+    google_oauth2 = types.ModuleType("google.oauth2")
+    google_service_account = types.ModuleType("google.oauth2.service_account")
+    google_service_account.Credentials = mock.MagicMock()
+    google_oauth2.service_account = google_service_account
 
     stubs = {
         "ofe_img_stub": pkg,
@@ -79,6 +83,8 @@ def _load_image_module():
         "google.api_core": google_api_core,
         "google.api_core.exceptions": google_exceptions,
         "google.cloud": google_cloud,
+        "google.oauth2": google_oauth2,
+        "google.oauth2.service_account": google_service_account,
     }
     with mock.patch.dict(sys.modules, stubs):
         spec = importlib.util.spec_from_file_location(

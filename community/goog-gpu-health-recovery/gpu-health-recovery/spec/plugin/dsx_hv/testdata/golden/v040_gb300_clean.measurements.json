@@ -1,0 +1,1569 @@
+{
+  "measurements": [
+    {
+      "check_id": "cpu_count",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "offline_cpu_count": 0
+      }
+    },
+    {
+      "check_id": "gpu_count",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "gpu_count": 4
+      }
+    },
+    {
+      "check_id": "gpu_average_power_draw",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "messages": [],
+      "values": {
+        "average_power_draw_w": 251.371
+      }
+    },
+    {
+      "check_id": "gpu_average_power_draw",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "messages": [],
+      "values": {
+        "average_power_draw_w": 243.614
+      }
+    },
+    {
+      "check_id": "gpu_average_power_draw",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "messages": [],
+      "values": {
+        "average_power_draw_w": 243.141
+      }
+    },
+    {
+      "check_id": "gpu_average_power_draw",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "messages": [],
+      "values": {
+        "average_power_draw_w": 251.634
+      }
+    },
+    {
+      "check_id": "gpu_performance_state",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "messages": [],
+      "values": {
+        "gpu_pstate": 0
+      }
+    },
+    {
+      "check_id": "gpu_performance_state",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "messages": [],
+      "values": {
+        "gpu_pstate": 0
+      }
+    },
+    {
+      "check_id": "gpu_performance_state",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "messages": [],
+      "values": {
+        "gpu_pstate": 0
+      }
+    },
+    {
+      "check_id": "gpu_performance_state",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "messages": [],
+      "values": {
+        "gpu_pstate": 0
+      }
+    },
+    {
+      "check_id": "gpu_power_limit",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "messages": [],
+      "values": {
+        "enforced_power_limit_w": 1400,
+        "power_limit_w": 1400
+      }
+    },
+    {
+      "check_id": "gpu_power_limit",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "messages": [],
+      "values": {
+        "enforced_power_limit_w": 1400,
+        "power_limit_w": 1400
+      }
+    },
+    {
+      "check_id": "gpu_power_limit",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "messages": [],
+      "values": {
+        "enforced_power_limit_w": 1400,
+        "power_limit_w": 1400
+      }
+    },
+    {
+      "check_id": "gpu_power_limit",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "messages": [],
+      "values": {
+        "enforced_power_limit_w": 1400,
+        "power_limit_w": 1400
+      }
+    },
+    {
+      "check_id": "gpu_sensor_throttle",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "messages": [],
+      "values": {
+        "hw_power_brake_slowdown": false,
+        "hw_slowdown": false,
+        "hw_thermal_slowdown": false
+      }
+    },
+    {
+      "check_id": "gpu_sensor_throttle",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "messages": [],
+      "values": {
+        "hw_power_brake_slowdown": false,
+        "hw_slowdown": false,
+        "hw_thermal_slowdown": false
+      }
+    },
+    {
+      "check_id": "gpu_sensor_throttle",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "messages": [],
+      "values": {
+        "hw_power_brake_slowdown": false,
+        "hw_slowdown": false,
+        "hw_thermal_slowdown": false
+      }
+    },
+    {
+      "check_id": "gpu_sensor_throttle",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "messages": [],
+      "values": {
+        "hw_power_brake_slowdown": false,
+        "hw_slowdown": false,
+        "hw_thermal_slowdown": false
+      }
+    },
+    {
+      "check_id": "gpu_xid_100",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_101",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_102",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_103",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_104",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_105",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_109",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "109": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_11",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_110",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "110": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_119",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "119": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_120",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "120": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_126",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_127",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_128",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_129",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_13",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_130",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_131",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_132",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_133",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_134",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_135",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_139",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_140",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "140": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_142",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "142": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_143",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "143": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_144",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "fatal_xid_counts": {
+          "144": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_145",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "fatal_xid_counts": {
+          "145": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_146",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "fatal_xid_counts": {
+          "146": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_147",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "fatal_xid_counts": {
+          "147": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_148",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "fatal_xid_counts": {
+          "148": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "fatal_xid_counts": {
+          "149": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_1",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.1": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_10",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.10": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_11",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.11": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_12",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.12": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_15",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.15": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_16",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.16": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_2",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.2": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_20",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.20": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_21",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.21": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_22",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.22": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_23",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.23": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_24",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.24": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_25",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.25": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_26",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_149_28",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_149_2a",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.2A": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_2b",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.2B": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_4",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.4": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_a",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.A": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_149_f",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "sub_xid_code_counts": {
+          "149.F": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_150",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "fatal_xid_counts": {
+          "150": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_151",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "151": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_154",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "recovery_action_counts": {
+          "0x1": 0,
+          "0x2": 0,
+          "0x3": 0,
+          "0x4": 0,
+          "0x6": 0,
+          "0x7": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_155",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "155": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_156",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "156": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_158",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "158": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_159",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "159": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_25",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_31",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_32",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_39",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_40",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_41",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_45",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_46",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "46": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_48",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "48": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_60",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_62",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "62": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_64",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "64": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_68",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_69",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_70",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_71",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_72",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_75",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_76",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_77",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_78",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_79",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "79": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_8",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_82",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_83",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_84",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_85",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_86",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_88",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_89",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_94",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_95",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "xid_counts": {
+          "95": 0
+        }
+      }
+    },
+    {
+      "check_id": "gpu_xid_96",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_97",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_98",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_99",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_informational",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_unknown",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "numa_node_count",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "numa_node_count": 34
+      }
+    },
+    {
+      "check_id": "nvlink_active",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "messages": [],
+      "values": {
+        "inactive_count": 0
+      }
+    },
+    {
+      "check_id": "nvlink_active",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "messages": [],
+      "values": {
+        "inactive_count": 0
+      }
+    },
+    {
+      "check_id": "nvlink_active",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "messages": [],
+      "values": {
+        "inactive_count": 0
+      }
+    },
+    {
+      "check_id": "nvlink_active",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "messages": [],
+      "values": {
+        "inactive_count": 0
+      }
+    },
+    {
+      "check_id": "nvlink_bandwidth_count_speed",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "messages": [],
+      "values": {
+        "link_count": 18,
+        "speed_mbytes_per_sec": 53125
+      }
+    },
+    {
+      "check_id": "nvlink_bandwidth_count_speed",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "messages": [],
+      "values": {
+        "link_count": 18,
+        "speed_mbytes_per_sec": 53125
+      }
+    },
+    {
+      "check_id": "nvlink_bandwidth_count_speed",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "messages": [],
+      "values": {
+        "link_count": 18,
+        "speed_mbytes_per_sec": 53125
+      }
+    },
+    {
+      "check_id": "nvlink_bandwidth_count_speed",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "messages": [],
+      "values": {
+        "link_count": 18,
+        "speed_mbytes_per_sec": 53125
+      }
+    },
+    {
+      "check_id": "nvlink_capabilities",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "messages": [],
+      "values": {
+        "all_links_support_link": true,
+        "all_links_support_p2p": true,
+        "all_links_support_p2p_atomics": true,
+        "all_links_support_sli": true,
+        "all_links_support_sysmem_access": true,
+        "all_links_support_sysmem_atomics": true
+      }
+    },
+    {
+      "check_id": "nvlink_capabilities",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "messages": [],
+      "values": {
+        "all_links_support_link": true,
+        "all_links_support_p2p": true,
+        "all_links_support_p2p_atomics": true,
+        "all_links_support_sli": true,
+        "all_links_support_sysmem_access": true,
+        "all_links_support_sysmem_atomics": true
+      }
+    },
+    {
+      "check_id": "nvlink_capabilities",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "messages": [],
+      "values": {
+        "all_links_support_link": true,
+        "all_links_support_p2p": true,
+        "all_links_support_p2p_atomics": true,
+        "all_links_support_sli": true,
+        "all_links_support_sysmem_access": true,
+        "all_links_support_sysmem_atomics": true
+      }
+    },
+    {
+      "check_id": "nvlink_capabilities",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "messages": [],
+      "values": {
+        "all_links_support_link": true,
+        "all_links_support_p2p": true,
+        "all_links_support_p2p_atomics": true,
+        "all_links_support_sli": true,
+        "all_links_support_sysmem_access": true,
+        "all_links_support_sysmem_atomics": true
+      }
+    },
+    {
+      "check_id": "nvlink_fabric",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "messages": [],
+      "values": {
+        "fabric_registration_failed": false,
+        "fabric_registration_incomplete": false
+      }
+    },
+    {
+      "check_id": "nvlink_fabric",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "messages": [],
+      "values": {
+        "fabric_registration_failed": false,
+        "fabric_registration_incomplete": false
+      }
+    },
+    {
+      "check_id": "nvlink_fabric",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "messages": [],
+      "values": {
+        "fabric_registration_failed": false,
+        "fabric_registration_incomplete": false
+      }
+    },
+    {
+      "check_id": "nvlink_fabric",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "messages": [],
+      "values": {
+        "fabric_registration_failed": false,
+        "fabric_registration_incomplete": false
+      }
+    },
+    {
+      "check_id": "nvlink_fabric_health",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "messages": [],
+      "values": {
+        "fabric_access_timeout_recovery": false,
+        "fabric_bandwidth_degraded": false,
+        "fabric_route_recovery_in_progress": false,
+        "fabric_route_unhealthy": false
+      }
+    },
+    {
+      "check_id": "nvlink_fabric_health",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "messages": [],
+      "values": {
+        "fabric_access_timeout_recovery": false,
+        "fabric_bandwidth_degraded": false,
+        "fabric_route_recovery_in_progress": false,
+        "fabric_route_unhealthy": false
+      }
+    },
+    {
+      "check_id": "nvlink_fabric_health",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "messages": [],
+      "values": {
+        "fabric_access_timeout_recovery": false,
+        "fabric_bandwidth_degraded": false,
+        "fabric_route_recovery_in_progress": false,
+        "fabric_route_unhealthy": false
+      }
+    },
+    {
+      "check_id": "nvlink_fabric_health",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "messages": [],
+      "values": {
+        "fabric_access_timeout_recovery": false,
+        "fabric_bandwidth_degraded": false,
+        "fabric_route_recovery_in_progress": false,
+        "fabric_route_unhealthy": false
+      }
+    },
+    {
+      "check_id": "nvlink_p2p",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "messages": [],
+      "values": {
+        "unhealthy_p2p_peer_count": 0
+      }
+    },
+    {
+      "check_id": "nvlink_p2p",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "messages": [],
+      "values": {
+        "unhealthy_p2p_peer_count": 0
+      }
+    },
+    {
+      "check_id": "nvlink_p2p",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "messages": [],
+      "values": {
+        "unhealthy_p2p_peer_count": 0
+      }
+    },
+    {
+      "check_id": "nvlink_p2p",
+      "entity": {
+        "gpu": {
+          "uuid": "GPU-00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "messages": [],
+      "values": {
+        "unhealthy_p2p_peer_count": 0
+      }
+    },
+    {
+      "check_id": "rdma_linkflap_fatal",
+      "entity": {
+        "node": {}
+      },
+      "messages": [],
+      "values": {
+        "max_outage_seconds": 0
+      }
+    },
+    {
+      "check_id": "gpu_xid_136",
+      "entity": {
+        "node": {}
+      },
+      "error": "skipped by health-validation: SIGNAL_UNAVAILABLE_ARCHITECTURE (check requires [H100 H200], running on GB300)",
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_54",
+      "entity": {
+        "node": {}
+      },
+      "error": "skipped by health-validation: SIGNAL_UNAVAILABLE_ARCHITECTURE (check requires [B200 B300 H100 H200 A100], running on GB300)",
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "gpu_xid_80",
+      "entity": {
+        "node": {}
+      },
+      "error": "skipped by health-validation: SIGNAL_UNAVAILABLE_ARCHITECTURE (check requires [H100 H200 A100], running on GB300)",
+      "messages": [],
+      "values": {}
+    },
+    {
+      "check_id": "ib_port_state",
+      "entity": {
+        "node": {}
+      },
+      "error": "skipped by health-validation: CHECK_DISABLED (experimental check, off unless enabled)",
+      "messages": [],
+      "values": {}
+    }
+  ]
+}

@@ -506,7 +506,7 @@ func writeSavedGKEContext(t *testing.T, home string) {
 	t.Helper()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	if err := saveContext(Context{
+	if err := saveContext(cliContext{
 		ProjectID:   "saved-gke-proj",
 		ClusterName: "saved-gke-cluster",
 		Location:    "us-central1-c",
@@ -624,8 +624,8 @@ func TestJobCmd_SavedGKEConfigDoesNotBreakTypeK8sOrEnvOverride(t *testing.T) {
 			if tc.wantProject != "" {
 				lastProj = tc.wantProject
 			}
-			store = &MockPrereqStore{
-				State: PrereqState{
+			store = &mockPrereqStore{
+				State: prereqState{
 					GCloudSDKInstalled:           true,
 					GCloudProjectConfigured:      true,
 					GCloudAuthenticated:          true,
@@ -686,7 +686,7 @@ func assertPartialAndK8sSavedDefaultsNotice(t *testing.T) {
 	// before failing with "cluster name is required" so users see how to clear ~/.gcluster/context.json.
 	setupSubmitTestEnv(t)
 	t.Setenv("KUBECONFIG", writeTestKubeconfigFile(t, "kind-kind", "kind-kind", "https://127.0.0.1:6443"))
-	if err := saveContext(Context{ProjectID: "saved-proj", Location: "us-central1"}); err != nil {
+	if err := saveContext(cliContext{ProjectID: "saved-proj", Location: "us-central1"}); err != nil {
 		t.Fatalf("saveContext(partial): %v", err)
 	}
 	snapPartial, restorePartial := logging.CaptureForTesting(t)
@@ -714,7 +714,7 @@ func assertPartialAndK8sSavedDefaultsNotice(t *testing.T) {
 	cfg.Contexts["saved-k8s-ctx"] = &clientcmdapi.Context{Cluster: "saved-k8s-clus", AuthInfo: "u"}
 	cfg.CurrentContext = "active-ctx"
 	t.Setenv("KUBECONFIG", writeKubeconfig(t, cfg))
-	if err := saveContext(Context{ClusterName: "saved-k8s-ctx"}); err != nil {
+	if err := saveContext(cliContext{ClusterName: "saved-k8s-ctx"}); err != nil {
 		t.Fatalf("saveContext(k8s cluster): %v", err)
 	}
 	mockOrc := &mockOrchestrator{}
@@ -738,7 +738,7 @@ func assertPartialSavedGKEExplicitK8sClusterWarns(t *testing.T) {
 	stubUnexpectedSubprocesses(t, true)
 	useFileStore(t)
 	t.Setenv("KUBECONFIG", writeTestKubeconfigFile(t, "kind-kind", "kind-kind", "https://127.0.0.1:6443"))
-	if err := saveContext(Context{ProjectID: "saved-proj", Location: "us-central1"}); err != nil {
+	if err := saveContext(cliContext{ProjectID: "saved-proj", Location: "us-central1"}); err != nil {
 		t.Fatalf("saveContext(partial): %v", err)
 	}
 	mockOrc := &mockOrchestrator{}
@@ -879,7 +879,7 @@ func TestJobCmd_ExplicitEmptyClusterFlagRejected(t *testing.T) {
 				t.Setenv(orchestrator.EnvVar, tc.envOverride)
 			}
 			if tc.savedCluster != "" {
-				if err := saveContext(Context{ClusterName: tc.savedCluster}); err != nil {
+				if err := saveContext(cliContext{ClusterName: tc.savedCluster}); err != nil {
 					t.Fatalf("saveContext: %v", err)
 				}
 			}
@@ -1005,7 +1005,7 @@ func assertBareOnPremProdRoutesToGKE(t *testing.T) {
 	kcPath2 := writeBareOnPremProdKubeconfig(t, onPremSrv.URL)
 	t.Setenv("KUBECONFIG", kcPath2)
 	stubGKECredsAndDescribeForProd(t, kcPath2, gkeSrv.URL, caPEM, caB64)
-	if err := saveContext(Context{ProjectID: "my-proj", Location: "us-central1", ClusterName: "prod"}); err != nil {
+	if err := saveContext(cliContext{ProjectID: "my-proj", Location: "us-central1", ClusterName: "prod"}); err != nil {
 		t.Fatalf("saveContext: %v", err)
 	}
 	if _, err := executeCommand(JobCmd, "cancel", "myjob", "--skip-prereqs"); err != nil {
@@ -1054,7 +1054,7 @@ func assertSubmitWithCollidingBareProdRouting(t *testing.T, onPremURL string, on
 		workload   string
 		ctxName    string
 		refreshEnv string
-		savedCtx   Context
+		savedCtx   cliContext
 		args       []string
 		wantLoc    string
 		wantProj   string
@@ -1063,7 +1063,7 @@ func assertSubmitWithCollidingBareProdRouting(t *testing.T, onPremURL string, on
 		{
 			workload: "j1",
 			ctxName:  "prod",
-			savedCtx: Context{ProjectID: "my-proj", Location: "us-central1", ClusterName: "prod"},
+			savedCtx: cliContext{ProjectID: "my-proj", Location: "us-central1", ClusterName: "prod"},
 			args:     []string{"submit", "-c", "prod", "-l", "us-central1", "-p", "my-proj", "--skip-prereqs", "--name", "j1", "--image", "busybox", "--command", "echo hi", "--compute-type", "a3-highgpu-8g"},
 			wantLoc:  "us-central1",
 			wantProj: "my-proj",
@@ -1072,7 +1072,7 @@ func assertSubmitWithCollidingBareProdRouting(t *testing.T, onPremURL string, on
 		{
 			workload: "j2",
 			ctxName:  "prod",
-			savedCtx: Context{ProjectID: "my-proj", Location: "us-central1", ClusterName: "prod"},
+			savedCtx: cliContext{ProjectID: "my-proj", Location: "us-central1", ClusterName: "prod"},
 			args:     []string{"submit", "--skip-prereqs", "--name", "j2", "--image", "busybox", "--command", "echo hi", "--compute-type", "a3-highgpu-8g"},
 			wantLoc:  "us-central1",
 			wantProj: "my-proj",
@@ -1081,7 +1081,7 @@ func assertSubmitWithCollidingBareProdRouting(t *testing.T, onPremURL string, on
 		{
 			workload: "j3",
 			ctxName:  "prod",
-			savedCtx: Context{ProjectID: "my-proj", Location: "us-central1"},
+			savedCtx: cliContext{ProjectID: "my-proj", Location: "us-central1"},
 			args:     []string{"submit", "-c", "prod", "--skip-prereqs", "--name", "j3", "--image", "busybox", "--command", "echo hi", "--compute-type", "a3-highgpu-8g"},
 			wantType: orchestrator.TypeK8s,
 		},
@@ -1089,7 +1089,7 @@ func assertSubmitWithCollidingBareProdRouting(t *testing.T, onPremURL string, on
 			workload:   "j4",
 			ctxName:    "admin@prod",
 			refreshEnv: "1",
-			savedCtx:   Context{ProjectID: "my-proj", Location: "us-central1", ClusterName: "other-saved-gke"},
+			savedCtx:   cliContext{ProjectID: "my-proj", Location: "us-central1", ClusterName: "other-saved-gke"},
 			args:       []string{"submit", "-c", "prod", "--skip-prereqs", "--name", "j4", "--image", "busybox", "--command", "echo hi", "--compute-type", "a3-highgpu-8g"},
 			wantType:   orchestrator.TypeK8s,
 		},
@@ -1167,7 +1167,7 @@ func assertBothGKEAndBareProdPrefersGKEContext(t *testing.T) {
 	kcPath := writeKubeconfig(t, cfg)
 	t.Setenv("KUBECONFIG", kcPath)
 	stubGKECredsAndDescribeForProd(t, kcPath, gkeSrv.URL, caPEM, caB64)
-	if err := saveContext(Context{ProjectID: "my-proj", Location: "us-central1", ClusterName: "prod"}); err != nil {
+	if err := saveContext(cliContext{ProjectID: "my-proj", Location: "us-central1", ClusterName: "prod"}); err != nil {
 		t.Fatalf("saveContext: %v", err)
 	}
 
@@ -1263,7 +1263,7 @@ func TestJobCmd_ReportsTelemetryProjectID_GKE(t *testing.T) {
 	t.Run("reports saved context project on GKE command", func(t *testing.T) {
 		setupSubmitTestEnv(t)
 		t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "nonexistent"))
-		if err := saveContext(Context{ProjectID: "saved-proj", Location: "us-central1", ClusterName: "my-cluster"}); err != nil {
+		if err := saveContext(cliContext{ProjectID: "saved-proj", Location: "us-central1", ClusterName: "my-cluster"}); err != nil {
 			t.Fatalf("saveContext: %v", err)
 		}
 		mockOrc := &mockOrchestrator{}
@@ -1321,7 +1321,7 @@ func TestJobCmd_ReportsTelemetryProjectID_Suppression(t *testing.T) {
 		setupSubmitTestEnv(t)
 		kcPath := writeTestKubeconfigFile(t, "admin@onprem-k8s", "onprem-k8s", "https://10.128.0.68:6443")
 		t.Setenv("KUBECONFIG", kcPath)
-		if err := saveContext(Context{ProjectID: "stale-gke-proj", Location: "us-central1", ClusterName: "old-gke"}); err != nil {
+		if err := saveContext(cliContext{ProjectID: "stale-gke-proj", Location: "us-central1", ClusterName: "old-gke"}); err != nil {
 			t.Fatalf("saveContext: %v", err)
 		}
 		mockOrc := &mockOrchestrator{}
@@ -1360,7 +1360,7 @@ func TestJobCmd_ReportsTelemetryProjectID_Suppression(t *testing.T) {
 			t.Fatalf("WriteFile: %v", err)
 		}
 		t.Setenv("KUBECONFIG", corruptKC)
-		if err := saveContext(Context{ProjectID: "stale-gke-proj", Location: "us-central1", ClusterName: "old-gke"}); err != nil {
+		if err := saveContext(cliContext{ProjectID: "stale-gke-proj", Location: "us-central1", ClusterName: "old-gke"}); err != nil {
 			t.Fatalf("saveContext: %v", err)
 		}
 
@@ -1410,7 +1410,7 @@ func newK8sTPUDryRunServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func stubK8sDryRunSubprocess(t *testing.T) *[]string {
+func stubK8sDryRunSubprocess(t *testing.T) {
 	t.Helper()
 	origExec := shell.ExecuteCommand
 	origExecTimeout := shell.ExecuteCommandWithTimeout
@@ -1418,50 +1418,14 @@ func stubK8sDryRunSubprocess(t *testing.T) *[]string {
 		shell.ExecuteCommand = origExec
 		shell.ExecuteCommandWithTimeout = origExecTimeout
 	})
-	var recorded []string
 	handle := func(name string, args ...string) shell.CommandResult {
 		joined := strings.Join(args, " ")
-		recorded = append(recorded, name+" "+joined)
-		if name != "kubectl" {
-			t.Errorf("unexpected non-kubectl subprocess in TypeK8s dry-run: %s %s", name, joined)
-			return shell.CommandResult{ExitCode: 1, Stderr: "unexpected subprocess in TypeK8s dry-run"}
-		}
-		if strings.Contains(joined, "get deployment kueue-controller-manager") || strings.Contains(joined, "get crd clusterqueues.kueue.x-k8s.io") {
-			return shell.CommandResult{ExitCode: 1, Stderr: `Error from server (NotFound): resource not found`}
-		}
-		for prefix, out := range map[string]string{
-			"get --raw /apis/slice.tpu.google.com":                           "{}",
-			"get crd jobsets.jobset.x-k8s.io":                                "customresourcedefinition.apiextensions.k8s.io/jobsets.jobset.x-k8s.io",
-			"get deployment jobset-controller-manager":                       `{"status":{"availableReplicas":1}}`,
-			"get service jobset-webhook-service":                             `{"metadata":{"name":"jobset-webhook-service"}}`,
-			"get endpointslice -l kubernetes.io/service-name=jobset-webhook": `{"items":[{"endpoints":[{"addresses":["10.0.0.2"],"conditions":{"ready":true}}]}]}`,
-			"get serviceaccount":                                             `{"metadata":{"name":"default"}}`,
-			"get secrets":                                                    `{"items":[]}`,
-		} {
-			if strings.Contains(joined, prefix) {
-				return shell.CommandResult{ExitCode: 0, Stdout: out}
-			}
-		}
-		t.Errorf("unexpected kubectl command outside dry-run allowlist: kubectl %s", joined)
-		return shell.CommandResult{ExitCode: 1, Stderr: "unexpected kubectl command: " + joined}
+		t.Errorf("unexpected subprocess in TypeK8s dry-run: %s %s", name, joined)
+		return shell.CommandResult{ExitCode: 1, Stderr: "unexpected subprocess: " + name + " " + joined}
 	}
 	shell.ExecuteCommand = handle
 	shell.ExecuteCommandWithTimeout = func(_ time.Duration, name string, args ...string) shell.CommandResult {
 		return handle(name, args...)
-	}
-	return &recorded
-}
-
-func assertNoForbiddenDryRunSubprocessCalls(t *testing.T, calls []string) {
-	t.Helper()
-	forbidden := []string{" pvc", " pv", " storageclass", " priorityclass", " apply"}
-	for _, call := range calls {
-		lower := strings.ToLower(call)
-		for _, tok := range forbidden {
-			if strings.Contains(lower, tok) {
-				t.Errorf("forbidden subprocess call during TypeK8s dry-run (%q): %s", strings.TrimSpace(tok), call)
-			}
-		}
 	}
 }
 
@@ -1485,6 +1449,7 @@ func TestSubmitCmd_TypeK8sPreRunRejections(t *testing.T) {
 		{"pathways_proxy_env", "k8s-reject", []string{"--pathways-proxy-env", "A=1"}, "Pathways"},
 		{"pathways_server_env", "k8s-reject", []string{"--pathways-server-env", "A=1"}, "Pathways"},
 		{"pathways_worker_env", "k8s-reject", []string{"--pathways-worker-env", "A=1"}, "Pathways"},
+		{"pathways_sidecar_env", "k8s-reject", []string{"--pathways-sidecar-env", "A=1"}, "Pathways"},
 		{"placement_policy", "k8s-reject", []string{"--placement-policy", "compact"}, "--placement-policy"},
 		{"mtc_enabled", "k8s-reject", []string{"--gke-mtc-enabled"}, "--gke-mtc-enabled"},
 		{"nap_provisioning", "k8s-reject", []string{"--gke-nap-provisioning", "spot"}, "--gke-nap-provisioning"},
@@ -1572,7 +1537,7 @@ func TestSubmitCmd_TypeK8sRealOrchestratorDryRun(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetJobFlags()
-			calls := stubK8sDryRunSubprocess(t)
+			stubK8sDryRunSubprocess(t)
 			gkeOrchestratorFactory = nil
 			outPath := filepath.Join(t.TempDir(), tc.name+".yaml")
 			args := append([]string{
@@ -1586,7 +1551,6 @@ func TestSubmitCmd_TypeK8sRealOrchestratorDryRun(t *testing.T) {
 			if _, err := executeCommand(JobCmd, args...); err != nil {
 				t.Fatalf("executeCommand(%v) err = %v", args, err)
 			}
-			assertNoForbiddenDryRunSubprocessCalls(t, *calls)
 			raw, err := os.ReadFile(outPath)
 			if err != nil {
 				t.Fatalf("ReadFile(%s): %v", outPath, err)

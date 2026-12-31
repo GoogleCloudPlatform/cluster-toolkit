@@ -51,21 +51,7 @@ func (v *Validation) Validate(ctx context.Context, req ValidationRequest) (*Vali
 	latestDetRun := req.DetectionHistory.Runs[len(req.DetectionHistory.Runs)-1]
 	switch req.Status {
 	case HealthStatus(""):
-		if req.RecoveryResult != nil {
-			return nil, errors.New("resume entry request must have nil recovery result")
-		}
-		latestDiagRun, err := latestValidDiagnosticRun(req.DiagnosticHistory)
-		if err != nil {
-			return nil, err
-		}
-		suites, err := v.selectValidationSuites(latestDiagRun.Result)
-		if err != nil {
-			return nil, err
-		}
-		return &ValidationResult{
-			Decision:           TriggerRetest,
-			ValidationSuiteIDs: suites,
-		}, nil
+		return v.validateResumeEntry(req)
 	case Healthy, Unhealthy:
 	default:
 		return nil, fmt.Errorf("unknown validation status %q", req.Status)
@@ -84,6 +70,32 @@ func (v *Validation) Validate(ctx context.Context, req ValidationRequest) (*Vali
 	}, nil
 }
 
+func (v *Validation) validateResumeEntry(req ValidationRequest) (*ValidationResult, error) {
+	if req.RecoveryResult != nil {
+		return nil, errors.New("resume entry request must have nil recovery result")
+	}
+	latestDiagRun, err := latestValidDiagnosticRun(req.DiagnosticHistory)
+	if err != nil {
+		return nil, err
+	}
+	suites, err := v.selectValidationSuites(latestDiagRun.Result)
+	if err != nil {
+		// On resume entry the verdicts come from an earlier run, so one
+		// the spec does not map means the spec changed since then. The
+		// caller can act on that, unlike on the same failure for verdicts
+		// of this pass, which means the spec contradicts itself.
+		var unmapped *unmappedVerdictError
+		if errors.As(err, &unmapped) {
+			return nil, fmt.Errorf("%w: %q", ErrVerdictNotInSpec, unmapped.verdict)
+		}
+		return nil, err
+	}
+	return &ValidationResult{
+		Decision:           TriggerRetest,
+		ValidationSuiteIDs: suites,
+	}, nil
+}
+
 func latestValidDiagnosticRun(diag DiagnosticHistory) (DiagnosticRun, error) {
 	if len(diag.Runs) == 0 {
 		return DiagnosticRun{}, errors.New("diagnostic history has no runs")
@@ -95,6 +107,16 @@ func latestValidDiagnosticRun(diag DiagnosticHistory) (DiagnosticRun, error) {
 	return latest, nil
 }
 
+// unmappedVerdictError reports a failing verdict that has no verdictMappings
+// entry, or one without a validationSuite.
+type unmappedVerdictError struct {
+	verdict string
+}
+
+func (e *unmappedVerdictError) Error() string {
+	return fmt.Sprintf("verdict %q has no validationSuite mapping", e.verdict)
+}
+
 func (v *Validation) selectValidationSuites(diag DiagnosticResult) ([]string, error) {
 	seen := make(map[string]struct{})
 	var suites []string
@@ -102,7 +124,7 @@ func (v *Validation) selectValidationSuites(diag DiagnosticResult) ([]string, er
 		for _, failure := range verdict.Failures {
 			mapping, ok := v.spec.VerdictMapping(failure)
 			if !ok || mapping.ValidationSuite == "" {
-				return nil, fmt.Errorf("verdict %q has no validationSuite mapping", failure)
+				return nil, &unmappedVerdictError{verdict: failure}
 			}
 			if _, exists := seen[mapping.ValidationSuite]; exists {
 				continue

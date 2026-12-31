@@ -200,18 +200,27 @@ func renderReservationVars(sb *strings.Builder, bps []BlueprintEntry, indent str
 			indent, joinItemsWithLimit(paths, maxLLMsFullLineContentChars))
 		delete(byVar, "reservation")
 	}
-	otherKeys := make([]string, 0, len(byVar))
+	keys := make([]string, 0, len(byVar))
 	for k := range byVar {
-		otherKeys = append(otherKeys, k)
+		keys = append(keys, k)
 	}
-	sort.Strings(otherKeys)
-	if len(otherKeys) > 0 {
-		pairs := make([]string, 0, len(otherKeys))
-		for _, k := range otherKeys {
-			pairs = append(pairs, fmt.Sprintf("`%s` (%s)", k, joinItemsWithLimit(byVar[k], 400)))
+	sort.Strings(keys)
+	var gkePairs, otherPairs []string
+	for _, k := range keys {
+		pair := fmt.Sprintf("`%s` (%s)", k, joinItemsWithLimit(byVar[k], 400))
+		if strings.HasSuffix(k, "_reservation_affinity") {
+			gkePairs = append(gkePairs, pair)
+		} else {
+			otherPairs = append(otherPairs, pair)
 		}
+	}
+	if len(gkePairs) > 0 {
+		fmt.Fprintf(sb, "%s- **GKE per-pool reservation variables (same format as `reservation_affinity`):** %s\n",
+			indent, joinItemsWithLimit(gkePairs, maxLLMsFullLineContentChars))
+	}
+	if len(otherPairs) > 0 {
 		fmt.Fprintf(sb, "%s- **Slurm / VM reservation variables (`<VAR>: <RESERVATION_NAME>`):** %s\n",
-			indent, joinItemsWithLimit(pairs, maxLLMsFullLineContentChars))
+			indent, joinItemsWithLimit(otherPairs, maxLLMsFullLineContentChars))
 	}
 }
 

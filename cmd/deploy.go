@@ -26,7 +26,6 @@ import (
 	"hpc-toolkit/pkg/shell"
 	"hpc-toolkit/pkg/validators"
 	"os"
-	"path/filepath"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -113,20 +112,27 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 		checkDependencies(cmd, requiredTools...)
 	}
 
+	origCtx := cmd.Context()
+	runCtx := shell.WithGracefulSignals(commandContext(cmd))
+	cmd.SetContext(runCtx)
+	defer cmd.SetContext(origCtx)
+
 	if os.Getenv("GHPC_SKIP_BUCKET_CREATION") != "true" && !stateBucketsAirGapped() {
-		checkErr(createGcsBucketsIfMissing(cmd.Context(), withSelectedGroups(bp)), ctx)
+		checkErr(createGcsBucketsIfMissing(runCtx, withSelectedGroups(bp)), ctx)
 	}
 
-	checkErr(validateRuntimeDependencies(deplRoot, groups), ctx)
 	checkErr(shell.ValidateDeploymentDirectory(groups, deplRoot), ctx)
+	checkErr(validateRuntimeDependencies(deplRoot, groups), ctx)
 
 	for ig, group := range groups {
+		checkErr(shell.NormalizeCancelErr(runCtx, nil), ctx)
 		if !isGroupSelected(group.Name) {
 			logging.Info("skipping group %q", group.Name)
 			continue
 		}
 
-		groupDir := filepath.Join(deplRoot, string(group.Name))
+		groupDir, err := modulewriter.GroupDir(deplRoot, group.Name)
+		checkErr(err, ctx)
 		checkErr(shell.ImportInputs(groupDir, artDir, bp), ctx)
 
 		switch group.Kind() {
@@ -134,10 +140,11 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 			// Packer groups are enforced to have length 1
 			subPath, e := modulewriter.DeploymentSource(group.Modules[0])
 			checkErr(e, ctx)
-			moduleDir := filepath.Join(groupDir, subPath)
-			checkErr(wrapDeployErr(deployPackerGroup(moduleDir, getApplyBehavior()), groupDir), ctx)
+			moduleDir, e := modulewriter.ConfinedPath(groupDir, subPath)
+			checkErr(e, ctx)
+			checkErr(wrapDeployErr(deployPackerGroup(runCtx, moduleDir, getApplyBehavior()), groupDir), ctx)
 		case config.TerraformKind:
-			checkErr(wrapDeployErr(deployTerraformGroupFunc(groupDir, artDir, getApplyBehavior(), getOutputFormat()), groupDir), ctx)
+			checkErr(wrapDeployErr(deployTerraformGroupFunc(runCtx, groupDir, artDir, getApplyBehavior(), getOutputFormat()), groupDir), ctx)
 		default:
 			checkErr(
 				config.BpError{
@@ -145,6 +152,7 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 					Path: config.Root.Groups.At(ig).Name}, ctx)
 		}
 	}
+	checkErr(shell.NormalizeCancelErr(runCtx, nil), ctx)
 	if hasCdOverride {
 		checkErr(cdapi.ApplyOverrideToArtifacts(artDir, cdOverride), nil)
 	}
@@ -168,10 +176,10 @@ func deployFixHint(groupDir string) string {
 		groupDir, exe, exe, exe, exe)
 }
 
-// wrapDeployErr attaches deployFixHint to a non-nil deployment group error.
+// wrapDeployErr adds deployFixHint to err unless err is nil or context.Canceled.
 func wrapDeployErr(err error, groupDir string) error {
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, context.Canceled) {
+		return err
 	}
 	return config.HintError{Err: err, Hint: deployFixHint(groupDir)}
 }
@@ -186,8 +194,10 @@ func validateRuntimeDependencies(deplDir string, groups []config.Group) error {
 		case config.PackerKind:
 			err = shell.ConfigurePacker()
 		case config.TerraformKind:
-			groupDir := filepath.Join(deplDir, string(group.Name))
-			_, err = shell.ConfigureTerraform(groupDir)
+			var groupDir string
+			if groupDir, err = modulewriter.GroupDir(deplDir, group.Name); err == nil {
+				_, err = shell.ConfigureTerraform(groupDir)
+			}
 		default:
 			err = config.BpError{
 				Path: config.Root.Groups.At(ig).Name,
@@ -200,7 +210,10 @@ func validateRuntimeDependencies(deplDir string, groups []config.Group) error {
 	return nil
 }
 
-func deployPackerGroup(moduleDir string, applyBehavior shell.ApplyBehavior) error {
+func deployPackerGroup(ctx context.Context, moduleDir string, applyBehavior shell.ApplyBehavior) error {
+	if ctx.Err() != nil {
+		return shell.NormalizeCancelErr(ctx, nil)
+	}
 	if err := shell.ConfigurePacker(); err != nil {
 		return err
 	}
@@ -209,29 +222,32 @@ func deployPackerGroup(moduleDir string, applyBehavior shell.ApplyBehavior) erro
 		Full:    fmt.Sprintf("Proposed change: use packer to build image in %s", moduleDir),
 	}
 	buildImage := applyBehavior == shell.AutomaticApply || shell.ApplyChangesChoice(c)
+	if ctx.Err() != nil {
+		return shell.NormalizeCancelErr(ctx, nil)
+	}
 	if buildImage {
 		logging.Info("initializing packer module at %s", moduleDir)
-		if err := shell.ExecPackerCmd(moduleDir, false, "init", "."); err != nil {
+		if err := shell.ExecPackerCmd(ctx, moduleDir, false, "init", "."); err != nil {
 			return err
 		}
 		logging.Info("validating packer module at %s", moduleDir)
-		if err := shell.ExecPackerCmd(moduleDir, false, "validate", "."); err != nil {
+		if err := shell.ExecPackerCmd(ctx, moduleDir, false, "validate", "."); err != nil {
 			return err
 		}
 		logging.Info("building image using packer module at %s", moduleDir)
-		if err := shell.ExecPackerCmd(moduleDir, true, "build", "."); err != nil {
+		if err := shell.ExecPackerCmd(ctx, moduleDir, true, "build", "."); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func deployTerraformGroup(groupDir string, artifactsDir string, applyBehavior shell.ApplyBehavior, outputFormat shell.OutputFormat) error {
+func deployTerraformGroup(ctx context.Context, groupDir string, artifactsDir string, applyBehavior shell.ApplyBehavior, outputFormat shell.OutputFormat) error {
 	tf, err := shell.ConfigureTerraform(groupDir)
 	if err != nil {
 		return err
 	}
-	return shell.ExportOutputs(tf, artifactsDir, applyBehavior, outputFormat)
+	return shell.ExportOutputs(ctx, tf, artifactsDir, applyBehavior, outputFormat)
 }
 
 // withSelectedGroups returns bp with only the deployment groups selected by
@@ -261,10 +277,16 @@ func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 	}()
 
 	for _, bucket := range buckets {
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, nil)
+		}
 		bucketName := bucket.name
 		if client == nil {
 			client, err = newGcsClient(ctx)
 			if err != nil {
+				if ctx.Err() != nil {
+					return shell.NormalizeCancelErr(ctx, err)
+				}
 				// Not being able to check says nothing about the bucket, and
 				// Terraform may authenticate differently. Let it decide.
 				logging.Warn("Unable to initialize a GCS client to check the Terraform state bucket(s): %v. Skipping the check, so a missing bucket will not be created automatically; Terraform will report any problem with the backend. To have gcluster check and create the bucket, set up local credentials (for example `gcloud auth application-default login`) and re-run.", err)
@@ -278,35 +300,53 @@ func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 		cancel()
 
 		if errors.Is(err, storage.ErrBucketNotExist) {
-			projectID := config.GetKeyFromBlueprint("project_id", bp)
-			region := config.GetKeyFromBlueprint("region", bp)
-			if projectID == "" {
-				_, manualCmd := describeBucketCreation(bucket, "<PROJECT_ID>", region)
-				return fmt.Errorf("cannot create the missing Terraform state bucket %q: project_id is missing or invalid in blueprint vars; set project_id, or create the bucket manually via `%s` and then re-run this command", bucketName, manualCmd)
-			}
-
-			if err := confirmBucketCreation(bucket, projectID, region); err != nil {
+			if err := createMissingGcsBucket(ctx, bucketHandle, bucket, bp); err != nil {
 				return err
 			}
-
-			// Create the state bucket with Public Access Prevention enforced
-			bucketAttrs := &storage.BucketAttrs{
-				PublicAccessPrevention: storage.PublicAccessPreventionEnforced,
-			}
-			if region != "" {
-				bucketAttrs.Location = region
-			}
-
-			ctxCreate, cancelCreate := context.WithTimeout(ctx, 30*time.Second)
-			err = bucketHandle.Create(ctxCreate, projectID, bucketAttrs)
-			cancelCreate()
-
-			if err != nil {
-				return fmt.Errorf("failed to create GCS bucket %q: %w", bucketName, err)
-			}
 		} else if err != nil {
+			if ctx.Err() != nil {
+				return shell.NormalizeCancelErr(ctx, err)
+			}
 			logging.Warn("Unable to verify if GCS bucket %q exists: %v.%s", bucketName, err, localCredentialsNote(bucket))
 		}
+	}
+	return nil
+}
+
+func createMissingGcsBucket(ctx context.Context, bucketHandle *storage.BucketHandle, bucket stateBucket, bp config.Blueprint) error {
+	projectID := config.GetKeyFromBlueprint("project_id", bp)
+	region := config.GetKeyFromBlueprint("region", bp)
+	if projectID == "" {
+		_, manualCmd := describeBucketCreation(bucket, "<PROJECT_ID>", region)
+		return fmt.Errorf("cannot create the missing Terraform state bucket %q: project_id is missing or invalid in blueprint vars; set project_id, or create the bucket manually via `%s` and then re-run this command", bucket.name, manualCmd)
+	}
+	if ctx.Err() != nil {
+		return shell.NormalizeCancelErr(ctx, nil)
+	}
+	if err := confirmBucketCreation(bucket, projectID, region); err != nil {
+		return shell.NormalizeCancelErr(ctx, err)
+	}
+	if ctx.Err() != nil {
+		return shell.NormalizeCancelErr(ctx, nil)
+	}
+
+	// Create the state bucket with Public Access Prevention enforced
+	bucketAttrs := &storage.BucketAttrs{
+		PublicAccessPrevention: storage.PublicAccessPreventionEnforced,
+	}
+	if region != "" {
+		bucketAttrs.Location = region
+	}
+
+	ctxCreate, cancelCreate := context.WithTimeout(ctx, 30*time.Second)
+	err := bucketHandle.Create(ctxCreate, projectID, bucketAttrs)
+	cancelCreate()
+
+	if err != nil {
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, err)
+		}
+		return fmt.Errorf("failed to create GCS bucket %q: %w", bucket.name, err)
 	}
 	return nil
 }

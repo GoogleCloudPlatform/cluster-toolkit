@@ -766,6 +766,7 @@ class BabysitRunnerHotfixFilterTest(unittest.TestCase):
         fake_core.Selector = object
         fake_core.UIProto = object
         fake_core.trig_name = lambda b: b.substitutions.get("TRIGGER_NAME", "???")
+        fake_core.validate_sha = lambda sha, label="--sha": sha.lower()
         fake_cloudbuild_v1 = types.SimpleNamespace(
             services=types.SimpleNamespace(
                 cloud_build=types.SimpleNamespace(CloudBuildClient=lambda: object())

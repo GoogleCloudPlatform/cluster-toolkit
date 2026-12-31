@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -58,6 +58,7 @@ func TestNewCollector(t *testing.T) {
 // and values to `expectedValues`.
 func TestCollectMetrics_Extensible(t *testing.T) {
 	t.Setenv("GHPC_AI_ASSISTED", "false")
+	t.Setenv(testDataEnvVar, "")
 
 	// Define all expected metric keys from types.go
 	expectedKeys := []string{
@@ -456,6 +457,7 @@ func TestGetIsTestData(t *testing.T) {
 	tests := []struct {
 		name      string
 		projectID string
+		envVal    string
 		want      string
 	}{
 		{
@@ -478,14 +480,77 @@ func TestGetIsTestData(t *testing.T) {
 			projectID: "",
 			want:      "false",
 		},
+		{
+			name:      "GHPC_TEST_DATA=true marks empty project as test data",
+			projectID: "",
+			envVal:    "true",
+			want:      "true",
+		},
+		{
+			name:      "GHPC_TEST_DATA=1 marks non-test project as test data",
+			projectID: "some-other-project",
+			envVal:    "1",
+			want:      "true",
+		},
+		{
+			name:      "GHPC_TEST_DATA=false leaves non-test project as non-test",
+			projectID: "some-other-project",
+			envVal:    "false",
+			want:      "false",
+		},
+		{
+			name:      "GHPC_TEST_DATA=0 leaves empty project as non-test",
+			projectID: "",
+			envVal:    "0",
+			want:      "false",
+		},
+		{
+			name:      "GHPC_TEST_DATA=off leaves empty project as non-test",
+			projectID: "",
+			envVal:    "off",
+			want:      "false",
+		},
+		{
+			name:      "GHPC_TEST_DATA=no leaves empty project as non-test",
+			projectID: "",
+			envVal:    "no",
+			want:      "false",
+		},
+		{
+			name:      "GHPC_TEST_DATA=disable leaves empty project as non-test",
+			projectID: "",
+			envVal:    "disable",
+			want:      "false",
+		},
+		{
+			name:      "GHPC_TEST_DATA=false does not hide known test project",
+			projectID: "hpc-toolkit-dev",
+			envVal:    "false",
+			want:      "true",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(testDataEnvVar, tt.envVal)
 			if got := getIsTestData(tt.projectID); got != tt.want {
 				t.Errorf("getIsTestData() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCollectMetrics_TestDataEnvMarksProjectlessCommand(t *testing.T) {
+	isolateTelemetryTestEnv(t)
+	t.Setenv("GHPC_AI_ASSISTED", "false")
+	t.Setenv(testDataEnvVar, "true")
+
+	cmd := &cobra.Command{Use: "explain"}
+	c := NewCollector(cmd, []string{"slurm"}, SOURCE)
+	c.CollectMetrics(0, nil)
+
+	if got, _ := c.GetMetadata(IS_TEST_DATA); got != "true" {
+		t.Errorf("IS_TEST_DATA = %q, want %q", got, "true")
 	}
 }
 
@@ -1369,6 +1434,45 @@ func TestGetTerraformVersion(t *testing.T) {
 			// 3. Assert the result
 			if actual != tc.expected {
 				t.Errorf("getTerraformVersion() = %q; want %q", actual, tc.expected)
+			}
+		})
+	}
+}
+
+func TestCollectMetrics_SkipsTerraformVersionForJobCommands(t *testing.T) {
+	origTfVersion := tfVersionFunc
+	t.Cleanup(func() { tfVersionFunc = origTfVersion })
+
+	root := &cobra.Command{Use: "gcluster"}
+	jobCmd := &cobra.Command{Use: "job"}
+	submitCmd := &cobra.Command{Use: "submit"}
+	deployCmd := &cobra.Command{Use: "deploy"}
+	jobCmd.AddCommand(submitCmd)
+	root.AddCommand(jobCmd, deployCmd)
+
+	for _, tc := range []struct {
+		name      string
+		cmd       *cobra.Command
+		wantCalls int
+		wantVer   string
+	}{
+		{name: "gcluster job skips TfVersion", cmd: jobCmd, wantCalls: 0, wantVer: ""},
+		{name: "gcluster job submit skips TfVersion", cmd: submitCmd, wantCalls: 0, wantVer: ""},
+		{name: "gcluster deploy collects TfVersion", cmd: deployCmd, wantCalls: 1, wantVer: "1.12.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			tfVersionFunc = func() (string, error) {
+				calls++
+				return "1.12.2", nil
+			}
+			c := NewCollector(tc.cmd, nil, SOURCE)
+			c.CollectMetrics(0, nil)
+			if calls != tc.wantCalls {
+				t.Errorf("tfVersionFunc calls = %d, want %d", calls, tc.wantCalls)
+			}
+			if got, _ := c.GetMetadata(TERRAFORM_VERSION); got != tc.wantVer {
+				t.Errorf("TERRAFORM_VERSION = %q, want %q", got, tc.wantVer)
 			}
 		})
 	}

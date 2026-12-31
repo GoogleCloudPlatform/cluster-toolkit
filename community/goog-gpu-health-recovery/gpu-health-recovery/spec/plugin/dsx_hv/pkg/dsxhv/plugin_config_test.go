@@ -15,11 +15,18 @@
 package dsxhv
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"gopkg.in/yaml.v3"
 )
 
 func writeExecutable(t *testing.T, dir, name string, mode os.FileMode) string {
@@ -240,5 +247,145 @@ func TestVerifyHealthValidationBinary(t *testing.T) {
 				t.Errorf("verifyHealthValidationBinary(%q) = %v, want %q", p, err, want)
 			}
 		})
+	}
+}
+
+// runWithStagedPlugin runs the plugin in process against the staged plugin
+// executable, with a fake runner that answers one clean verdict.
+func runWithStagedPlugin(t *testing.T, pluginBin string) (code int, stdout []byte, runner *fakeRunner) {
+	t.Helper()
+	runner = &fakeRunner{
+		versionResult: commandResult{Stdout: []byte("v0.4.0\n")},
+		runResults:    []commandResult{{Stdout: []byte(minimalCleanVerdict)}},
+	}
+	var out bytes.Buffer
+	code = Run(context.Background(), Options{
+		Stdin:          validRequestReader(),
+		Stdout:         &out,
+		ExecutablePath: pluginBin,
+		runner:         runner,
+		sleep:          func(time.Duration) {},
+	})
+	return code, out.Bytes(), runner
+}
+
+// TestRunPassesCheckConfig checks that health-validation runs with --config
+// naming the check config next to the plugin executable.
+func TestRunPassesCheckConfig(t *testing.T) {
+	pluginBin, hvBin := stagePluginEnv(t)
+	code, stdout, runner := runWithStagedPlugin(t, pluginBin)
+	if code != 0 {
+		t.Fatalf("Run() exit = %d, want 0\nstdout: %s", code, stdout)
+	}
+	want := []fakeCall{
+		{path: hvBin, args: []string{"version", "--short"}},
+		{path: hvBin, args: []string{"run", "--config", filepath.Join(filepath.Dir(pluginBin), checkConfigName)}},
+	}
+	if diff := cmp.Diff(want, runner.calls, cmp.AllowUnexported(fakeCall{})); diff != "" {
+		t.Errorf("Run() health-validation calls diff (-want +got):\n%s", diff)
+	}
+}
+
+// TestRunCheckConfigNotFound checks that the plugin reports the path and
+// cause of a check config failure without starting health-validation.
+func TestRunCheckConfigNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		wantDetail string
+		setup      func(t *testing.T, path string)
+	}{
+		{
+			name:       "missing",
+			wantDetail: "stat: " + syscall.ENOENT.Error(),
+			setup: func(t *testing.T, path string) {
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("remove: %v", err)
+				}
+			},
+		},
+		{
+			name:       "directory",
+			wantDetail: "not a regular file",
+			setup: func(t *testing.T, path string) {
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("remove: %v", err)
+				}
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+			},
+		},
+		{
+			name:       "dangling symlink",
+			wantDetail: "stat: " + syscall.ENOENT.Error(),
+			setup: func(t *testing.T, path string) {
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("remove: %v", err)
+				}
+				if err := os.Symlink(path+".gone", path); err != nil {
+					t.Fatalf("symlink: %v", err)
+				}
+			},
+		},
+		{
+			name:       "unreadable",
+			wantDetail: "open: " + syscall.EACCES.Error(),
+			setup: func(t *testing.T, path string) {
+				if os.Geteuid() == 0 {
+					t.Skip("root can read a file of any mode")
+				}
+				if err := os.Chmod(path, 0o000); err != nil {
+					t.Fatalf("chmod: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pluginBin, _ := stagePluginEnv(t)
+			path := filepath.Join(filepath.Dir(pluginBin), checkConfigName)
+			tc.setup(t, path)
+			code, stdout, runner := runWithStagedPlugin(t, pluginBin)
+			if code != 1 {
+				t.Errorf("Run() exit = %d, want 1", code)
+			}
+			want := "health-validation config not found at " + path + ": " + tc.wantDetail
+			if got := decodeError(t, stdout).Reason; got != want {
+				t.Errorf("Run() error reason = %q, want %q", got, want)
+			}
+			if len(runner.calls) != 0 {
+				t.Errorf("Run() made health-validation calls %+v, want none", runner.calls)
+			}
+		})
+	}
+}
+
+// TestRunCheckConfigSymlink checks that the check config may be a symlink to
+// a readable file.
+func TestRunCheckConfigSymlink(t *testing.T) {
+	pluginBin, _ := stagePluginEnv(t)
+	path := filepath.Join(filepath.Dir(pluginBin), checkConfigName)
+	target := filepath.Join(t.TempDir(), "check-config.yaml")
+	if err := os.Rename(path, target); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if code, stdout, _ := runWithStagedPlugin(t, pluginBin); code != 0 {
+		t.Errorf("Run() exit = %d, want 0\nstdout: %s", code, stdout)
+	}
+}
+
+// TestShippedCheckConfig checks the check config that make install puts next
+// to the plugin: it disables exactly the check the plugin ignores, and sets
+// nothing else.
+func TestShippedCheckConfig(t *testing.T) {
+	var got map[string]any
+	if err := yaml.Unmarshal(readRepoFile(t, pluginDir+"/"+checkConfigName), &got); err != nil {
+		t.Fatalf("parse %s: %v", checkConfigName, err)
+	}
+	want := map[string]any{"disabled_checks": []any{ignoredCheck}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("%s diff (-want +got):\n%s", checkConfigName, diff)
 	}
 }

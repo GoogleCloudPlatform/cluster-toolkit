@@ -21,10 +21,11 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/gke"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -33,12 +34,12 @@ import (
 	"golang.org/x/oauth2/google"
 )
 
-// Load reads the persisted prerequisite state from disk, returning a zero value on missing or corrupt files.
-func (f *FilePrereqStore) Load() PrereqState {
-	filePath, err := stateFilePath()
+// load reads the persisted prerequisite state from disk, returning a zero value on missing or corrupt files.
+func (f *filePrereqStore) load() prereqState {
+	filePath, err := gclusterStateFilePath(stateFileName)
 	if err != nil {
 		logging.Error("Failed to get state file path for loading: %v", err)
-		return PrereqState{}
+		return prereqState{}
 	}
 
 	data, err := os.ReadFile(filePath)
@@ -46,20 +47,20 @@ func (f *FilePrereqStore) Load() PrereqState {
 		if !os.IsNotExist(err) {
 			logging.Error("Failed to read prerequisite state from %s: %v", filePath, err)
 		}
-		return PrereqState{}
+		return prereqState{}
 	}
 
-	var state PrereqState
+	var state prereqState
 	if err := json.Unmarshal(data, &state); err != nil {
 		logging.Error("Failed to unmarshal prerequisite state from %s: %v. Starting with fresh state.", filePath, err)
-		return PrereqState{}
+		return prereqState{}
 	}
 	return state
 }
 
-// Save writes state as formatted JSON to the user's prerequisite state file.
-func (f *FilePrereqStore) Save(state PrereqState) {
-	filePath, err := stateFilePath()
+// save writes state as formatted JSON to the user's prerequisite state file.
+func (f *filePrereqStore) save(state prereqState) {
+	filePath, err := gclusterStateFilePath(stateFileName)
 	if err != nil {
 		logging.Error("Failed to get state file path for saving: %v", err)
 		return
@@ -71,44 +72,33 @@ func (f *FilePrereqStore) Save(state PrereqState) {
 		return
 	}
 
-	if err := os.WriteFile(filePath, data, 0644); err != nil {
+	if err := os.WriteFile(filePath, data, 0600); err != nil {
 		logging.Error("Failed to write prerequisite state to %s: %v", filePath, err)
+		return
 	}
+	_ = os.Chmod(filePath, 0600)
 }
 
-var store PrereqStore = &FilePrereqStore{}
+var store prereqStore = &filePrereqStore{}
 
-// stateFilePath returns the full path to the prerequisite state file.
-func stateFilePath() (string, error) {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("could not get user home directory: %w", err)
-	}
-	stateDir := filepath.Join(homeDir, stateDirName)
-	if err := os.MkdirAll(stateDir, 0755); err != nil {
-		return "", fmt.Errorf("could not create state directory %s: %w", stateDir, err)
-	}
-	return filepath.Join(stateDir, stateFileName), nil
-}
-
-func isTimestampExpired(state PrereqState) bool {
+func isTimestampExpired(state prereqState) bool {
 	return state.LastCheckedTimestamp.IsZero() || time.Since(state.LastCheckedTimestamp) > stateFreshness
 }
 
 // isStateStale checks if the loaded state is older than the defined freshness threshold
 // or if the project ID has changed.
-func isStateStale(state PrereqState, currentProjectID string) bool {
+func isStateStale(state prereqState, currentProjectID string) bool {
 	return isTimestampExpired(state) || state.LastCheckedProjectID != currentProjectID
 }
 
-func expireStalePrereqState(state PrereqState) PrereqState {
+func expireStalePrereqState(state prereqState) prereqState {
 	if !isTimestampExpired(state) {
 		return state
 	}
-	return PrereqState{}
+	return prereqState{}
 }
 
-func prepareBasicPrereqState(state PrereqState, projectID string) PrereqState {
+func prepareBasicPrereqState(state prereqState, projectID string) prereqState {
 	state = expireStalePrereqState(state)
 	// Preserve legacy single-project AR cache ownership before switching cluster projects.
 	if state.ArtifactRegistryAPIEnabled && state.LastCheckedARProjectID == "" && state.LastCheckedProjectID != "" {
@@ -161,7 +151,9 @@ var getADCSetupCommandFunc = getADCSetupCommand
 
 // getADCSetupCommand checks if Application Default Credentials are valid and returns the setup command if not.
 func getADCSetupCommand() string {
-	creds, err := google.FindDefaultCredentials(context.Background(), "https://www.googleapis.com/auth/cloud-platform")
+	ctx, cancel := context.WithTimeout(context.Background(), shell.DefaultCloudAPITimeout)
+	defer cancel()
+	creds, err := google.FindDefaultCredentials(ctx, "https://www.googleapis.com/auth/cloud-platform")
 	if err != nil {
 		return "gcloud auth application-default login"
 	}
@@ -175,7 +167,7 @@ func getADCSetupCommand() string {
 	return ""
 }
 
-func ensureGCloudAuthAndADC(state *PrereqState, missing *[]missingPrereq) (bool, error) {
+func ensureGCloudAuthAndADC(state *prereqState, missing *[]missingPrereq) (bool, error) {
 	if !state.GCloudSDKInstalled {
 		if err := ensureGCloudSDKInstalled(); err != nil {
 			return false, err
@@ -244,7 +236,7 @@ func checkLocalCLI(name string, checkArgs []string, installHints []string, insta
 	*installedFlag = true
 }
 
-func checkK8sDependencies(state *PrereqState, missing *[]missingPrereq) {
+func checkK8sDependencies(state *prereqState, missing *[]missingPrereq) {
 	if !state.KubectlInstalled {
 		checkLocalCLI("kubectl", []string{"version", "--client", "--output=json"}, nil, &state.KubectlInstalled, missing)
 	}
@@ -253,23 +245,27 @@ func checkK8sDependencies(state *PrereqState, missing *[]missingPrereq) {
 			"gcloud components install gke-gcloud-auth-plugin --quiet   # gcloud from Google's installer, Homebrew, or Windows SDK",
 			"# or install google-cloud-cli-gke-gcloud-auth-plugin with apt/dnf on Linux if gcloud came from a system package",
 		}
-		checkLocalCLI("gke-gcloud-auth-plugin", []string{"--version"}, pluginHints, &state.GKEGCloudAuthPluginInstalled, missing)
+		checkLocalCLI(k8s.GKEAuthPluginBinary, []string{"--version"}, pluginHints, &state.GKEGCloudAuthPluginInstalled, missing)
 	}
 }
 
 // isPermissionDeniedError checks if the error indicates a 403 / permission denied response.
 func isPermissionDeniedError(stderr string, projectID string) bool {
+	if strings.Contains(strings.ToLower(stderr), "/computemetadata/") || gke.IsGCloudUnauthenticated(stderr) {
+		return false
+	}
 	safeStderr := stderr
 	if projectID != "" {
 		safeStderr = strings.ReplaceAll(stderr, projectID, "")
 	}
+	if gke.IsGCloudForbidden(safeStderr) {
+		return true
+	}
 	lower := strings.ToLower(safeStderr)
-	return strings.Contains(lower, "permission_denied") ||
-		strings.Contains(lower, "permission") ||
+	return strings.Contains(lower, "permission") ||
 		strings.Contains(lower, "forbidden") ||
 		strings.Contains(lower, "not authorized") ||
-		strings.Contains(lower, "access denied") ||
-		strings.Contains(lower, "403")
+		strings.Contains(lower, "access denied")
 }
 
 // ensureProjectExists checks if the project exists and is accessible.
@@ -322,7 +318,7 @@ func ensureBasicPrerequisitesFor(cmd *cobra.Command, orchType orchestrator.Type,
 }
 
 func ensureGKEBasicPrerequisites(cmd *cobra.Command, projectID string) error {
-	state := store.Load()
+	state := store.load()
 	if hasPassedBasicPrerequisites(state, projectID) {
 		logging.Info("Skipping basic checks; prerequisites are fresh (project: %s, checked: %v ago).", state.LastCheckedProjectID, time.Since(state.LastCheckedTimestamp).Round(time.Second))
 		return nil
@@ -352,12 +348,12 @@ func ensureGKEBasicPrerequisites(cmd *cobra.Command, projectID string) error {
 	if checkedAuth || state.LastCheckedTimestamp.IsZero() {
 		state.LastCheckedTimestamp = time.Now()
 	}
-	store.Save(state)
+	store.save(state)
 	return nil
 }
 
 func ensureK8sOnlyBasicPrerequisites(cmd *cobra.Command) error {
-	state := store.Load()
+	state := store.load()
 	if !isTimestampExpired(state) && state.KubectlInstalled {
 		logging.Info("Skipping basic checks; cached kubectl prerequisite is fresh.")
 		return nil
@@ -375,12 +371,12 @@ func ensureK8sOnlyBasicPrerequisites(cmd *cobra.Command) error {
 	if state.LastCheckedTimestamp.IsZero() {
 		state.LastCheckedTimestamp = time.Now()
 	}
-	store.Save(state)
+	store.save(state)
 	return nil
 }
 
 // hasPassedBasicPrerequisites checks if all GKE basic prerequisite checks are fresh and marked as passed.
-func hasPassedBasicPrerequisites(state PrereqState, projectID string) bool {
+func hasPassedBasicPrerequisites(state prereqState, projectID string) bool {
 	if isStateStale(state, projectID) {
 		return false
 	}

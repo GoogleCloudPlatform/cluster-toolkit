@@ -28,7 +28,7 @@ never do, so a plugin such as `gce-emergent-maintenance-plugin` keeps using its
 own plugin config.
 
 The shipped file points at the default Compute Engine metadata server and maps
-the A4X and A4X Max machine types to their platforms:
+machine types to their platforms:
 
 ```json
 {
@@ -37,7 +37,9 @@ the A4X and A4X Max machine types to their platforms:
     "a4x-highgpu-4g": "gb200",
     "a4x-highgpu-4g-nolssd": "gb200",
     "a4x-maxgpu-4g-metal": "gb300",
-    "a4x-maxgpu-4g-metal-nolssd": "gb300"
+    "a4x-maxgpu-4g-metal-nolssd": "gb300",
+    "a5x-highgpu-4g-metal": "vr",
+    "a5x-highgpu-4g-metal-nolssd": "vr"
   }
 }
 ```

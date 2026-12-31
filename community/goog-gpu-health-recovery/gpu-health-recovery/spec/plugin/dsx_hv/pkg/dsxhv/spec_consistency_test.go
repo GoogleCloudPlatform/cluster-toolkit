@@ -34,6 +34,9 @@ func TestEmittedValuesMatchSpec(t *testing.T) {
 				EmittedValues []struct {
 					Name string `yaml:"name"`
 				} `yaml:"emittedValues"`
+				Criteria []struct {
+					Key string `yaml:"key"`
+				} `yaml:"criteria"`
 			} `yaml:"checks"`
 		} `yaml:"testRegistry"`
 	}
@@ -41,6 +44,8 @@ func TestEmittedValuesMatchSpec(t *testing.T) {
 		t.Fatalf("parse spec: %v", err)
 	}
 	want := map[string][]string{}
+	// wantKeys holds the map keys the criteria of a check look up.
+	wantKeys := map[string][]string{}
 	for _, e := range spec.TestRegistry {
 		if e.ID != testID {
 			continue
@@ -51,12 +56,22 @@ func TestEmittedValuesMatchSpec(t *testing.T) {
 				names = append(names, v.Name)
 			}
 			want[c.ID] = names
+			for _, cr := range c.Criteria {
+				if cr.Key != "" {
+					wantKeys[c.ID] = append(wantKeys[c.ID], cr.Key)
+				}
+			}
 		}
 	}
-	if len(want) != 37 {
-		t.Errorf("spec testRegistry[%s] has %d checks, want 37", testID, len(want))
+	if len(want) != 58 {
+		t.Errorf("spec testRegistry[%s] has %d checks, want 58", testID, len(want))
 	}
 	if diff := cmp.Diff(want, emittedValueNames()); diff != "" {
 		t.Errorf("built-in emitted values differ from the spec (-spec +plugin):\n%s", diff)
+	}
+	// A criterion on a key the plugin does not keep could never be evaluated,
+	// and a key the plugin keeps without a criterion would never be checked.
+	if diff := cmp.Diff(wantKeys, emittedCountKeys()); diff != "" {
+		t.Errorf("built-in count map keys differ from the keys of the spec's criteria (-spec +plugin):\n%s", diff)
 	}
 }

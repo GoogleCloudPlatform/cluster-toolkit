@@ -1,0 +1,29 @@
+#!/bin/bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Configuration of the qmaster boot script, rendered by Terraform from the
+# settings of the ocs-qmaster module. Every value is validated in
+# variables.tf, so none contains characters the shell would interpret.
+OCS_DEPLOYMENT="${deployment_name}"
+OCS_SGE_ROOT="${sge_root}"
+OCS_VERSION="${scheduler_version}"
+OCS_PACKAGES_URI="${packages_uri}"
+OCS_EXTRA_PACKAGES="${extra_packages}"
+OCS_NETWORK_CIDR="${network_cidr}"
+OCS_EXEC_HOST_CIDR="${exec_host_cidr}"
+OCS_AUTO_REMOVE_AFTER="${auto_remove_hosts_after}"
+OCS_RESCHEDULE_AFTER="${reschedule_unknown_after}"
+OCS_MAX_UNHEARD="${max_unheard}"
+OCS_ENABLE_TLS="${enable_tls}"

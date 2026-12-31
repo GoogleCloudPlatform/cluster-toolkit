@@ -16,93 +16,146 @@
 
 {% extends "base_generic.html" %}
 {% block extrameta %}
-{% load static %}
-<script src="{% static 'js/jquery.cookie.js' %}"></script>
 <script>
 
-function startAuth() {
-    var status_text=document.getElementById('status-text')
-    var start_button=document.getElementById('startButton')
-    start_button.disabled=true;
-    $.get("{% url 'backend-user-gcp-auth' cluster.id %}", function(data, status) {
-        taskId = data["taskid"];
-        var taskURL = "{% url 'api-tasks-list' %}"+taskId+"/";
-        var commId = "";
-        var count = 0;
-        function pollForURL() {
-            $.getJSON(taskURL,
-                function(data) {
-                    count += 1;
-                    console.log("Poll Count: " + count);
-                    console.log(data["data"]);
-                    data = data["data"];
-                    status_text.innerText=data["status"];
-                    commId = data["comm_id"];
-                    if (data.hasOwnProperty("verify_url")) {
-                        var link = document.createElement('a');
-                        status_text.insertAdjacentHTML('afterend', "<a href=\""+data["verify_url"]+"\" target=\"_blank\" class=\"card-link\" id=\"verify-link\">Click Here to Verify</a>");
-                        document.getElementById('verify-link').onclick = pollForKey;
-                        return;
-                    }
-                    if (count < 120) {
-                        setTimeout(pollForURL, 1000);
-                    }
-                })
-                .fail(function() {
-                    status_text.innerText="Timed Out.  Please Try again.";
-                    start_button.disabled=false;
-                });
-        }
-        function pollForKey() {
-            var verify_link = document.getElementById("verify-link");
-            verify_link.remove();
-            status_text.insertAdjacentHTML('afterend',
-                '{% csrf_token %}' +
-                '<input type=\"text\" id=\"verify_key\" placeholder=\"Enter verification code\" /><br>' +
-                '<input type=\"submit\" value=\"Submit\" class=\"btn btn-primary\" id=\"sendVerify\">'
-                );
-            document.getElementById('sendVerify').onclick = sendVerify;
-        }
-        function sendVerify() {
-            var key = document.getElementById("verify_key").value;
-            document.getElementById('verify_key').disabled = true;
-            document.getElementById('sendVerify').disabled = true;
-            document.getElementById('sendVerify').value = "Submitting...";
+function getFormCsrfToken() {
+    var tokenInput = document.querySelector('#controlBlock input[name="csrfmiddlewaretoken"]');
+    return tokenInput ? tokenInput.value : '';
+}
 
-            status_text.innerText = "Sending Verification Code";
-            newData = {
-                'task_id': taskId,
-                'comm_id': commId,
-                'verify_key': key
-            };
-            $.ajax({
-                type: "POST",
-                url: "{% url 'backend-user-gcp-auth' cluster.id %}",
-                data: newData,
-                dataType: "json",
-                headers: {'X-CSRFToken': $.cookie("csrftoken")},
-                success: function(data, status, xhr) {
-                    status_text.innerText = "Sent Verification Code";
-                    pollForComplete();
-                }
-            });
+function clearVerifyControls() {
+    ['verify-link', 'verify_key', 'verify_br', 'sendVerify'].forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) {
+            el.remove();
         }
-        function pollForComplete() {
-            $.getJSON(taskURL,
-                function(data) {
-                    console.log("Poll Count: " + count);
-                    console.log(data["data"]);
-                    data = data["data"]
-                    status_text.innerText=data["status"];
-                    setTimeout(pollForComplete, 1000);
-                })
-                .fail(function() {
-                    status_text.innerText="Complete.";
-                    document.getElementById('sendVerify').remove();
-                    document.getElementById('verify_key').remove();
+    });
+}
+
+function startAuth() {
+    var status_text = document.getElementById('status-text');
+    var start_button = document.getElementById('startButton');
+    clearVerifyControls();
+    start_button.disabled = true;
+    $.ajax({
+        type: "POST",
+        url: "{% url 'backend-user-gcp-auth' cluster.id %}",
+        dataType: "json",
+        headers: {'X-CSRFToken': getFormCsrfToken()},
+        success: function(data) {
+            var taskId = data["taskid"];
+            var taskURL = "{% url 'api-tasks-list' %}" + encodeURIComponent(taskId) + "/";
+            var commId = "";
+            var count = 0;
+            function pollForURL() {
+                $.getJSON(taskURL,
+                    function(data) {
+                        count += 1;
+                        data = data["data"];
+                        status_text.textContent = data["status"];
+                        commId = data["comm_id"];
+                        if (Object.prototype.hasOwnProperty.call(data, "verify_url")) {
+                            var parsedUrl;
+                            try {
+                                parsedUrl = new URL(data["verify_url"]);
+                            } catch (err) {
+                                status_text.textContent = "Received an invalid verification URL.";
+                                start_button.disabled = false;
+                                return;
+                            }
+                            if (parsedUrl.protocol !== "https:") {
+                                status_text.textContent = "Received an unsupported verification URL scheme.";
+                                start_button.disabled = false;
+                                return;
+                            }
+                            var link = document.createElement('a');
+                            link.href = parsedUrl.href;
+                            link.target = "_blank";
+                            link.rel = "noopener noreferrer";
+                            link.className = "card-link";
+                            link.id = "verify-link";
+                            link.textContent = "Click Here to Verify";
+                            link.onclick = pollForKey;
+                            status_text.after(link);
+                            return;
+                        }
+                        if (count < 120) {
+                            setTimeout(pollForURL, 1000);
+                        } else {
+                            status_text.textContent = "Timed out waiting for verification URL. Please try again.";
+                            start_button.disabled = false;
+                        }
+                    })
+                    .fail(function() {
+                        status_text.textContent = "Timed Out. Please try again.";
+                        start_button.disabled = false;
+                    });
+            }
+            function pollForKey() {
+                clearVerifyControls();
+                var verifyInput = document.createElement("input");
+                verifyInput.type = "text";
+                verifyInput.id = "verify_key";
+                verifyInput.placeholder = "Enter verification code";
+                var lineBreak = document.createElement("br");
+                lineBreak.id = "verify_br";
+                var sendButton = document.createElement("input");
+                sendButton.type = "submit";
+                sendButton.value = "Submit";
+                sendButton.className = "btn btn-primary";
+                sendButton.id = "sendVerify";
+                sendButton.onclick = sendVerify;
+                status_text.after(verifyInput, lineBreak, sendButton);
+            }
+            function sendVerify() {
+                var key = document.getElementById("verify_key").value;
+                document.getElementById('verify_key').disabled = true;
+                document.getElementById('sendVerify').disabled = true;
+                document.getElementById('sendVerify').value = "Submitting...";
+
+                status_text.textContent = "Sending Verification Code";
+                var newData = {
+                    'task_id': taskId,
+                    'comm_id': commId,
+                    'verify_key': key
+                };
+                $.ajax({
+                    type: "POST",
+                    url: "{% url 'backend-user-gcp-auth' cluster.id %}",
+                    data: newData,
+                    dataType: "json",
+                    headers: {'X-CSRFToken': getFormCsrfToken()},
+                    success: function() {
+                        status_text.textContent = "Sent Verification Code";
+                        pollForComplete();
+                    },
+                    error: function() {
+                        status_text.textContent = "Failed to submit verification code.";
+                        clearVerifyControls();
+                        start_button.disabled = false;
+                    }
                 });
+            }
+            function pollForComplete() {
+                $.getJSON(taskURL,
+                    function(data) {
+                        data = data["data"];
+                        status_text.textContent = data["status"];
+                        setTimeout(pollForComplete, 1000);
+                    })
+                    .fail(function() {
+                        status_text.textContent = "Complete.";
+                        clearVerifyControls();
+                    });
+            }
+            pollForURL();
+        },
+        error: function(xhr) {
+            status_text.textContent = xhr.status === 501
+                ? "Google Cloud Storage authentication is not currently supported."
+                : "Failed to start authorization. Please try again.";
+            start_button.disabled = false;
         }
-        pollForURL();
     });
 }
 
@@ -118,8 +171,9 @@ function startAuth() {
 <p>This will then ask you to visit a Google Website to confirm that you are requesting this access.</p>
 <p>That website will give you a code which you then need to enter here to confirm.</p>
 
-<div id="controlBlock" >
-<button id="startButton" onClick="startAuth()" class="btn btn-primary">Authorize {{ user.get_username }} for {{ cluster.name }} for GCS</a>
+<div id="controlBlock">
+{% csrf_token %}
+<button type="button" id="startButton" onclick="startAuth()" class="btn btn-primary">Authorize {{ user.get_username }} for {{ cluster.name }} for GCS</button>
 </div>
 
 

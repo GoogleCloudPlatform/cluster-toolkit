@@ -63,7 +63,7 @@ func (f *fakeRunner) Run(_ context.Context, path string, args []string, stderr i
 func (f *fakeRunner) runCount() int {
 	n := 0
 	for _, c := range f.calls {
-		if slices.Equal(c.args, []string{"run"}) {
+		if len(c.args) > 0 && c.args[0] == "run" {
 			n++
 		}
 	}
@@ -80,9 +80,9 @@ func (f *fakeRunner) versionCount() int {
 	return n
 }
 
-// stagePluginEnv creates a fake plugin executable, plugin config, and fake HV
-// executable in temp dirs so Run exercises the full config/binary resolution
-// path without touching real binaries.
+// stagePluginEnv creates a fake plugin executable, plugin config, check
+// config, and fake HV executable in temp dirs so Run exercises the full
+// config/binary resolution path without touching real binaries.
 func stagePluginEnv(t *testing.T) (pluginBin, hvBin string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -92,10 +92,13 @@ func stagePluginEnv(t *testing.T) (pluginBin, hvBin string) {
 	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"health_validation_path":%q}`, hvBin)), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, checkConfigName), []byte("disabled_checks:\n- gpu_compute_apps\n"), 0o644); err != nil {
+		t.Fatalf("write check config: %v", err)
+	}
 	return pluginBin, hvBin
 }
 
-const minimalCleanVerdict = `{"schema_version":"0.3","catalog_version":"cat-1","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":{"gpu_count":4}}]}`
+const minimalCleanVerdict = `{"schema_version":"0.7","catalog_version":"cat-1","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":{"gpu_count":4}}]}`
 
 func validRequestReader() io.Reader {
 	return strings.NewReader(validRequest)
@@ -260,7 +263,7 @@ func TestAttemptsRetryExitCodesAndSignals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pluginBin, _ := stagePluginEnv(t)
 			runner := &fakeRunner{
-				versionResult: commandResult{Stdout: []byte("v0.3.2\n"), ExitCode: 0},
+				versionResult: commandResult{Stdout: []byte("v0.4.0\n"), ExitCode: 0},
 				runResults:    tc.runs,
 			}
 			var sleeps []time.Duration
@@ -303,8 +306,8 @@ func TestAttemptsRetryExitCodesAndSignals(t *testing.T) {
 			if err := json.Unmarshal([]byte(resp.RawOutput), &raw); err != nil {
 				t.Fatalf("unmarshal raw_output: %v", err)
 			}
-			if raw.ToolInfo.CatalogVersion != tc.wantCatalog || raw.ToolInfo.BinaryVersion != "v0.3.2" {
-				t.Errorf("tool_info = %+v, want catalog=%q binary=\"v0.3.2\"", raw.ToolInfo, tc.wantCatalog)
+			if raw.ToolInfo.CatalogVersion != tc.wantCatalog || raw.ToolInfo.BinaryVersion != "v0.4.0" {
+				t.Errorf("tool_info = %+v, want catalog=%q binary=\"v0.4.0\"", raw.ToolInfo, tc.wantCatalog)
 			}
 		})
 	}
@@ -323,18 +326,18 @@ func TestAttemptsFailFastSchemaAndMalformed(t *testing.T) {
 		{
 			name:       "unsupported schema_version",
 			stdout:     `{"schema_version":"0.5","catalog_version":"cat-5","check_results":[]}`,
-			wantReason: `unsupported schema_version "0.5" (plugin supports "0.3")`,
+			wantReason: `unsupported schema_version "0.5" (plugin supports "0.7")`,
 			wantCat:    "cat-5",
 		},
 		{
 			name:       "check_results wrong type",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-3","check_results":"nope"}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-3","check_results":"nope"}`,
 			wantReason: "malformed NodeVerdict:",
 			wantCat:    "cat-3",
 		},
 		{
 			name:       "missing check_id",
-			stdout:     `{"schema_version":"0.3","catalog_version":"cat-3","check_results":[{"skipped":false}]}`,
+			stdout:     `{"schema_version":"0.7","catalog_version":"cat-3","check_results":[{"skipped":false}]}`,
 			wantReason: "malformed NodeVerdict: check_results[0] has no check_id",
 			wantCat:    "cat-3",
 		},
@@ -342,7 +345,7 @@ func TestAttemptsFailFastSchemaAndMalformed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pluginBin, _ := stagePluginEnv(t)
 			runner := &fakeRunner{
-				versionResult: commandResult{Stdout: []byte("v0.3.2\n"), ExitCode: 0},
+				versionResult: commandResult{Stdout: []byte("v0.4.0\n"), ExitCode: 0},
 				runResults:    []commandResult{{Stdout: []byte(tc.stdout), ExitCode: 0}},
 			}
 			var sleeps []time.Duration
@@ -411,7 +414,7 @@ func TestAttemptsCollectionFailureMatrix(t *testing.T) {
 		// (a) observed_values empty, omitted, or null: error from messages.
 		{
 			name:         "empty observed_values uses messages",
-			verdict:      `{"schema_version":"0.3","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":{},"messages":["measurement unavailable: nvml down"]}]}`,
+			verdict:      `{"schema_version":"0.7","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":{},"messages":["measurement unavailable: nvml down"]}]}`,
 			checkID:      "gpu_count",
 			reason:       emptyReason,
 			wantError:    "measurement unavailable: nvml down",
@@ -419,14 +422,14 @@ func TestAttemptsCollectionFailureMatrix(t *testing.T) {
 		},
 		{
 			name:      "empty observed_values default reason",
-			verdict:   `{"schema_version":"0.3","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":{}}]}`,
+			verdict:   `{"schema_version":"0.7","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":{}}]}`,
 			checkID:   "gpu_count",
 			reason:    emptyReason,
 			wantError: "measurement unavailable",
 		},
 		{
 			name:         "null observed_values uses messages",
-			verdict:      `{"schema_version":"0.3","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":null,"messages":["measurement unavailable: kmsg"]}]}`,
+			verdict:      `{"schema_version":"0.7","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":null,"messages":["measurement unavailable: kmsg"]}]}`,
 			checkID:      "gpu_count",
 			reason:       emptyReason,
 			wantError:    "measurement unavailable: kmsg",
@@ -434,7 +437,7 @@ func TestAttemptsCollectionFailureMatrix(t *testing.T) {
 		},
 		{
 			name:      "null observed_values default reason",
-			verdict:   `{"schema_version":"0.3","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":null}]}`,
+			verdict:   `{"schema_version":"0.7","check_results":[{"check_id":"gpu_count","skipped":false,"observed_values":null}]}`,
 			checkID:   "gpu_count",
 			reason:    emptyReason,
 			wantError: "measurement unavailable",
@@ -442,7 +445,7 @@ func TestAttemptsCollectionFailureMatrix(t *testing.T) {
 		// (b) only gpu_id: plugin-detected, GPU entity, messages verbatim.
 		{
 			name:         "gpu_id only",
-			verdict:      `{"schema_version":"0.3","check_results":[{"check_id":"gpu_power_limit","skipped":false,"observed_values":{"gpu_id":"GPU-1"},"messages":["unrelated"]}]}`,
+			verdict:      `{"schema_version":"0.7","check_results":[{"check_id":"gpu_power_limit","skipped":false,"observed_values":{"gpu_id":"GPU-1"},"messages":["unrelated"]}]}`,
 			checkID:      "gpu_power_limit",
 			reason:       "observed_values is missing power_limit_w, enforced_power_limit_w",
 			wantGPU:      "GPU-1",
@@ -451,111 +454,111 @@ func TestAttemptsCollectionFailureMatrix(t *testing.T) {
 		// (c) partial or null direct or derived input keys.
 		{
 			name:    "partial direct keys",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"gpu_power_limit","skipped":false,"observed_values":{"gpu_id":"GPU-1","power_limit_w":1400}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"gpu_power_limit","skipped":false,"observed_values":{"gpu_id":"GPU-1","power_limit_w":1400}}]}`,
 			checkID: "gpu_power_limit",
 			reason:  "observed_values is missing enforced_power_limit_w",
 			wantGPU: "GPU-1",
 		},
 		{
 			name:    "null direct key",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"gpu_power_limit","skipped":false,"observed_values":{"power_limit_w":1400,"enforced_power_limit_w":null}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"gpu_power_limit","skipped":false,"observed_values":{"power_limit_w":1400,"enforced_power_limit_w":null}}]}`,
 			checkID: "gpu_power_limit",
 			reason:  "observed_values is missing enforced_power_limit_w",
 		},
 		{
 			name:    "cpu_count missing possible_cpu_count",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":144}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":144}}]}`,
 			checkID: "cpu_count",
 			reason:  "observed_values is missing possible_cpu_count",
 		},
 		{
 			name:    "cpu_count null possible_cpu_count",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":144,"possible_cpu_count":null}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":144,"possible_cpu_count":null}}]}`,
 			checkID: "cpu_count",
 			reason:  "observed_values is missing possible_cpu_count",
 		},
 		{
 			name:    "cpu_count missing online_cpu_count",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"possible_cpu_count":144}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"possible_cpu_count":144}}]}`,
 			checkID: "cpu_count",
 			reason:  "observed_values is missing online_cpu_count",
 		},
 		{
 			name:    "cpu_count null online_cpu_count",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":null,"possible_cpu_count":144}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":null,"possible_cpu_count":144}}]}`,
 			checkID: "cpu_count",
 			reason:  "observed_values is missing online_cpu_count",
 		},
 		// (d) malformed types, non-number or non-integer values, negatives.
 		{
 			name:    "non-object observed_values",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":[1,2]}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":[1,2]}]}`,
 			checkID: "gpu_xid_79",
 			reason:  `observed_values is not an object: "[1,2]"`,
 		},
 		{
 			name:    "non-map xid_counts",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":"bad"}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":"bad"}}]}`,
 			checkID: "gpu_xid_79",
 			reason:  `observed_values.xid_counts is not a map: "\"bad\""`,
 		},
 		{
 			name:    "negative xid count",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":{"79":-1}}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":{"79":-1}}}]}`,
 			checkID: "gpu_xid_79",
 			reason:  `observed_values.xid_counts["79"] is negative: "-1"`,
 		},
 		{
 			name:    "non-integer xid count",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":{"79":"one"}}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":{"79":"one"}}}]}`,
 			checkID: "gpu_xid_79",
 			reason:  `observed_values.xid_counts["79"]: "\"one\"" is not an integer`,
 		},
 		{
 			name:    "negative online_cpu_count",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":-1,"possible_cpu_count":144}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":-1,"possible_cpu_count":144}}]}`,
 			checkID: "cpu_count",
 			reason:  `observed_values.online_cpu_count is negative: "-1"`,
 		},
 		{
 			name:    "negative possible_cpu_count",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":1,"possible_cpu_count":-1}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":1,"possible_cpu_count":-1}}]}`,
 			checkID: "cpu_count",
 			reason:  `observed_values.possible_cpu_count is negative: "-1"`,
 		},
 		{
 			name:    "fractional online_cpu_count",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":143.5,"possible_cpu_count":144}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":143.5,"possible_cpu_count":144}}]}`,
 			checkID: "cpu_count",
 			reason:  `observed_values.online_cpu_count: "143.5" is not an integer`,
 		},
 		{
 			name:    "string online_cpu_count",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":"143","possible_cpu_count":144}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"cpu_count","skipped":false,"observed_values":{"online_cpu_count":"143","possible_cpu_count":144}}]}`,
 			checkID: "cpu_count",
 			reason:  `observed_values.online_cpu_count: "\"143\"" is not an integer`,
 		},
 		{
 			name:    "non-array outage_durations",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"rdma_linkflap_fatal","skipped":false,"observed_values":{"outage_durations":33}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"rdma_linkflap_fatal","skipped":false,"observed_values":{"outage_durations":33}}]}`,
 			checkID: "rdma_linkflap_fatal",
 			reason:  `observed_values.outage_durations is not an array: "33"`,
 		},
 		{
 			name:    "negative outage_durations entry",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"rdma_linkflap_fatal","skipped":false,"observed_values":{"outage_durations":[12,-5]}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"rdma_linkflap_fatal","skipped":false,"observed_values":{"outage_durations":[12,-5]}}]}`,
 			checkID: "rdma_linkflap_fatal",
 			reason:  `observed_values.outage_durations[1] is negative: "-5"`,
 		},
 		{
 			name:    "string outage_durations entry",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"rdma_linkflap_fatal","skipped":false,"observed_values":{"outage_durations":["33"]}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"rdma_linkflap_fatal","skipped":false,"observed_values":{"outage_durations":["33"]}}]}`,
 			checkID: "rdma_linkflap_fatal",
 			reason:  `observed_values.outage_durations[0]: "\"33\"" is not a number`,
 		},
 		{
 			name:    "null outage_durations entry",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"rdma_linkflap_fatal","skipped":false,"observed_values":{"outage_durations":[null]}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"rdma_linkflap_fatal","skipped":false,"observed_values":{"outage_durations":[null]}}]}`,
 			checkID: "rdma_linkflap_fatal",
 			reason:  `observed_values.outage_durations[0]: "null" is not a number`,
 		},
@@ -563,19 +566,19 @@ func TestAttemptsCollectionFailureMatrix(t *testing.T) {
 		// observed_values (a null one counts as 0).
 		{
 			name:    "absent xid_counts map",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"since":"boot"}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"since":"boot"}}]}`,
 			checkID: "gpu_xid_79",
 			reason:  "observed_values is missing xid_counts",
 		},
 		{
 			name:    "absent fatal_xid_counts map",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"gpu_xid_149","skipped":false,"observed_values":{"xid_counts":{"149":1}}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"gpu_xid_149","skipped":false,"observed_values":{"xid_counts":{"149":1}}}]}`,
 			checkID: "gpu_xid_149",
 			reason:  "observed_values is missing fatal_xid_counts",
 		},
 		{
 			name:    "absent outage_durations list",
-			verdict: `{"schema_version":"0.3","check_results":[{"check_id":"rdma_linkflap_fatal","skipped":false,"observed_values":{"since":"boot"}}]}`,
+			verdict: `{"schema_version":"0.7","check_results":[{"check_id":"rdma_linkflap_fatal","skipped":false,"observed_values":{"since":"boot"}}]}`,
 			checkID: "rdma_linkflap_fatal",
 			reason:  "observed_values is missing outage_durations",
 		},
@@ -593,7 +596,7 @@ func runCollectionFailurePersistsCase(t *testing.T, tc collectionFailureCase) {
 	t.Helper()
 	pluginBin, _ := stagePluginEnv(t)
 	runner := &fakeRunner{
-		versionResult: commandResult{Stdout: []byte("v0.3.2\n")},
+		versionResult: commandResult{Stdout: []byte("v0.4.0\n")},
 		runResults:    []commandResult{{Stdout: []byte(tc.verdict), ExitCode: 1}},
 	}
 	var sleeps []time.Duration
@@ -668,7 +671,7 @@ func runCollectionFailureRecoversCase(t *testing.T, tc collectionFailureCase) {
 	t.Helper()
 	pluginBin, _ := stagePluginEnv(t)
 	runner := &fakeRunner{
-		versionResult: commandResult{Stdout: []byte("v0.3.2\n")},
+		versionResult: commandResult{Stdout: []byte("v0.4.0\n")},
 		runResults: []commandResult{
 			{Stdout: []byte(tc.verdict), ExitCode: 1},
 			{Stdout: []byte(minimalCleanVerdict), ExitCode: 0},
@@ -708,10 +711,10 @@ func TestRunStdinAndStderrBounded(t *testing.T) {
 	longKey := "k\n" + strings.Repeat("a", 5000)
 	longArg := "--flag\n" + strings.Repeat("b", 5000)
 	longVal := "[" + strings.Repeat("1,", 5000) + "1]"
-	badVerdict := `{"schema_version":"0.3","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":` + longVal + `}}]}`
+	badVerdict := `{"schema_version":"0.7","check_results":[{"check_id":"gpu_xid_79","skipped":false,"observed_values":{"xid_counts":` + longVal + `}}]}`
 
 	runner := &fakeRunner{
-		versionResult: commandResult{Stdout: []byte("v0.3.2\n")},
+		versionResult: commandResult{Stdout: []byte("v0.4.0\n")},
 		runResults: []commandResult{
 			{Stdout: []byte(badVerdict), ExitCode: 1},
 			{Stdout: []byte(minimalCleanVerdict), ExitCode: 0},
@@ -793,7 +796,7 @@ func TestRunRequestError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pluginBin, _ := stagePluginEnv(t)
-			runner := &fakeRunner{versionResult: commandResult{Stdout: []byte("v0.3.2\n")}}
+			runner := &fakeRunner{versionResult: commandResult{Stdout: []byte("v0.4.0\n")}}
 			var stdout, stderr bytes.Buffer
 			code := Run(context.Background(), Options{
 				Stdin:          strings.NewReader(tc.stdin),

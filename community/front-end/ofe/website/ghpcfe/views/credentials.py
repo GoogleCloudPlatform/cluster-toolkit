@@ -192,6 +192,11 @@ class CredentialViewSet(viewsets.ModelViewSet):
 class CredentialValidateAPIView(APIView):
     """Validate credential against cloud platform"""
 
+    permission_classes = (
+        IsAuthenticated,
+        CredentialPermission,
+    )
+
     def post(self, request):
         credential = request.data.__getitem__("detail").rstrip()
         result = validate_credential.validate_credential("GCP", credential)

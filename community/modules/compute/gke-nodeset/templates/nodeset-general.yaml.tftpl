@@ -155,12 +155,26 @@ spec:
         - --
         - bash
         - -c
-        - "#!/usr/bin/env bash\n# SPDX-FileCopyrightText: Copyright (C) SchedMD LLC.\n#
-          SPDX-License-Identifier: Apache-2.0\n\nset -euo pipefail\n\n# Assume env
-          contains:\n# SOCKET - Named socket to read from\n\nmkdir -v -p \"$(dirname
-          \"$SOCKET\")\"\nrm -f \"$SOCKET\"\nif ! [ -f \"$SOCKET\" ]; then\n\tmkfifo
-          -m 777 \"$SOCKET\"\nfi\nwhile IFS=\"\" read data; do\n\techo $data\ndone
-          <\"$SOCKET\"\n"
+        - |
+          #!/usr/bin/env bash
+          # SPDX-FileCopyrightText: Copyright (C) SchedMD LLC.
+          # SPDX-License-Identifier: Apache-2.0
+
+          set -euo pipefail
+
+          # Assume env contains:
+          # SOCKET - Named socket to read from
+
+          mkdir -v -p "$(dirname "$SOCKET")"
+          rm -f "$SOCKET"
+          if ! [ -p "$SOCKET" ]; then
+            mkfifo -m 0660 "$SOCKET"
+            chgrp slurm "$SOCKET"
+          fi
+          while true; do
+            cat "$SOCKET" || true
+            sleep 1
+          done
         env:
         - name: SOCKET
           value: /var/log/slurm/slurmd.log
