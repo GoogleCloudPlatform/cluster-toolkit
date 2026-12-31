@@ -31,7 +31,15 @@ from django.dispatch import receiver
 from rest_framework.authtoken.models import Token
 from django import template
 
-from .cluster_manager.utils import new_state_namespace, validate_spack_dir
+from .cluster_manager.utils import (
+    new_state_namespace,
+    validate_export_name,
+    validate_hostname_or_ip,
+    validate_mount_options,
+    validate_mount_path,
+    validate_no_control_chars,
+    validate_spack_dir,
+)
 
 register = template.Library()
 
@@ -127,6 +135,36 @@ def CIDRValidator(value):
 
 def SpackDirValidator(value):  # pylint: disable=invalid-name
     error = validate_spack_dir(value)
+    if error:
+        raise ValidationError(error)
+
+
+def MountPathValidator(value):  # pylint: disable=invalid-name
+    error = validate_mount_path(value)
+    if error:
+        raise ValidationError(error)
+
+
+def MountOptionsValidator(value):  # pylint: disable=invalid-name
+    error = validate_mount_options(value)
+    if error:
+        raise ValidationError(error)
+
+
+def HostnameOrIPValidator(value):  # pylint: disable=invalid-name
+    error = validate_hostname_or_ip(value)
+    if error:
+        raise ValidationError(error)
+
+
+def ExportNameValidator(value):  # pylint: disable=invalid-name
+    error = validate_export_name(value)
+    if error:
+        raise ValidationError(error)
+
+
+def NoControlCharsValidator(value):  # pylint: disable=invalid-name
+    error = validate_no_control_chars(value)
     if error:
         raise ValidationError(error)
 
@@ -498,6 +536,7 @@ class Filesystem(CloudResource):
         help_text="Hostname or IP address of Filesystem server",
         null=True,
         blank=True,
+        validators=[HostnameOrIPValidator],
     )
 
     def __str__(self):
@@ -528,6 +567,7 @@ class FilesystemExport(models.Model):
     export_name = models.CharField(
         max_length=256,
         help_text="An export from NFS, or name of FS for Lustre, etc.",
+        validators=[ExportNameValidator],
     )
 
     @property
@@ -577,11 +617,13 @@ class MountPoint(models.Model):
         max_length=128,
         help_text="Mount options (passed to mount -o)",
         blank=True,
+        validators=[MountOptionsValidator],
     )
 
     mount_path = models.CharField(
         max_length=4096,
         help_text="Path on which to mount this filesystem",
+        validators=[MountPathValidator],
     )
 
     def __str__(self):
@@ -1095,7 +1137,8 @@ class ContainerRegistry(models.Model):
         blank=True,
         null=True,
         default='',
-        help_text="Optional repo password"
+        help_text="Optional repo password",
+        validators=[NoControlCharsValidator],
     )
 
     format = models.CharField(
@@ -1131,7 +1174,8 @@ class ContainerRegistry(models.Model):
         blank=True,
         null=True,
         default='',
-        help_text="Username for remote repository"
+        help_text="Username for remote repository",
+        validators=[NoControlCharsValidator],
     )
 
     REGISTRY_STATUS = (

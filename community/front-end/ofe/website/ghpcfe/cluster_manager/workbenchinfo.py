@@ -321,39 +321,73 @@ EOF
     def prepare_terraform_vars(self):
         region = self.workbench.cloud_region
         zone = self.workbench.cloud_zone
+        network_name = self.workbench.subnet.vpc.cloud_id
         subnet = self.workbench.subnet.cloud_id
+        email = self.workbench.trusted_user.email
+        startup_bucket = self.config["server"]["gcs_bucket"]
 
         # Cloud-specific Terraform changes
         project = json.loads(self.workbench.cloud_credential.detail)[
             "project_id"
         ]
-        csp_info = f"""
-region = "{region}"
-zone = "{zone}"
-project_name = "{project}"
-network_name = "{self.workbench.subnet.vpc.cloud_id}"
-subnet_name = "{subnet}"
-machine_type = "{self.workbench.machine_type}"
-boot_disk_type = "{self.workbench.boot_disk_type}"
-boot_disk_size_gb = "{self.workbench.boot_disk_capacity}"
-trusted_user = "{self.workbench.trusted_user.email}"
+        checks = [
+            ("region", utils.validate_gcp_resource_name(region, "region")),
+            ("zone", utils.validate_gcp_resource_name(zone, "zone")),
+            ("project_name", utils.validate_gcp_project_id(project)),
+            (
+                "network_name",
+                utils.validate_gcp_resource_name(network_name, "network_name"),
+            ),
+            (
+                "subnet_name",
+                utils.validate_gcp_resource_name(subnet, "subnet_name"),
+            ),
+            (
+                "machine_type",
+                utils.validate_gcp_resource_name(
+                    self.workbench.machine_type, "machine_type"
+                ),
+            ),
+            (
+                "boot_disk_type",
+                utils.validate_disk_type(self.workbench.boot_disk_type),
+            ),
+            ("trusted_user", utils.validate_email(email)),
+            (
+                "wb_startup_script_bucket",
+                utils.validate_gcp_bucket_name(startup_bucket),
+            ),
+        ]
+        for field, error in checks:
+            if error:
+                raise ValueError(
+                    f"Workbench {self.workbench.id} invalid {field}: {error}"
+                )
 
-owner_id = ["{self.workbench.trusted_user.email}"]
-wb_startup_script_name   = "workbench/workbench_{self.workbench.id}_startup_script"
-wb_startup_script_bucket = "{self.config["server"]["gcs_bucket"]}"
-"""
+        tfvars_data = {
+            "region": region,
+            "zone": zone,
+            "project_name": project,
+            "network_name": network_name,
+            "subnet_name": subnet,
+            "machine_type": self.workbench.machine_type,
+            "boot_disk_type": self.workbench.boot_disk_type,
+            "boot_disk_size_gb": int(self.workbench.boot_disk_capacity),
+            "trusted_user": email,
+            "owner_id": [email],
+            "wb_startup_script_name": (
+                f"workbench/workbench_{int(self.workbench.id)}_startup_script"
+            ),
+            "wb_startup_script_bucket": startup_bucket,
+        }
         tfvars = (
             self.workbench_dir
             / "terraform"
             / self.cloud_dir
-            / "terraform.tfvars"
+            / "terraform.tfvars.json"
         )
-        with tfvars.open("w") as f:
-            f.write(
-                f"""
-{csp_info}
-"""
-            )
+        with tfvars.open("w", encoding="utf-8") as f:
+            json.dump(tfvars_data, f, indent=2)
 
     def get_workbench_access_key(self):
         return self.workbench.get_access_key()

@@ -16,6 +16,7 @@
 
 import copy
 import datetime
+import ipaddress
 import json
 import logging
 import os
@@ -74,21 +75,173 @@ def load_config(config_file=g_baseDir / "configuration.yaml", access_key=None):
     return g_config
 
 
-# A Spack directory is a plain absolute path on the cluster nodes.
-_SPACK_DIR_RE = re.compile(r"/[A-Za-z0-9._/-]+")
+# Plain absolute paths on cluster nodes (Spack directory and mount paths).
+_ABS_PATH_RE = re.compile(r"/[A-Za-z0-9._/-]+")
+_MOUNT_OPTIONS_RE = re.compile(r"[A-Za-z0-9_.,=/:+-]+")
+_EXPORT_NAME_RE = re.compile(r"/?[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*/?")
+_HOSTNAME_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?"
+)
+_LNET_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
+_GCP_PROJECT_ID_RE = re.compile(
+    r"(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?:)?[a-z][a-z0-9-]*[a-z0-9]"
+)
+_GCP_RESOURCE_NAME_RE = re.compile(r"[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?")
+_GCP_BUCKET_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]")
+_DISK_TYPE_RE = re.compile(r"[A-Za-z0-9_-]{1,30}")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def _has_control_chars(value):
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _is_valid_hostname(value):
+    return bool(
+        value
+        and len(value.rstrip(".")) <= 253
+        and _HOSTNAME_RE.fullmatch(value)
+    )
+
+
+def _is_valid_lustre_nid(nid):
+    host, sep, lnet = nid.partition("@")
+    if not sep or not _LNET_RE.fullmatch(lnet):
+        return False
+    try:
+        ipaddress.IPv4Address(host)
+        return True
+    except ValueError:
+        return _is_valid_hostname(host)
 
 
 def validate_spack_dir(path):
     """Return an error string if path is not a valid Spack directory, else None."""
     if (
         not isinstance(path, str)
-        or not _SPACK_DIR_RE.fullmatch(path)
+        or not _ABS_PATH_RE.fullmatch(path)
         or ".." in path.split("/")
     ):
         return (
             "Spack directory must be an absolute path containing only "
             "letters, digits, '.', '_', '-' and '/', with no '..' components."
         )
+    return None
+
+
+def validate_mount_path(path):
+    """Return an error string if path is not a valid absolute mount path, else None."""
+    if (
+        not isinstance(path, str)
+        or not _ABS_PATH_RE.fullmatch(path)
+        or "//" in path
+        or any(seg in (".", "..") for seg in path.split("/"))
+    ):
+        return (
+            "Mount path must be an absolute path containing only letters, "
+            "digits, '.', '_', '-', and '/', with no '.' or '..' components."
+        )
+    return None
+
+
+def validate_mount_options(options):
+    """Return an error string if mount options contain invalid characters, else None."""
+    if options is None or options == "":
+        return None
+    if not isinstance(options, str) or not _MOUNT_OPTIONS_RE.fullmatch(options):
+        return (
+            "Mount options must contain only letters, digits, and "
+            "'_', '.', ',', '=', '/', ':', '+', or '-' with no spaces or newlines."
+        )
+    return None
+
+
+def validate_hostname_or_ip(value):
+    """Return an error string if value is not a valid hostname, IP, or Lustre MGS NID list, else None."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or _has_control_chars(value):
+        return "Must be a valid hostname, IP address, or Lustre MGS NID."
+    try:
+        ipaddress.ip_address(value)
+        return None
+    except ValueError:
+        pass
+    if _is_valid_hostname(value):
+        return None
+    if "@" in value and all(_is_valid_lustre_nid(nid) for nid in value.split(":")):
+        return None
+    return "Must be a valid hostname, IP address, or Lustre MGS NID."
+
+
+def validate_export_name(value):
+    """Return an error string if value is not a valid filesystem export name, else None."""
+    if (
+        not isinstance(value, str)
+        or not _EXPORT_NAME_RE.fullmatch(value)
+        or any(seg in (".", "..") for seg in value.split("/"))
+    ):
+        return (
+            "Export name must contain valid path segments using only letters, "
+            "digits, '.', '_', '-', and '/', with no '.' or '..' components."
+        )
+    return None
+
+
+def validate_no_control_chars(value, field_name="Value"):
+    """Return an error string if value contains ASCII control characters, else None."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or _has_control_chars(value):
+        return f"{field_name} must not contain newlines or control characters."
+    return None
+
+
+def validate_gcp_project_id(value):
+    """Return an error string if value is not a valid GCP project ID, else None."""
+    if (
+        not isinstance(value, str)
+        or len(value) < 6
+        or len(value) > 30
+        or not _GCP_PROJECT_ID_RE.fullmatch(value)
+    ):
+        return "Must be a valid GCP project ID."
+    return None
+
+
+def validate_gcp_resource_name(value, field_name="Resource name"):
+    """Return an error string if value is not a valid RFC 1035 GCP resource name, else None."""
+    if not isinstance(value, str) or not _GCP_RESOURCE_NAME_RE.fullmatch(value):
+        return (
+            f"{field_name} must be a lowercase RFC 1035 identifier "
+            "(1-63 characters, starting with a letter, ending with a letter or digit)."
+        )
+    return None
+
+
+def validate_gcp_bucket_name(value):
+    """Return an error string if value is not a valid GCS bucket name, else None."""
+    if not isinstance(value, str) or not _GCP_BUCKET_NAME_RE.fullmatch(value):
+        return "Must be a valid GCS bucket name."
+    return None
+
+
+def validate_disk_type(value):
+    """Return an error string if value is not a valid disk type, else None."""
+    if not isinstance(value, str) or not _DISK_TYPE_RE.fullmatch(value):
+        return "Must be a valid disk type identifier."
+    return None
+
+
+def validate_email(value):
+    """Return an error string if value is not a valid email address, else None."""
+    if (
+        not isinstance(value, str)
+        or _has_control_chars(value)
+        or not _EMAIL_RE.fullmatch(value)
+    ):
+        return "Must be a valid email address."
     return None
 
 
@@ -101,6 +254,11 @@ def escape_bp_expr(value):
     if text.startswith("((") and text.endswith("))"):
         return "\\" + text
     return _BP_EXPR_RE.sub(lambda m: m.group(1) * 2 + r"\$(", text)
+
+
+def yaml_scalar(value):
+    """Serialize a scalar as a single-line YAML string with blueprint expressions escaped."""
+    return json.dumps(escape_bp_expr(value))
 
 
 def write_private_file(path, content):

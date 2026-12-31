@@ -20,8 +20,10 @@ limitations under the License.
   outputs:
   - network_storage
   settings:
-    server_ip: {{ server_ip | safe }}
-    remote_mount: {{ remote_mount }}
-    local_mount: {{ local_mount }}
-    mount_options: {{ mount_options }}
-    fs_type: {{ fs_type }}
+    server_ip: {{ server_ip | yaml_str }}
+    remote_mount: {{ remote_mount | yaml_str }}
+    local_mount: {{ local_mount | yaml_str }}
+    {% if mount_options %}
+    mount_options: {{ mount_options | yaml_str }}
+    {% endif %}
+    fs_type: {{ fs_type | yaml_str }}

@@ -20,7 +20,7 @@ limitations under the License.
   use:
   - {{ part_id }}-nodeset
   settings:
-    partition_name: {{ part.name }}
+    partition_name: {{ part.name | yaml_str }}
     exclusive: {{ part.exclusive }}
     resume_timeout: 500
 
@@ -36,21 +36,21 @@ limitations under the License.
       threads_per_core: 1
     {% endif %}
     enable_placement: {{ part.enable_placement }}
-    machine_type: {{ part.machine_type }}
+    machine_type: {{ part.machine_type | yaml_str }}
     {% if use_migrate_maintenance %}
     on_host_maintenance: MIGRATE
     {% endif %}
     {% if part.reservation_name %}
-    reservation_name: "projects/{{ cluster.project_id }}/reservations/{{ part.reservation_name }}"
+    reservation_name: {{ reservation_link | yaml_str }}
     {% endif %}
     node_count_dynamic_max: {{ part.dynamic_node_count }}
     node_count_static: {{ part.static_node_count }}
     disk_size_gb: {{ part.boot_disk_size }}
-    disk_type: {{ part.boot_disk_type }}
+    disk_type: {{ part.boot_disk_type | yaml_str }}
     instance_image:
     {% if part.image %}
-      family: {% if part.image.source_image_family == "Imported" %}{{ part.image.family }}{% else %}image-{{ part.image.family }}{% endif %}
-      project: {{ cluster.project_id }}
+      family: {{ part_image_family | yaml_str }}
+      project: {{ cluster.project_id | yaml_str }}
     {% else %}
       family: aci-cpu-rocky-linux-9-slurm-2605-amd64
       project: advanced-compute-images
@@ -61,7 +61,7 @@ limitations under the License.
       - device_name: disk{{ disk_index }}
         disk_name: null
         disk_size_gb: {{ part.additional_disk_size }}
-        disk_type: {{ part.additional_disk_type }}
+        disk_type: {{ part.additional_disk_type | yaml_str }}
         disk_labels: {}
         auto_delete: {{ part.additional_disk_auto_delete }}
         boot: false
@@ -69,7 +69,7 @@ limitations under the License.
     {% endif %}
     {% if part.GPU_per_node > 0 %}
     guest_accelerator:
-      - type: {{ part.GPU_type }}
+      - type: {{ part.GPU_type | yaml_str }}
         count: {{ part.GPU_per_node }}
     {% endif %}
     service_account_email: $(hpc_login_service_account.service_account_email)

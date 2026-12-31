@@ -19,5 +19,5 @@ limitations under the License.
   id: slurm-sql
   use: [hpc_network]
   settings:
-    sql_instance_name: sql-{{ cluster_id }}
+    sql_instance_name: {{ sql_instance_name | yaml_str }}
     tier: "db-g1-small"
