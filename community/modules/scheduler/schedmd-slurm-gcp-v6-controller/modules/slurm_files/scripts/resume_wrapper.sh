@@ -19,22 +19,20 @@ set -e -o pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)
 PYTHON_SCRIPT="${SCRIPT_DIR}/resume.py"
 
-# Capture all arguments passed by Slurm (the nodelist).
-ALL_ARGS=("$@")
-
-# This array will hold extra argument for resume.py, like the resume data file.
-UNIQUE_RESUME_FILE=""
-
-# Handle SLURM_RESUME_FILE if provided
-if [ -n "${SLURM_RESUME_FILE-}" ] && [ -f "$SLURM_RESUME_FILE" ]; then
-	SAFE_DIR="/tmp/slurm_resume_data"
-	mkdir -p "$SAFE_DIR"
-
-	UNIQUE_RESUME_FILE="${SAFE_DIR}/resumedata.$$.json"
-	cp "$SLURM_RESUME_FILE" "$UNIQUE_RESUME_FILE"
+# Keep SLURM_RESUME_FILE open on fd 3 so resume.py can read it after slurmctld
+# removes the original path when this wrapper exits.
+if [ -n "${SLURM_RESUME_FILE-}" ] && [ -f "$SLURM_RESUME_FILE" ] && exec 3<"$SLURM_RESUME_FILE"; then
+	SLURM_RESUME_FILE="/dev/fd/3"
+else
+	SLURM_RESUME_FILE=""
 fi
+export SLURM_RESUME_FILE
 
-SLURM_RESUME_FILE="${UNIQUE_RESUME_FILE}"
-setsid "${PYTHON_SCRIPT}" "${ALL_ARGS[@]}" &
+# Block until the detached child calls setsid() and redirects stderr then
+# stdout to /dev/null (closing the command-substitution pipe), so pre-exec
+# launch errors reach slurmscriptd while callers never block on open pipes and
+# slurmscriptd cannot terminate the child via killpg() on exit. resume.py
+# writes to resume.log.
+_=$(setsid -f bash -c 'exec 2>/dev/null >/dev/null -- "$@"' _ "${PYTHON_SCRIPT}" "$@" </dev/null)
 
 exit 0

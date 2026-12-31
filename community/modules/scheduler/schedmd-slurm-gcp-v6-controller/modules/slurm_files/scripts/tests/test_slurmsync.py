@@ -12,8 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
+import fcntl
+import logging
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest import mock
+
+import pytest
 
 from common import SOME_TS, TstCfg, TstNodeset
 import slurmsync
@@ -1073,3 +1085,164 @@ def test_slurmsync_allocated_power_down_unbacked_instance(mocker):
         assert isinstance(
             slurmsync.get_node_action("testcl-ns-0"), slurmsync.NodeActionUnchanged
         )
+
+
+def test_slurmsync_main_lockfile_behavior(tmp_path):
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    script_copy = real_dir / "slurmsync.py"
+    shutil.copy2(Path(slurmsync.__file__).resolve(), script_copy)
+    link_dir = tmp_path / "link_dir"
+    link_dir.mkdir()
+    script_link = link_dir / "slurmsync.py"
+    script_link.symlink_to(script_copy)
+    scripts_dir = str(Path(slurmsync.__file__).resolve().parent)
+    pid_file = real_dir / "slurmsync.pid"
+
+    runner = textwrap.dedent(
+        """\
+        import runpy, sys
+        sys.path.insert(0, sys.argv[1])
+        import util
+        util.init_log_and_parse = lambda parser: None
+        def stop_lookup(*args, **kwargs):
+            print("ENTERED_MAIN")
+            sys.exit(42)
+        util.lookup = stop_lookup
+        runpy.run_path(sys.argv[2], run_name="__main__")
+        """
+    )
+
+    def run_sync(entry: Path = script_copy) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-c", runner, scripts_dir, str(entry)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    # Symlinked invocation resolves to real_dir/slurmsync.pid with mode 0o600.
+    res = run_sync(script_link)
+    assert res.returncode == 42, res.stderr
+    assert "ENTERED_MAIN" in res.stdout
+    assert pid_file.exists()
+    assert not (link_dir / "slurmsync.pid").exists()
+    assert stat.S_IMODE(pid_file.stat().st_mode) == 0o600
+
+    # Already-locked pid file exits 0 without truncating or invoking main().
+    pid_file.write_text("existing-content", encoding="utf-8")
+    with pid_file.open("a") as fp:
+        fcntl.lockf(fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked = run_sync()
+    assert locked.returncode == 0, locked.stderr
+    assert "ENTERED_MAIN" not in locked.stdout
+    assert pid_file.read_text(encoding="utf-8") == "existing-content"
+
+    # Existing and dangling symlinks fail with ELOOP and leave targets untouched.
+    for create_target in (True, False):
+        pid_file.unlink(missing_ok=True)
+        target = tmp_path / f"target_{create_target}"
+        if create_target:
+            target.write_text("keep", encoding="utf-8")
+        pid_file.symlink_to(target)
+        sym = run_sync()
+        assert sym.returncode != 0
+        assert "ENTERED_MAIN" not in sym.stdout
+        assert (
+            f"[Errno {errno.ELOOP}]" in sym.stderr
+            or "Too many levels of symbolic links" in sym.stderr
+        )
+        if create_target:
+            assert target.read_text(encoding="utf-8") == "keep"
+        else:
+            assert not target.exists()
+
+    # FIFO fails immediately without blocking (with or without a reader).
+    pid_file.unlink()
+    os.mkfifo(pid_file)
+    fifo_no_reader = run_sync()
+    assert fifo_no_reader.returncode != 0
+    assert "ENTERED_MAIN" not in fifo_no_reader.stdout
+    assert (
+        f"[Errno {errno.ENXIO}]" in fifo_no_reader.stderr
+        or "No such device or address" in fifo_no_reader.stderr
+    )
+    rfd = os.open(pid_file, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        fifo_with_reader = run_sync()
+    finally:
+        os.close(rfd)
+    assert fifo_with_reader.returncode != 0
+    assert "not a regular file" in fifo_with_reader.stderr
+
+
+@pytest.mark.parametrize(
+    "euid,file_uid,parent_uid,parent_gid,nlink,expect_fchown,fchown_err",
+    [
+        (0, 0, 981, 982, 1, True, None),
+        (0, 0, 0, 0, 1, False, None),
+        (0, 981, 981, 982, 1, False, None),
+        (981, 0, 981, 982, 1, False, None),
+        (0, 0, 981, 982, 2, False, None),
+        (0, 0, 981, 982, 1, True, OSError("not permitted")),
+    ],
+)
+def test_open_pid_file_root_fchown(
+    tmp_path,
+    mocker,
+    caplog,
+    euid,
+    file_uid,
+    parent_uid,
+    parent_gid,
+    nlink,
+    expect_fchown,
+    fchown_err,
+):
+    def fake_stat_result(
+        base: os.stat_result, uid: int, gid: int, st_nlink: int | None = None
+    ) -> os.stat_result:
+        return os.stat_result(
+            (
+                base.st_mode,
+                base.st_ino,
+                base.st_dev,
+                base.st_nlink if st_nlink is None else st_nlink,
+                uid,
+                gid,
+                base.st_size,
+                base.st_atime,
+                base.st_mtime,
+                base.st_ctime,
+            )
+        )
+
+    real_fstat = os.fstat
+    real_stat = os.stat
+    mocker.patch("os.geteuid", return_value=euid)
+    mocker.patch(
+        "os.fstat",
+        side_effect=lambda fd: fake_stat_result(
+            real_fstat(fd), file_uid, file_uid, nlink
+        ),
+    )
+    mocker.patch(
+        "os.stat",
+        side_effect=lambda *a, **kw: fake_stat_result(
+            real_stat(*a, **kw), parent_uid, parent_gid
+        ),
+    )
+    fchown_mock = mocker.patch("os.fchown", side_effect=fchown_err)
+
+    pid_file = tmp_path / "slurmsync.pid"
+    with caplog.at_level(logging.WARNING), slurmsync._open_pid_file(pid_file):
+        pass
+
+    if expect_fchown:
+        fchown_mock.assert_called_once()
+        assert fchown_mock.call_args.args[1:] == (parent_uid, parent_gid)
+    else:
+        fchown_mock.assert_not_called()
+    if fchown_err is not None:
+        assert "Failed to adjust ownership" in caplog.text

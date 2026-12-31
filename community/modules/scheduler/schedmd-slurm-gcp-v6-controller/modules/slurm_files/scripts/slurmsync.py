@@ -18,7 +18,9 @@ import argparse
 import fcntl
 import json
 import logging
+import os
 import re
+import stat
 import sys
 import shlex
 import subprocess
@@ -998,12 +1000,39 @@ def main():
 
 
 
+def _open_pid_file(pid_file: Path):
+    fd = os.open(
+        pid_file,
+        # O_NONBLOCK avoids blocking on a FIFO before S_ISREG checks it.
+        os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK,
+        0o600,
+    )
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"PID lock path is not a regular file: {pid_file}")
+        # Align root-owned single-link lockfiles opened as root to the parent
+        # directory owner so subsequent runs as the slurm user can open them.
+        if os.geteuid() == 0 and st.st_uid == 0 and st.st_nlink == 1:
+            try:
+                parent_st = os.stat(pid_file.parent)
+                if parent_st.st_uid != 0:
+                    os.fchown(fd, parent_st.st_uid, parent_st.st_gid)
+            except OSError as e:
+                log.warning(f"Failed to adjust ownership of {pid_file}: {e}")
+    except BaseException:
+        os.close(fd)
+        raise
+    # Kept outside try because os.fdopen takes ownership and closes fd on error.
+    return os.fdopen(fd, "a")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     _ = util.init_log_and_parse(parser)
 
-    pid_file = (Path("/tmp") / Path(__file__).name).with_suffix(".pid")
-    with pid_file.open("w") as fp:
+    pid_file = Path(__file__).resolve().with_suffix(".pid")
+    with _open_pid_file(pid_file) as fp:
         try:
             fcntl.lockf(fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
             main()
