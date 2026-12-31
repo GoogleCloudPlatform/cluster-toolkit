@@ -13,7 +13,7 @@ cfgv==3.5.0
 charset-normalizer==3.5.3
 click==8.5.1
 crispy-bootstrap5==2026.9
-cryptography==50.0.2
+cryptography==51.0.1
 decorator==5.3.2
 defusedxml==0.7.1
 distlib==0.4.4
