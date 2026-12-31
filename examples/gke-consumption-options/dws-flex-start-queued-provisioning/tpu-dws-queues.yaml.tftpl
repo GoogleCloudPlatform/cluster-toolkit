@@ -59,8 +59,9 @@ spec:
       resources:
       - name: "google.com/tpu"
         nominalQuota: ${tpu_quota}
-  admissionChecks:
-  - dws-prov
+  admissionChecksStrategy:
+    admissionChecks:
+    - name: dws-prov
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: LocalQueue

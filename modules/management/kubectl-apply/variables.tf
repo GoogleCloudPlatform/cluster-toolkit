@@ -21,7 +21,7 @@ locals {
 
   # Note: The apiVersion associated with the kueue resources should be kueue.x-k8s.io/v1beta2 when using v0.15.0 or higher.
   # Refer: https://github.com/kubernetes-sigs/kueue/blob/main/CHANGELOG/CHANGELOG-0.15.md#v0150
-  kueue_supported_versions = ["0.19.6", "0.18.2", "0.17.1", "0.16.0", "0.15.3", "0.15.2", "0.15.1", "0.15.0"]
+  kueue_supported_versions = ["0.21.0", "0.19.6", "0.18.2", "0.17.1", "0.16.0", "0.15.3", "0.15.2", "0.15.1", "0.15.0"]
 
   # Officially supported latest helm chart versions of Jobset.
   # For details refer the official change log https://github.com/kubernetes-sigs/jobset/releases
@@ -158,8 +158,11 @@ variable "kueue" {
   type = object({
     # ATTENTION: If you update the KUEUE's default version below, please also review the
     # DefaultKueueVersion constant in pkg/orchestrator/k8s/kueue.go (note the 'v' prefix there)
-    # and keep kueue/kueue-manager-config.yaml in sync with the chart's default managerConfig.controllerManagerConfigYaml.
-    version                         = optional(string, "0.19.6")
+    # and keep kueue/kueue-manager-config.yaml in sync with the chart's default manager configuration
+    # (templates/manager/_config.tpl in Kueue >= 0.21.0).
+    # Existing 0.19.6 clusters must migrate kueue.x-k8s.io/v1beta1 resources to v1beta2 before
+    # upgrading to 0.21.0 (which skips 0.20.x and removes v1beta1 CRDs).
+    version                         = optional(string, "0.21.0")
     install                         = optional(bool, false)
     config_path                     = optional(string, null)
     config_template_vars            = optional(map(any), null)
