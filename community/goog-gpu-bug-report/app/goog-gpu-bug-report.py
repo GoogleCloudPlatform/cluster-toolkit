@@ -619,7 +619,6 @@ def _EnsureOutputDirectory(directory: str) -> None:
       os.makedirs(parent, mode=0o700, exist_ok=True)
     try:
       os.mkdir(normalized, 0o700)
-      return
     except FileExistsError:
       pass
   if not stat.S_ISDIR(os.lstat(normalized).st_mode):
@@ -820,17 +819,15 @@ def DownloadAndUnpackMft(
     architecture: Architecture,
     mft_version: str,
     mft_build_version: str,
-    staging_dir: str | None = None,
+    staging_dir: str,
 ) -> str:
-  """Downloads and unpacks MFT software into a temporary staging directory.
+  """Downloads and unpacks MFT software into a staging directory.
 
   Args:
     architecture: The architecture of the GCE instance. This can be X86 or ARM.
     mft_version: The version of the MFT to install.
     mft_build_version: The build version of the MFT to install.
-    staging_dir: Optional directory for downloading and unpacking MFT. When
-      omitted, a new temporary directory is created under
-      constants.MFT_STAGING_PARENT_DIR.
+    staging_dir: Directory for downloading and unpacking MFT.
 
   Returns:
     The absolute file path to install.sh.
@@ -853,50 +850,39 @@ def DownloadAndUnpackMft(
       constants.MFT_FILENAME_SUFFIX,
   ])
 
-  created_staging_dir = staging_dir is None
-  if created_staging_dir:
-    staging_dir = tempfile.mkdtemp(
-        prefix="mft-", dir=constants.MFT_STAGING_PARENT_DIR
-    )
+  mft_download_url = constants.MFT_DOWNLOAD_URL_PREFIX + mft_filename
+  mft_filename_path = os.path.join(staging_dir, mft_filename)
 
-  try:
-    mft_download_url = constants.MFT_DOWNLOAD_URL_PREFIX + mft_filename
-    mft_filename_path = os.path.join(staging_dir, mft_filename)
+  logging.info(
+      "Downloading MFT from: %s to %s",
+      mft_download_url,
+      mft_filename_path,
+  )
+  DownloadFileFromUrl(mft_download_url, mft_filename_path)
 
+  expected_sha256 = constants.MFT_ARCHIVE_SHA256.get(mft_filename)
+  if expected_sha256 is not None:
+    _VerifyFileSha256(mft_filename_path, expected_sha256)
+  else:
     logging.info(
-        "Downloading MFT from: %s to %s",
-        mft_download_url,
-        mft_filename_path,
+        "No pinned SHA-256 entry for %s; skipping checksum check.",
+        mft_filename,
     )
-    DownloadFileFromUrl(mft_download_url, mft_filename_path)
 
-    expected_sha256 = constants.MFT_ARCHIVE_SHA256.get(mft_filename)
-    if expected_sha256 is not None:
-      _VerifyFileSha256(mft_filename_path, expected_sha256)
-    else:
-      logging.info(
-          "No pinned SHA-256 entry for %s; skipping checksum check.",
-          mft_filename,
-      )
-
-    logging.info("Unpacking MFT: %s", mft_filename_path)
-    RunCommand(command=["tar", "-xzf", mft_filename_path, "-C", staging_dir])
-    unpacked_mft_directory_path = mft_filename_path.removesuffix(".tgz")
-    if not os.path.isdir(unpacked_mft_directory_path):
-      raise ValueError(
-          "MFT unpacked directory does not exist:"
-          f" {unpacked_mft_directory_path}"
-      )
-    mft_installer_path = os.path.join(unpacked_mft_directory_path, "install.sh")
-    if not os.path.isfile(mft_installer_path):
-      raise ValueError(
-          f"MFT installer does not exist. Expected at: {mft_installer_path}"
-      )
-    return mft_installer_path
-  except Exception:
-    if created_staging_dir:
-      shutil.rmtree(staging_dir, ignore_errors=True)
-    raise
+  logging.info("Unpacking MFT: %s", mft_filename_path)
+  RunCommand(command=["tar", "-xzf", mft_filename_path, "-C", staging_dir])
+  unpacked_mft_directory_path = mft_filename_path.removesuffix(".tgz")
+  if not os.path.isdir(unpacked_mft_directory_path):
+    raise ValueError(
+        "MFT unpacked directory does not exist:"
+        f" {unpacked_mft_directory_path}"
+    )
+  mft_installer_path = os.path.join(unpacked_mft_directory_path, "install.sh")
+  if not os.path.isfile(mft_installer_path):
+    raise ValueError(
+        f"MFT installer does not exist. Expected at: {mft_installer_path}"
+    )
+  return mft_installer_path
 
 
 def InstallMftUserspaceSoftware(mft_installer_path: str) -> None:

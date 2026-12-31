@@ -301,38 +301,6 @@ class MftStagingAndInstallerTest(unittest.TestCase):
           [["tar", "-xzf", str(staging_dir / filename), "-C", str(staging_dir)]],
       )
 
-  def test_download_and_unpack_mft_creates_tempdir_under_staging_parent(self):
-    with tempfile.TemporaryDirectory() as staging_parent:
-      filename = "mft-4.33.0-169-arm64-deb.tgz"
-      source_tgz = Path(staging_parent) / "source.tgz"
-      sha256 = _create_mft_tarball(source_tgz, "mft-4.33.0-169-arm64-deb")
-
-      def fake_download(_url, dest_path):
-        Path(dest_path).write_bytes(source_tgz.read_bytes())
-
-      with (
-          mock.patch.object(
-              _CONSTANTS, "MFT_STAGING_PARENT_DIR", staging_parent
-          ),
-          mock.patch.object(
-              _CONSTANTS, "MFT_ARCHIVE_SHA256", {filename: sha256}
-          ),
-          mock.patch.object(
-              _APP, "DownloadFileFromUrl", side_effect=fake_download
-          ),
-          mock.patch.object(
-              _APP, "RunCommand", side_effect=_extract_tar_command
-          ),
-      ):
-        installer_path = _APP.DownloadAndUnpackMft(
-            architecture=_APP.Architecture.ARM,
-            mft_version="4.33.0",
-            mft_build_version="169",
-        )
-
-      self.assertTrue(installer_path.startswith(staging_parent + os.sep))
-      self.assertIn("mft-", Path(installer_path).parents[1].name)
-
   def test_download_and_unpack_mft_checksum_mismatch_raises(self):
     with tempfile.TemporaryDirectory() as tmpdir:
       staging_dir = Path(tmpdir) / "staging"
@@ -359,32 +327,6 @@ class MftStagingAndInstallerTest(unittest.TestCase):
               staging_dir=str(staging_dir),
           )
       mock_run.assert_not_called()
-
-  def test_download_and_unpack_mft_cleans_up_auto_tempdir_on_error(self):
-    with tempfile.TemporaryDirectory() as staging_parent:
-      filename = "mft-4.33.0-169-x86_64-deb.tgz"
-
-      def fake_download(_url, dest_path):
-        Path(dest_path).write_bytes(b"corrupted-archive-bytes")
-
-      with (
-          mock.patch.object(
-              _CONSTANTS, "MFT_STAGING_PARENT_DIR", staging_parent
-          ),
-          mock.patch.object(
-              _CONSTANTS, "MFT_ARCHIVE_SHA256", {filename: "0" * 64}
-          ),
-          mock.patch.object(
-              _APP, "DownloadFileFromUrl", side_effect=fake_download
-          ),
-      ):
-        with self.assertRaisesRegex(ValueError, "SHA-256 checksum mismatch"):
-          _APP.DownloadAndUnpackMft(
-              architecture=_APP.Architecture.X86,
-              mft_version="4.33.0",
-              mft_build_version="169",
-          )
-      self.assertEqual(os.listdir(staging_parent), [])
 
   def test_download_and_unpack_mft_unpinned_version_unpacks(self):
     with tempfile.TemporaryDirectory() as tmpdir:
