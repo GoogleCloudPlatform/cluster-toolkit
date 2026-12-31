@@ -119,15 +119,15 @@ elif [[ "$WEKA_MODE" == "dpdk" ]] ; then
     # shellcheck disable=SC2066
     for interface in "$${DATA_INTERFACES[@]}" ; do
         interface=$(parse_interface_index "$interface" "weka-data_interfaces entry")
-        INTERFACE_IP=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/ip")
-        INTERFACE_SUBNETMASK=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/subnetmask")
+        INTERFACE_IP=$(curl --fail -sS -H "Metadata-Flavor: Google" "$NET_URL/$interface/ip")
+        INTERFACE_SUBNETMASK=$(curl --fail -sS -H "Metadata-Flavor: Google" "$NET_URL/$interface/subnetmask")
         INTERFACE_MASK=$(netmask_to_cidr "$INTERFACE_SUBNETMASK")
-        INTERFACE_GATEWAY=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/gateway")
+        INTERFACE_GATEWAY=$(curl --fail -sS -H "Metadata-Flavor: Google" "$NET_URL/$interface/gateway")
 
         DATA_OPTIONS+=(-o "net=$DEVICE_NAME$((DEVICE_INDEX_BASE + interface))/$INTERFACE_IP/$INTERFACE_MASK/$INTERFACE_GATEWAY")
     done
 
-    MGMT_IP=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$WEKA_MGMT_INTERFACE/ip")
+    MGMT_IP=$(curl --fail -sS -H "Metadata-Flavor: Google" "$NET_URL/$WEKA_MGMT_INTERFACE/ip")
     mount "$${MOUNT_ARGS[@]}" \
         -o "mgmt_ip=$MGMT_IP" \
         "$${DATA_OPTIONS[@]}" "$${WEKA_MOUNT_ARGS[@]}" "${server_ip}/${remote_mount}" "${local_mount}"
