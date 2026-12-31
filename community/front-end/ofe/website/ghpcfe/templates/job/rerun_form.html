@@ -19,7 +19,7 @@
 
 {% block extrameta %}
 {{ job_form_data|json_script:"job-form-data" }}
-<script>
+<script nonce="{{ csp_nonce }}">
 var jobFormData = JSON.parse(document.getElementById("job-form-data").textContent);
 
 function setLimits() {

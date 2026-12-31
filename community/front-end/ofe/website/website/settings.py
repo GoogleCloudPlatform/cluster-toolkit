@@ -28,6 +28,7 @@ https://docs.djangoproject.com/en/3.1/ref/settings/
 # pylint: disable=line-too-long,broad-except
 
 from django.core.management.utils import get_random_secret_key
+from django.utils.csp import CSP
 from pathlib import Path
 import os
 import requests
@@ -189,6 +190,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "django.middleware.csp.ContentSecurityPolicyMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -213,6 +215,7 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                "django.template.context_processors.csp",
             ],
         },
     },
@@ -349,3 +352,32 @@ SESSION_COOKIE_SECURE = HTTPS_ENABLED
 CSRF_COOKIE_SECURE = HTTPS_ENABLED
 SECURE_SSL_REDIRECT = HTTPS_ENABLED
 SECURE_HSTS_SECONDS = 86400 if HTTPS_ENABLED else 0
+
+# External script tags carry both SRI hashes and per-request nonces, so
+# script-src does not need CDN host entries. style-src keeps unsafe-inline
+# without a nonce for existing inline styles. upgrade-insecure-requests is
+# omitted because OFE supports plain-HTTP deployments, and form-action is
+# omitted so Google OAuth / Workspace SSO redirect chains are not interrupted.
+SECURE_CSP = {
+    "default-src": [CSP.SELF],
+    "base-uri": [CSP.NONE],
+    "object-src": [CSP.NONE],
+    "frame-src": [CSP.SELF],
+    "frame-ancestors": [CSP.NONE],
+    "script-src": [CSP.SELF, CSP.NONCE],
+    "style-src": [
+        CSP.SELF,
+        CSP.UNSAFE_INLINE,
+        "https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/css/bootstrap.min.css",
+        "https://code.jquery.com/ui/1.13.2/themes/base/jquery-ui.min.css",
+        "https://fonts.googleapis.com",
+    ],
+    "font-src": [CSP.SELF, "https://fonts.gstatic.com"],
+    "img-src": [
+        CSP.SELF,
+        "data:",
+        "https://code.jquery.com/ui/1.13.2/themes/base/images/",
+        "https://*.googleusercontent.com",
+    ],
+    "connect-src": [CSP.SELF],
+}

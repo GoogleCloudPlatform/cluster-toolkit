@@ -26,7 +26,7 @@
     {% csrf_token %}
     <p><b>Cluster Name:</b> {{ object.cluster.name }}</p>
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.name.errors }}
       {{ form.name.label_tag }}
       {{ form.name }}
@@ -38,17 +38,17 @@
     {% endif %}
     <p><b>Version:</b> {{ form.object.version }}</p>
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.description.errors }}
       {{ form.description.label_tag }}
       {{ form.description }}
         <small class="form-text text-muted">{{ form.description.help_text }}</small>
     </div>
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.instance_type.errors }}
       {{ form.instance_type.label_tag }}
-        <select name="instance_type" class="form-control" required id="id_instance_type" multiple>
+        <select name="instance_type" class="form-select" required id="id_instance_type" multiple>
       {% for family in object.cluster.instance_types.all %}
         <option value="{{ family.id }}" {% if family.id in form.instance_type.value %} selected {% endif %} >{{ family.name }}</option>
       {% endfor %}

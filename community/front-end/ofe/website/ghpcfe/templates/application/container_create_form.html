@@ -49,7 +49,7 @@
 {% endblock %}
 
 {% block tailscript %}
-<script>
+<script nonce="{{ csp_nonce }}">
   document.addEventListener("DOMContentLoaded", () => {
     const registrySelect = document.getElementById("id_registry");
     const imageDropdown = document.querySelector("#container-image-wrapper .image-dropdown");

@@ -23,7 +23,7 @@
 {% if admin_view == 1 %}
 {% if object.status == "c" or object.status == "t" %}
 {# aka, if Terraform running, let's show the TF log #}
-<script>
+<script nonce="{{ csp_nonce }}">
   window.onload = function (event) {
     var xhr_ = new XMLHttpRequest();
     xhr_.open("GET", "{% url 'cluster-log-file' cluster.id 0 %}", true);
@@ -83,7 +83,7 @@
   <b>Status:</b>
   {% if cluster.status == "c" or cluster.status == "i" or cluster.status == "t" or cluster.status == "n" %}
   <img src="/static/img/loading.gif" style="width:32px;height:32px;" alt="">
-  <script>
+  <script nonce="{{ csp_nonce }}">
     // Poll with a recursive setTimeout (rather than setInterval) so the next
     // request is only scheduled after the previous one completes, avoiding
     // overlapping requests if the server is slow.
@@ -143,11 +143,11 @@
 {% endif %}
 </p>
 
-<div class="form-group">
-  <div class="custom-control custom-checkbox">
-    <input type="checkbox" class="custom-control-input" id="show-advanced-features" data-toggle="collapse"
-      data-target="#advanced-features">
-    <label class="custom-control-label" for="show-advanced-features">Show Advanced Details</label>
+<div class="mb-3">
+  <div class="form-check">
+    <input type="checkbox" class="form-check-input" id="show-advanced-features" data-bs-toggle="collapse"
+      data-bs-target="#advanced-features">
+    <label class="form-check-label" for="show-advanced-features">Show Advanced Details</label>
   </div>
 </div>
 
@@ -262,7 +262,7 @@
 </form>
 {% endif %}
 {% if cluster.status == "r" or cluster.status == "i" or cluster.status == "s" or cluster.status == "e" %}
-<form method="post" action="{% url 'backend-destroy-cluster' object.id %}" class="d-inline" onsubmit="return confirm('Are you sure you want to delete this cluster?');">
+<form method="post" action="{% url 'backend-destroy-cluster' object.id %}" class="d-inline" data-confirm="Are you sure you want to delete this cluster?">
   {% csrf_token %}
   <button type="submit" class="btn btn-danger">Delete</button>
 </form>

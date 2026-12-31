@@ -17,7 +17,7 @@
 {% extends "base_generic.html" %}
 
 {% block extrameta %}
-<script>
+<script nonce="{{ csp_nonce }}">
 function updateRunScriptSelection(val) {
         if ( val == 'url') {
             document.getElementById("id_install_script").disabled = false;
@@ -69,7 +69,7 @@ window.onload=initPage;
   <form action="" method="post">
     {% csrf_token %}
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.cluster.errors }}
       {{ form.cluster.label_tag }}
       {{ form.cluster }}
@@ -79,19 +79,19 @@ window.onload=initPage;
       {#   augment with a hidden field                                      #}
       <input type="hidden" name="cluster" class="form-control" id="id_cluster" value="{{ cluster.id }}">
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.name.errors }}
       {{ form.name.label_tag }}
       {{ form.name }}
         <small class="form-text text-muted">{{ form.name.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.version.errors }}
       {{ form.version.label_tag }}
       {{ form.version }}
         <small class="form-text text-muted">{{ form.version.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.description.errors }}
       {{ form.description.label_tag }}
       {{ form.description }}
@@ -99,21 +99,21 @@ window.onload=initPage;
     </div>
 
     <hr />
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.install_partition.errors }}
       {{ form.install_partition.label_tag }}
       {{ form.install_partition }}
       <small class="form-text text-muted">{{ form.install_partition.help_text }}</small>
     </div>
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.install_loc.errors }}
       {{ form.install_loc.label_tag }}
       {{ form.install_loc }}
       <small class="form-text text-muted">{{ form.install_loc.help_text }}</small>
     </div>
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.install_script.errors }}
       {{ form.install_script.label_tag }}
       <div>
@@ -133,13 +133,13 @@ window.onload=initPage;
       </div>
     </div>
 
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.module_name.errors }}
       {{ form.module_name.label_tag }}
       {{ form.module_name }}
       <small class="form-text text-muted">{{ form.module_name.help_text }}</small>
     </div>
-    <div class="form-group">
+    <div class="mb-3">
       {{ form.module_script.errors }}
       {{ form.module_script.label_tag }}
       {{ form.module_script }}

@@ -128,7 +128,7 @@
 
 
 {% block tailscript %}
-<script language="javascript">
+<script language="javascript" nonce="{{ csp_nonce }}">
 document.addEventListener("DOMContentLoaded", function() {
   var deleteButtons = document.querySelectorAll(".script-delete-button, .image-delete-button");
   deleteButtons.forEach(function(button) {

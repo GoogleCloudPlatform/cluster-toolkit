@@ -18,7 +18,7 @@
 
 {% block extrameta %}
 {{ job_form_data|json_script:"job-form-data" }}
-<script>
+<script nonce="{{ csp_nonce }}">
 var jobFormData = JSON.parse(document.getElementById("job-form-data").textContent);
 
 function setLimits() {
@@ -179,7 +179,7 @@ window.onload = initPage;
     <div class="row g-3">
       <!-- Job Name -->
       <div class="col-md-6 mb-4">
-        <label for="{{ form.name.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.name.id_for_label }}" class="form-label fw-bold">
           {{ form.name.label }}:
         </label>
         {{ form.name|add_class:"form-control" }}
@@ -197,7 +197,7 @@ window.onload = initPage;
           {{ form.cluster.label }}:
         </label>
         <div>
-          <select disabled class="form-control">
+          <select disabled class="form-select">
             <option>{{ cluster.name }}</option>
           </select>
         </div>
@@ -214,10 +214,10 @@ window.onload = initPage;
     <div class="row g-3 mt-3">
       <!-- Partition -->
       <div class="col-md-6 mb-4">
-        <label for="id_partition" class="form-label font-weight-bold">
+        <label for="id_partition" class="form-label fw-bold">
           {{ form.partition.label }}:
         </label>
-        <select name="partition" class="form-control" required id="id_partition" onchange="change_partition();">
+        <select name="partition" class="form-select" required id="id_partition">
         {% for partition in cluster.partitions.all %}
           <option value="{{ partition.id }}">
             {{ partition.name }} - dynamic {{ partition.dynamic_node_count }} and {{ partition.static_node_count }} of {{ partition.machine_type }}
@@ -234,7 +234,7 @@ window.onload = initPage;
 
       <!-- Number of nodes -->
       <div class="col-md-3 mb-4">
-        <label for="{{ form.number_of_nodes.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.number_of_nodes.id_for_label }}" class="form-label fw-bold">
           {{ form.number_of_nodes.label }}:
         </label>
         {{ form.number_of_nodes|add_class:"form-control" }}
@@ -248,7 +248,7 @@ window.onload = initPage;
 
       <!-- CPUs per Node -->
       <div class="col-md-3 mb-4">
-        <label for="{{ form.ranks_per_node.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.ranks_per_node.id_for_label }}" class="form-label fw-bold">
           {{ form.ranks_per_node.label }}:
         </label>
         {{ form.ranks_per_node|add_class:"form-control" }}
@@ -263,7 +263,7 @@ window.onload = initPage;
       {% if not is_container %}
       <!-- Threads per Rank -->
       <div class="col-md-3 mb-4">
-        <label for="{{ form.threads_per_rank.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.threads_per_rank.id_for_label }}" class="form-label fw-bold">
           {{ form.threads_per_rank.label }}:
         </label>
         {{ form.threads_per_rank|add_class:"form-control" }}
@@ -278,7 +278,7 @@ window.onload = initPage;
 
       <!-- Wall time -->
       <div class="col-md-3 mb-4">
-        <label for="{{ form.wall_clock_time_limit.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.wall_clock_time_limit.id_for_label }}" class="form-label fw-bold">
           {{ form.wall_clock_time_limit.label }}:
         </label>
         {{ form.wall_clock_time_limit|add_class:"form-control" }}
@@ -306,7 +306,7 @@ window.onload = initPage;
     <div class="row g-3 mt-3">
       <!-- Container Image URI -->
       <div class="col-md-6 mb-4">
-        <label for="{{ form.container_image_uri.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.container_image_uri.id_for_label }}" class="form-label fw-bold">
           {{ form.container_image_uri.label }}:
         </label>
         {{ form.container_image_uri|add_class:"form-control" }}
@@ -320,7 +320,7 @@ window.onload = initPage;
 
       <!-- Container mounts -->
       <div class="col-md-6 mb-4">
-        <label for="{{ form.container_mounts.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.container_mounts.id_for_label }}" class="form-label fw-bold">
           {{ form.container_mounts.label }}:
         </label>
         {{ form.container_mounts|add_class:"form-control" }}
@@ -334,7 +334,7 @@ window.onload = initPage;
 
       <!-- Container envvars -->
       <div class="col-md-6 mb-4">
-        <label for="{{ form.container_envvars.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.container_envvars.id_for_label }}" class="form-label fw-bold">
           {{ form.container_envvars.label }}:
         </label>
         {{ form.container_envvars|add_class:"form-control" }}
@@ -348,7 +348,7 @@ window.onload = initPage;
 
       <!-- Container workdir -->
       <div class="col-md-6 mb-4">
-        <label for="{{ form.container_workdir.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.container_workdir.id_for_label }}" class="form-label fw-bold">
           {{ form.container_workdir.label }}:
         </label>
         {{ form.container_workdir|add_class:"form-control" }}
@@ -430,10 +430,10 @@ window.onload = initPage;
         <label class="form-label">{{ form.run_script.label }}:</label>
         <div class="mb-2">
           <input type="radio" name="script_type" id="url" value="url" checked>
-          <label for="url" class="mr-3 font-weight-bold">URL to script</label>
+          <label for="url" class="me-3 fw-bold">URL to script</label>
 
           <input type="radio" name="script_type" id="raw" value="raw">
-          <label for="raw" class="font-weight-bold">Inline Script</label>
+          <label for="raw" class="fw-bold">Inline Script</label>
         </div>
 
         <!-- URL input -->
@@ -466,7 +466,7 @@ window.onload = initPage;
     <div class="row g-3 mt-3">
       <!-- Input Data -->
       <div class="col-md-6 mb-4">
-        <label for="{{ form.input_data.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.input_data.id_for_label }}" class="form-label fw-bold">
           {{ form.input_data.label }}:
         </label>
         {{ form.input_data|add_class:"form-control" }}
@@ -480,7 +480,7 @@ window.onload = initPage;
 
       <!-- Result Data -->
       <div class="col-md-6 mb-4">
-        <label for="{{ form.result_data.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.result_data.id_for_label }}" class="form-label fw-bold">
           {{ form.result_data.label }}:
         </label>
         {{ form.result_data|add_class:"form-control" }}
@@ -494,10 +494,10 @@ window.onload = initPage;
 
       <!-- Cleanup choice -->
       <div class="col-md-6 mb-4">
-        <label for="{{ form.cleanup_choice.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.cleanup_choice.id_for_label }}" class="form-label fw-bold">
           {{ form.cleanup_choice.label }}:
         </label>
-        {{ form.cleanup_choice|add_class:"form-control" }}
+        {{ form.cleanup_choice|add_class:"form-select" }}
         {% if form.cleanup_choice.help_text %}
         <div class="form-text text-muted">{{ form.cleanup_choice.help_text }}</div>
         {% endif %}
@@ -508,10 +508,10 @@ window.onload = initPage;
 
       <!-- Benchmark -->
       <div class="col-md-6 mb-4">
-        <label for="{{ form.benchmark.id_for_label }}" class="form-label font-weight-bold">
+        <label for="{{ form.benchmark.id_for_label }}" class="form-label fw-bold">
           {{ form.benchmark.label }}:
         </label>
-        {{ form.benchmark|add_class:"form-control" }}
+        {{ form.benchmark|add_class:"form-select" }}
         {% if form.benchmark.help_text %}
         <div class="form-text text-muted">{{ form.benchmark.help_text }}</div>
         {% endif %}

@@ -30,6 +30,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+try:
+    from .test_config_file_permissions import _CSP
+except ImportError:
+    from test_config_file_permissions import _CSP
+
 OFE_DIR = Path(__file__).resolve().parents[3]
 WEBSITE_DIR = OFE_DIR / "website"
 GHPCFE_DIR = WEBSITE_DIR / "ghpcfe"
@@ -127,6 +132,8 @@ class SettingsAndProxyTests(unittest.TestCase):
                     "django.core.management.utils",
                     get_random_secret_key=lambda: "generated-key",
                 ),
+                "django.utils": _package("django.utils"),
+                "django.utils.csp": _module("django.utils.csp", CSP=_CSP),
                 "requests": _module(
                     "requests",
                     get=lambda *a, **kw: types.SimpleNamespace(ok=False, text=""),
@@ -1108,7 +1115,7 @@ class FrontendTemplateAndJsTests(unittest.TestCase):
     def test_specific_template_and_js_fixes(self):
         wb_update = (TEMPLATES_DIR / "workbench" / "update.html").read_text(encoding="utf-8")
         self.assertIn(
-            '<button type="button" class="btn btn-primary" onclick="history.back();">Back</button>',
+            '<button type="button" class="btn btn-primary" data-history-back>Back</button>',
             wb_update,
         )
 
@@ -1144,8 +1151,11 @@ class FrontendTemplateAndJsTests(unittest.TestCase):
 
         for reg_tpl in ("detail.html", "_container_rows.html"):
             src = (TEMPLATES_DIR / "registry" / reg_tpl).read_text(encoding="utf-8")
-            self.assertIn("{{ image.name|escapejs }}", src)
-            self.assertNotIn("versions of {{ image.name }}.", src)
+            self.assertIn(
+                'data-confirm="This will remove ALL versions of {{ image.name }}. Proceed?"',
+                src,
+            )
+            self.assertNotIn("onsubmit=", src)
 
         cookies_js = (STATIC_DIR / "js" / "cookies.js").read_text(encoding="utf-8")
         self.assertIn("typeof name !== 'string' || !name", cookies_js)

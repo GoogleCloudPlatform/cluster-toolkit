@@ -26,7 +26,7 @@
     {% csrf_token %}
   
   {% for field in form.visible_fields %}
-    <div class="form-group">
+    <div class="mb-3">
       {{ field.label_tag }}
       {{ field.errors }}
       {{ field }}
@@ -41,7 +41,7 @@
     <input type="submit" value="Save" class="btn btn-primary"/>
   </form>
 
-  <script>
+  <script nonce="{{ csp_nonce }}">
     function populateRegionsAndZones() {
       // Get the selected credential value
       var selectedCredential = document.getElementById('id_cloud_credential').value;

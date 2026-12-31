@@ -18,6 +18,7 @@ Importable without Django so root pytest/unittest runs these tests directly.
 """
 
 import ast
+import enum
 import errno
 import importlib.util
 import os
@@ -52,6 +53,17 @@ def _package(name, **attrs):
     return pkg
 
 
+class _CSP(str, enum.Enum):
+    NONE = "'none'"
+    NONCE = "<CSP_NONCE_SENTINEL>"
+    REPORT_SAMPLE = "'report-sample'"
+    SELF = "'self'"
+    STRICT_DYNAMIC = "'strict-dynamic'"
+    UNSAFE_EVAL = "'unsafe-eval'"
+    UNSAFE_HASHES = "'unsafe-hashes'"
+    UNSAFE_INLINE = "'unsafe-inline'"
+
+
 def _load_utils(name="ofe_cfg_perms_utils"):
     spec = importlib.util.spec_from_file_location(
         name, CLUSTER_MANAGER / "utils.py"
@@ -82,6 +94,8 @@ def _load_settings_in_tempdir(tmpdir, generated_key="generated-secret-key"):
             "django.core.management.utils",
             get_random_secret_key=lambda: generated_key,
         ),
+        "django.utils": _package("django.utils"),
+        "django.utils.csp": _module("django.utils.csp", CSP=_CSP),
         "requests": fake_requests,
     }
     mod_name = f"ofe_settings_test_{id(tmpdir)}"

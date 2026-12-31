@@ -30,9 +30,9 @@
     {% csrf_token %}
 
     <input type="hidden" name="credential" class="form-control" id="id_credential" value="{{ form.cloud_credential.value }}">
-    <div class="form-group">
+    <div class="mb-3">
       <label for="id_fs_impl">Implementation Type:</label>
-      <select name="fs_impl" class="form-control" required id="id_fs_impl">
+      <select name="fs_impl" class="form-select" required id="id_fs_impl">
         <option value="" selected>--------</option>
     {% for impl in impl_list %}
         <option value="{{ impl.0 }}" >{{ impl.1 }}</option>
