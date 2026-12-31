@@ -2569,6 +2569,44 @@ def test_batch_execute_request_with_rate_limit_then_transient_error(mocker):
     assert waits[1] == 2.0  # transient error: short wait
 
 
+def test_batch_execute_without_retry(mocker):
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    calls = 0
+
+    def on_exec(added, callback):
+        nonlocal calls
+        calls += 1
+        for rid, _ in added:
+            if rid == "ok":
+                callback(rid, {"status": "DONE"}, None)
+            else:
+                callback(rid, None, err_429)
+
+    mock_sleep = _fake_batch_api(mocker, on_exec)
+    req_bad = Mock()
+    done, failed = util.batch_execute({"ok": Mock(), "bad": req_bad}, log_err=Mock(), retry=False)
+    assert done == {"ok": {"status": "DONE"}}
+    assert failed == {"bad": (req_bad, err_429)}
+    assert calls == 1
+    mock_sleep.assert_not_called()
+
+    # a batch call that fails as a whole is not tried again either
+    calls = 0
+
+    def on_exec_fail(added, callback):
+        nonlocal calls
+        calls += 1
+        raise err_503
+
+    mock_sleep = _fake_batch_api(mocker, on_exec_fail)
+    req = Mock()
+    done, failed = util.batch_execute({"a": req}, log_err=Mock(), retry=False)
+    assert (done, failed) == ({}, {"a": (req, err_503)})
+    assert calls == 1
+    mock_sleep.assert_not_called()
+
+
 def test_ensure_execute_last_attempt_transient_error_raises_without_sleep(mocker):
     """A transient error on the last attempt is raised at once: no retry follows it."""
     import errno
@@ -2812,6 +2850,7 @@ def test_template_info_prefetches_uncached_nodeset_templates_and_strips_metadata
             "tpl-1": mock_compute.regionInstanceTemplates.return_value.get.return_value,
         },
         log_err=util.log.warning,
+        retry=False,
     )
     single_mock.assert_not_called()
     mock_compute.instanceTemplates().get.assert_called_once_with(
@@ -2889,11 +2928,40 @@ def test_prefetch_nodeset_templates_tries_failing_machine_types_once(tmp_path, m
     batch_mock = mocker.patch("util.batch_execute")
     mocker.patch("util.ensure_execute", return_value={"properties": {"machineType": "c2d-standard-2"}})
 
-    with pytest.raises(RuntimeError, match="list failed"):
-        lkp.template_info(f"{tpl_base}/tpl-0")
+    for name in ("tpl-0", "tpl-1"):
+        with pytest.raises(RuntimeError, match="list failed"):
+            lkp.template_info(f"{tpl_base}/{name}")
 
     batch_mock.assert_not_called()
-    assert lkp.machine_types.call_count == 2  # once in the prefetch, once in the single lookup
+    assert lkp.machine_types.call_count == 3  # once in the prefetch, once per single lookup
+
+
+def test_prefetch_nodeset_templates_caches_copy_taken_before_publishing(tmp_path, mocker):
+    """A reader that changes a prefetched template does not change what is written to the file cache."""
+    cache = file_cache.FileCache(tmp_path)
+    mocker.patch("file_cache.cache", return_value=cache)
+    mocker.patch.object(util.Lookup, "compute", new_callable=PropertyMock, return_value=Mock())
+    tpl_base = "projects/hpc-proj/global/instanceTemplates"
+    cfg = TstCfg(
+        project="hpc-proj",
+        nodeset={f"ns{i}": TstNodeset(f"ns{i}", instance_template=f"{tpl_base}/tpl-{i}") for i in range(2)},
+    )
+    mocker.patch(
+        "util.batch_execute",
+        return_value=({f"tpl-{i}": {"properties": {"machineType": "n2-custom-4-8192"}} for i in range(2)}, {}),
+    )
+
+    class ReadOnPublish(dict):
+        def __setitem__(self, name, tpl):
+            super().__setitem__(name, tpl)
+            tpl.advancedMachineFeatures  # reading a missing attribute adds the key to the template
+
+    lkp = util.Lookup(cfg)
+    lkp.machine_types = Mock(return_value={})  # type: ignore[method-assign]
+    lkp._prefetched_templates = ReadOnPublish()
+    assert "advancedMachineFeatures" in lkp.template_info(f"{tpl_base}/tpl-0")
+    cached = cache.get("tpl-0")
+    assert cached is not None and "advancedMachineFeatures" not in cached
 
 
 def test_prefetch_nodeset_templates_nocache_fallback_and_single_bypass(tmp_path, mocker):
@@ -3014,7 +3082,7 @@ def test_prefetch_nodeset_templates_lock_serializes_concurrent_callers(tmp_path,
 
     batch_calls = 0
     calls_lock = threading.Lock()
-    start_barrier = threading.Barrier(n_threads)
+    start_barrier = threading.Barrier(n_threads, timeout=5)
 
     def slow_batch(reqs, **_kwargs):
         nonlocal batch_calls

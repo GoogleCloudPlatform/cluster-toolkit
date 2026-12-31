@@ -1663,10 +1663,12 @@ def ensure_execute(request):
     raise last_exc
 
 
-def batch_execute(requests, retry_cb=None, log_err=log.error):
+def batch_execute(requests, retry_cb=None, log_err=log.error, retry=True):
     """execute list or dict<req_id, request> as batch requests
     retry if retry_cb returns true
+    with retry=False a failed request is not tried again
     """
+    run_request = ensure_execute if retry else (lambda req: req.execute())
     # Custom universe domains (GCD / Sovereign Cloud) do not support BatchHttpRequest.
     if universe_domain() != DEFAULT_UNIVERSE_DOMAIN:
         assert retry_cb is None, "retry_cb not supported for non-default universe domains"
@@ -1674,7 +1676,7 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
             requests = {str(k): v for k, v in enumerate(requests)}
         done, failed = {}, {}
         with ThreadPoolExecutor(max_workers=32) as exe:
-            future_to_rid = {exe.submit(ensure_execute, req): rid for rid, req in requests.items()}
+            future_to_rid = {exe.submit(run_request, req): rid for rid, req in requests.items()}
             for future in as_completed(future_to_rid):
                 rid = future_to_rid[future]
                 try:
@@ -1711,7 +1713,8 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
             failed_now = False
             with cb_lock:
                 can_retry = (
-                    is_retryable
+                    retry
+                    and is_retryable
                     and attempts[rid] < MAX_BATCH_RETRIES
                     and (is_rate_limit or transient_attempts[rid] < MAX_TRANSIENT_BATCH_RETRIES)
                 )
@@ -1780,7 +1783,7 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
             # in chunks of up to BATCH_LIMIT (1000)
             chunks = list(chunked(islice(requests.items(), API_REQ_LIMIT), BATCH_LIMIT))
             timestamps.append(time() + 100)
-            futures = [exe.submit(ensure_execute, batch_request(chunk)) for chunk in chunks]
+            futures = [exe.submit(run_request, batch_request(chunk)) for chunk in chunks]
             for chunk, future in zip(chunks, futures):
                 exc = future.exception()
                 if exc is None:
@@ -2880,14 +2883,17 @@ class Lookup:
                 # prefetch instead of being repeated for every template.
                 self.machine_types()
                 reqs = {tname: self._template_get_req(tname, link) for tname, link in missing.items()}
-                done, _ = batch_execute(reqs, log_err=log.warning)
+                # No retries here: a template that fails is fetched by template_info(), which retries.
+                done, _ = batch_execute(reqs, log_err=log.warning, retry=False)
                 for tname, resp in done.items():
                     props = resp.get("properties") if isinstance(resp, dict) else None
                     if props is not None:
                         try:
                             tpl = self._hydrate_template_props(tname, missing[tname], props)
+                            # Copy for the file cache first: once published, other threads can change tpl.
+                            cached_tpl = tpl.to_dict()
                             self._prefetched_templates[tname] = tpl
-                            cache.set(tname, tpl.to_dict())
+                            cache.set(tname, cached_tpl)
                         except Exception as e:
                             log.warning(f"Failed to prefetch template {tname}: {e}")
             except Exception as e:
