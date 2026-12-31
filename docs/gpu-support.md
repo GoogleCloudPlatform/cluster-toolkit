@@ -12,14 +12,15 @@
 ## Accelerator definition automation
 
 The [nodeset] (`schedmd-slurm-gcp-v6-nodeset`), [vm-instance] and [gke-node-pool]
-modules support automation for defining the `guest_accelerator` config via the
-shared internal `modules/internal/gpu-definition` module and `machine_configs`
-injection ([controller], [login] and [htcondor-execute-point] do not receive
-`machine_configs`, so set `guest_accelerator` explicitly on them). If the
-user supplies an explicit value for `guest_accelerator`, the automation is
-bypassed.
+modules support automation for defining the `guest_accelerator` config via
+`machine_configs` injection ([controller], [login] and [htcondor-execute-point]
+do not receive `machine_configs`, so set `guest_accelerator` explicitly on
+them). [vm-instance] and [gke-node-pool] use the shared internal
+`modules/internal/gpu-definition` module, and [nodeset] has the same lookup
+inline. If the user supplies an explicit value for `guest_accelerator`, the
+automation is bypassed.
 
-The `modules/internal/gpu-definition` module looks up `machine_configs.gpus[var.machine_type]`
+The lookup reads `machine_configs.gpus[var.machine_type]`
 (populated by `gcluster` at expand/create time from the Compute Engine `machineTypes.get` API)
 and automatically attaches the default GPU type and count for any machine type that
 bundles accelerators. For example:
