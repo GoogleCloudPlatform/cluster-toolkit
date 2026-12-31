@@ -196,6 +196,10 @@ To help improve Cluster Toolkit, feature usage statistics are collected and sent
 
 Cluster Toolkit telemetry overall is handled in accordance with the [Google Privacy Policy](https://policies.google.com/privacy). When you use Cluster Toolkit to interact with or utilize GCP Services, your information is handled in accordance with the [Google Cloud Privacy Notice](https://cloud.google.com/terms/cloud-privacy-notice).
 
+### Update notice
+
+Release builds of `gcluster` check PyPI for a newer version at most once a day, in the background, and print a one-line notice with the upgrade command. The request only identifies the `gcluster` version (in its User-Agent). It never delays a command or changes its exit code. It is off in CI (`CI=true`) and in air-gapped mode (`GCLUSTER_AIR_GAPPED=true`). Set `GCLUSTER_NO_UPDATE_CHECK=1` to turn it off.
+
 ## Cluster creation and management
 
 After installing `gcluster`, you can deploy, manage, and destroy infrastructure using cluster blueprints:

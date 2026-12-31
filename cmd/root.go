@@ -130,6 +130,9 @@ Terraform version: {{.}}
 		wrapTelemetry(child)
 	}
 
+	// Runs in the background while the command runs; see update_notice.go.
+	update := startDefaultUpdateCheck()
+
 	executedCmd, err := rootCmd.ExecuteC()
 	initFallbackTelemetryOnError(executedCmd, err)
 
@@ -151,6 +154,9 @@ Terraform version: {{.}}
 			telemetryCollector.Execute(exitCode, err)
 		}
 	}
+
+	// After telemetry, so the background fetch has had the most time.
+	update.finish(os.Stderr, installedShareDir)
 
 	return err
 }
