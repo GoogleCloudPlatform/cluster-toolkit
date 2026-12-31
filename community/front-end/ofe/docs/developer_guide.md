@@ -350,6 +350,10 @@ here are the files:
 
 - `c2.py`: Responsible for bidirectional communication between the FrontEnd and
   any created clusters.
+- `c2_callbacks.py`: Named response callback registry (`RESPONSE_CALLBACKS`)
+  dispatched when cluster `ACK`/`UPDATE` messages match a `C2Callback` row
+  (`callback_name` and JSON `callback_data`). Keep existing callback keys
+  registered while pending rows may still reference them.
 - `cloud_info.py`: Provides many utilities for querying information from Google
   Cloud about instance types, pricing, VPCs and so forth
 - `cluster_info.py`: Responsible for creating clusters and keeping track of
@@ -436,7 +440,7 @@ boots:
 
 - Query instance metadata for the list of users and filter on the user's
   social ID number to find their OSLogin username, which is logged to
-  `/tmp/startup.log`.
+  `/var/log/ofe-startup.log`.
 - Install the nfs-common package via `apt-get`.
 - If the workbench is attached to a Slurm cluster, install the Slurm client
   (built from source only if `scontrol` is not already present), copy the
@@ -455,5 +459,5 @@ boots:
     it appears both in the JupyterLab file browser and at its expected
     location in the root filesystem;
   - append it to `DATA_LOSS_WARNING.txt`.
-- Log completion to `/tmp/startup.log`. No completion marker is written: the
+- Log completion to `/var/log/ofe-startup.log`. No completion marker is written: the
   `wait-for-startup` module detects readiness by polling the instance state.

@@ -88,7 +88,18 @@ def _load_workbenchinfo():
     pkg.utils = types.ModuleType("wb_stub.utils")
     retry_mod = types.ModuleType("retry")
     retry_mod.retry = lambda *args, **kwargs: (lambda func: func)
-    stubs = {"wb_stub": pkg, "wb_stub.utils": pkg.utils, "retry": retry_mod}
+    django_mod = types.ModuleType("django")
+    django_core = types.ModuleType("django.core")
+    django_exc = types.ModuleType("django.core.exceptions")
+    django_exc.ValidationError = type("ValidationError", (Exception,), {})
+    stubs = {
+        "wb_stub": pkg,
+        "wb_stub.utils": pkg.utils,
+        "retry": retry_mod,
+        "django": django_mod,
+        "django.core": django_core,
+        "django.core.exceptions": django_exc,
+    }
     with mock.patch.dict(sys.modules, stubs):
         spec = importlib.util.spec_from_file_location(
             "wb_stub.workbenchinfo", GHPCFE / "cluster_manager" / "workbenchinfo.py"
@@ -166,3 +177,20 @@ def test_startup_script_uses_sticky_bit_for_mount_points(tmp_path):
     ]
     assert not any(line.startswith("echo ") for line in warning_lines)
     assert "chmod 777 " not in script
+
+
+def test_startup_script_logs_to_var_log_ofe_startup(tmp_path):
+    wbinfo = _load_workbenchinfo()
+    user = mock.Mock()
+    user.socialaccount_set.first.return_value = None
+    workbench = mock.Mock(id=1, trusted_user=user, attached_cluster=None)
+    workbench.mount_points.order_by.return_value = []
+    info = wbinfo.WorkbenchInfo.__new__(wbinfo.WorkbenchInfo)
+    info.config = {"baseDir": OFE}
+    info.workbench = workbench
+    info.workbench_dir = tmp_path
+    info.copy_startup_script()
+    script = (tmp_path / "startup_script.sh").read_text(encoding="utf-8")
+    assert script.count("/var/log/ofe-startup.log") == 4
+    assert "OFE workbench post-startup script finished at" in script
+    assert "/tmp/startup.log" not in script

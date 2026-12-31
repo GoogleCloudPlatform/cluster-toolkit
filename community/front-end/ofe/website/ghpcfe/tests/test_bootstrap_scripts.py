@@ -153,8 +153,16 @@ class _DjangoLikeEngine:
 FAKE_COMMANDS = {
     "apt": "#!/bin/bash\nexit 0\n",
     # Stands in for downloading ansible_setup into the given directory.
-    "gcloud": '#!/bin/bash\nmkdir -p "${@: -1}/ansible_setup"\n',
-    "ansible-playbook": '#!/bin/bash\necho "$@" >"$PLAYBOOK_LOG"\n',
+    "gcloud": (
+        '#!/bin/bash\n'
+        'if [ -n "${GCLOUD_EXIT_CODE:-}" ]; then exit "${GCLOUD_EXIT_CODE}"; fi\n'
+        'mkdir -p "${@: -1}/ansible_setup"\n'
+    ),
+    "ansible-playbook": (
+        '#!/bin/bash\n'
+        'printf "%s\\n%s\\n" "$PWD" "$*" >"$PLAYBOOK_LOG"\n'
+        'exit "${PLAYBOOK_EXIT_CODE:-0}"\n'
+    ),
 }
 
 
@@ -283,15 +291,16 @@ class BootstrapScriptTests(unittest.TestCase):
             (bin_dir / name).write_text(body)
             (bin_dir / name).chmod(0o755)
         # PATH holds only bin_dir, so the scripts take the apt branch.
-        for name in ("cat", "mkdir"):
+        for name in ("cat", "mkdir", "mktemp", "rm"):
             (bin_dir / name).symlink_to(shutil.which(name))
-        work_dir = self.tmp / "work"
-        work_dir.mkdir()
+        self.work_dir = self.tmp / "work"
+        self.work_dir.mkdir()
         facts_dir = self.tmp / "facts.d"
         self.facts_file = facts_dir / "ghpcfe.fact"
         self.playbook_log = self.tmp / "playbook.log"
         self.env = {
             "PATH": str(bin_dir),
+            "TMPDIR": str(self.work_dir),
             "PLAYBOOK_LOG": str(self.playbook_log),
         }
 
@@ -299,7 +308,6 @@ class BootstrapScriptTests(unittest.TestCase):
         engine = _DjangoLikeEngine(
             {
                 "/etc/ansible/facts.d": str(facts_dir),
-                " /tmp": f" {work_dir}",
             }
         )
         c2 = mock.MagicMock()
@@ -333,36 +341,48 @@ class BootstrapScriptTests(unittest.TestCase):
             for path, text in self.uploads.items()
         }
 
-    def _run(self, script):
-        """Run a rendered script; return (result, fact file, playbook args)."""
+    def _run(self, script, extra_env=None):
+        """Run a rendered script; return (result, fact file, playbook cwd, playbook args)."""
         for path in (self.facts_file, self.playbook_log):
             path.unlink(missing_ok=True)
         script_file = self.tmp / "bootstrap.sh"
         script_file.write_text(script)
+        env = dict(self.env)
+        if extra_env:
+            env.update(extra_env)
         result = subprocess.run(
             [BASH, str(script_file)],
-            env=self.env,
+            env=env,
             capture_output=True,
             text=True,
+            timeout=30,
             check=False,
         )
         facts = self.facts_file.read_text() if self.facts_file.exists() else None
-        playbook = (
-            self.playbook_log.read_text().strip()
-            if self.playbook_log.exists()
-            else None
-        )
-        return result, facts, playbook
+        playbook_cwd, playbook_args = None, None
+        if self.playbook_log.exists():
+            lines = self.playbook_log.read_text().splitlines()
+            playbook_cwd = lines[0] if lines else None
+            playbook_args = lines[1] if len(lines) > 1 else None
+        return result, facts, playbook_cwd, playbook_args
 
     def test_scripts_write_facts_and_run_playbook(self):
         scripts = self._render("/opt/cluster/spack")
         self.assertEqual(sorted(scripts), ["compute", "controller", "login"])
         for role, script in scripts.items():
             with self.subTest(role=role):
-                result, facts, playbook = self._run(script)
+                result, facts, playbook_cwd, playbook = self._run(script)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
                     facts, _expected_facts(role, "/opt/cluster/spack")
+                )
+                self.assertIsNotNone(playbook_cwd)
+                self.assertTrue(
+                    playbook_cwd.startswith(str(self.work_dir) + "/"),
+                    playbook_cwd,
+                )
+                self.assertTrue(
+                    playbook_cwd.endswith("/ansible_setup"), playbook_cwd
                 )
                 expected_playbook = (
                     "./controller.yaml -e c2_daemon_restart_on_change=true"
@@ -370,6 +390,34 @@ class BootstrapScriptTests(unittest.TestCase):
                     else f"./{role}.yaml"
                 )
                 self.assertEqual(playbook, expected_playbook)
+                self.assertEqual(list(self.work_dir.iterdir()), [])
+
+    def test_scripts_clean_up_tempdir_and_preserve_exit_code_on_failure(self):
+        scripts = self._render("/opt/cluster/spack")
+        for role, script in scripts.items():
+            with self.subTest(role=role):
+                result, _, _, _ = self._run(
+                    script, extra_env={"PLAYBOOK_EXIT_CODE": "3"}
+                )
+                self.assertEqual(result.returncode, 3)
+                self.assertEqual(list(self.work_dir.iterdir()), [])
+
+                result, _, playbook_cwd, playbook = self._run(
+                    script, extra_env={"GCLOUD_EXIT_CODE": "7"}
+                )
+                self.assertEqual(result.returncode, 7)
+                self.assertIsNone(playbook_cwd)
+                self.assertIsNone(playbook)
+                self.assertEqual(list(self.work_dir.iterdir()), [])
+
+    def test_templates_use_mktemp_without_exec_skipping_trap(self):
+        for template in sorted(TEMPLATES.glob("bootstrap_*.sh")):
+            with self.subTest(template=template.name):
+                src = template.read_text(encoding="utf-8")
+                self.assertNotIn("/tmp", src)
+                self.assertNotIn("exec ansible-playbook", src)
+                self.assertIn("mktemp -d", src)
+                self.assertIn("trap ", src)
 
     def test_invalid_spack_dir_is_not_rendered(self):
         for value in ("relative/spack", "/opt/my spack", "/opt/cluster/../spack"):

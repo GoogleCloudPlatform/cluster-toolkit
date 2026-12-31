@@ -593,9 +593,6 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
                 JsonResponse=lambda payload, status=200: types.SimpleNamespace(
                     payload=payload, status_code=status
                 ),
-                HttpResponseNotFound=lambda: types.SimpleNamespace(
-                    status_code=404
-                ),
             ),
             "django.urls": _module(
                 "django.urls", reverse=lambda name, **kw: f"/{name}/{kw}"
@@ -627,7 +624,6 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
                 FilesystemImpl=types.SimpleNamespace(BUILT_IN="b"),
                 ClusterPartition=type("ClusterPartition", (), {}),
                 VirtualSubnet=type("VirtualSubnet", (), {}),
-                Task=type("Task", (), {}),
                 User=type("User", (), {}),
                 ContainerRegistry=type("ContainerRegistry", (), {}),
             ),
@@ -814,6 +810,11 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
         cluster_obj.save.assert_called_once()
         c2_mod.send_command.assert_called_once()
         self.assertEqual(c2_mod.send_command.call_args.args[:2], (42, "SYNC"))
+        self.assertEqual(
+            c2_mod.send_command.call_args.kwargs.get("callback_name"),
+            "cluster_sync",
+        )
+        self.assertNotIn("on_response", c2_mod.send_command.call_args.kwargs)
         self.assertIn("cluster-detail", resp.url)
 
     def test_backend_sync_cluster_raises_404_when_cluster_inaccessible(self):

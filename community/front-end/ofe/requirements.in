@@ -16,7 +16,6 @@ crispy-bootstrap5==2026.9
 cryptography==50.0.2
 decorator==5.3.2
 defusedxml==0.7.1
-dill==0.4.1
 distlib==0.4.4
 django-revproxy==0.13.0
 #git+https://github.com/jazzband/django-revproxy.git@d2234005135dc0771b7c4e0bb0465664ccfa5787

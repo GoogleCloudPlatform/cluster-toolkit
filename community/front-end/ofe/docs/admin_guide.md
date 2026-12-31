@@ -850,6 +850,55 @@ security upgrade on an existing deployment:
    command/response topics all take effect. See
    [ClusterCommandControl.md](ClusterCommandControl.md) for details.
 
+### Updating the C2 callback schema on an existing deployment
+
+If upgrading an existing TKFE deployment from an earlier release that stored
+serialized C2 response callbacks in `ghpcfe_c2callback`:
+
+1. Wait for any in-progress cluster syncs, application installs, or jobs to
+   finish so pending callback entries are drained.
+2. From a sudo-capable admin shell on the service machine, stop the web
+   application **before** updating `/opt/gcluster/cluster-toolkit` on disk
+   (uvicorn runs with `--reload`), update the checkout while preserving the
+   host's `server_name` and TLS blocks in `website/nginx.conf` (and ensuring
+   `proxy_temp_path /opt/gcluster/run/proxy_temp;` is set), apply the schema
+   migration as the `gcluster` user, and start the services again:
+
+   ```shell
+   sudo supervisorctl stop 'gcluster-uvicorn-background:*'
+   # Update /opt/gcluster/cluster-toolkit here (preserving website/nginx.conf
+   # server_name/TLS settings and setting proxy_temp_path /opt/gcluster/run/proxy_temp;).
+   sudo -u gcluster bash -c '
+     cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
+     umask 077 &&
+     /opt/gcluster/django-env/bin/python3 manage.py makemigrations ghpcfe --noinput &&
+     /opt/gcluster/django-env/bin/python3 manage.py migrate --noinput
+   '
+   sudo systemctl restart gcluster.service
+   sudo supervisorctl start 'gcluster-uvicorn-background:*'
+   ```
+
+3. Upload the updated `infrastructure_files/gcs_bucket/` tree to the control
+   bucket (`config.server.gcs_bucket` in `configuration.yaml`) **without**
+   `--delete-unmatched-destination-objects` (which would delete live
+   `clusters/<cluster_id>/` objects):
+
+   ```shell
+   gcloud storage rsync --recursive \
+     --exclude='(^|.*/)(__pycache__/.*|\.DS_Store)$' \
+     /opt/gcluster/cluster-toolkit/community/front-end/ofe/infrastructure_files/gcs_bucket \
+     "gs://<gcs_bucket>"
+   ```
+
+   Then run **Sync Cluster** on existing clusters so updated controller files
+   take effect, and reconfigure (via **Edit Cluster**) or recreate existing
+   clusters so re-rendered `clusters/<cluster_id>/bootstrap_*.sh` scripts are
+   uploaded for future autoscaled compute nodes.
+
+Any pre-existing `C2Callback` rows left in the database are migrated with empty
+callback metadata; delayed replies matching those rows are logged and skipped
+without interrupting the service.
+
 ### Reverting to an older TKFE release
 
 A TKFE release from before state was held in Cloud Storage expects state on
