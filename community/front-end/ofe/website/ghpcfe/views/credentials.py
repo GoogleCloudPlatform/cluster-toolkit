@@ -24,8 +24,6 @@ from django.db.models import RestrictedError
 from rest_framework import viewsets
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.response import Response
-from rest_framework import status
 from ..models import Credential
 from ..forms import CredentialForm
 from ..serializers import CredentialSerializer
@@ -172,21 +170,8 @@ class CredentialViewSet(viewsets.ModelViewSet):
     queryset = Credential.objects.all()
     serializer_class = CredentialSerializer
 
-    def create(self, request):
-        request.data._mutable = True  # pylint: disable=protected-access
-        request.data["owner"] = request.user.id
-        request.data._mutable = False  # pylint: disable=protected-access
-        serializer = CredentialSerializer(data=request.data)
-        if serializer.is_valid():
-            credential = serializer.save()
-            data = serializer.data
-            data.update({"id": credential.id})
-            return JsonResponse(data)
-        else:
-            print(serializer.errors)
-            return Response(
-                serializer.errors, status=status.HTTP_400_BAD_REQUEST
-            )
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)
 
 
 class CredentialValidateAPIView(APIView):

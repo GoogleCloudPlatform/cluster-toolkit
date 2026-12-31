@@ -258,7 +258,13 @@ class PermissionsHelpersTests(unittest.TestCase):
         admin = _StubUser(pk=8, is_authenticated=True, is_superuser=False, admin_role=True)
         superuser = _StubUser(pk=9, is_authenticated=True, is_superuser=True, admin_role=False)
 
-        self.assertTrue(issubclass(perms.CredentialPermission, perms.ClusterAdminPermission))
+        self.assertFalse(issubclass(perms.CredentialPermission, perms.ClusterAdminPermission))
+        cred_perm = perms.CredentialPermission()
+        self.assertFalse(cred_perm.has_permission(types.SimpleNamespace(user=anon), None))
+        self.assertFalse(cred_perm.has_permission(types.SimpleNamespace(user=normal), None))
+        self.assertFalse(cred_perm.has_permission(types.SimpleNamespace(user=admin), None))
+        self.assertTrue(cred_perm.has_permission(types.SimpleNamespace(user=superuser), None))
+
         cap = perms.ClusterAdminPermission()
         self.assertFalse(cap.has_permission(types.SimpleNamespace(user=anon), None))
         self.assertFalse(cap.has_permission(types.SimpleNamespace(user=normal), None))

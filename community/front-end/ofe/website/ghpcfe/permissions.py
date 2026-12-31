@@ -26,8 +26,16 @@ class ClusterAdminPermission(permissions.BasePermission):
         return is_cluster_admin(request.user)
 
 
-class CredentialPermission(ClusterAdminPermission):
-    pass
+class CredentialPermission(permissions.BasePermission):
+
+    message = "Only superusers can access this function"
+
+    def has_permission(self, request, view):   # pylint: disable=unused-argument
+        user = getattr(request, "user", None)
+        return bool(
+            getattr(user, "is_authenticated", False)
+            and getattr(user, "is_superuser", False)
+        )
 
 
 def is_cluster_admin(user):
