@@ -29,12 +29,14 @@ locals {
 
   # Default compute service account of var.project_id, for login and compute nodes.
   # local.synth_def_sa_email (controller.tf) is the same for the controller project.
-  project_number           = local.controller_project_id == var.project_id ? data.google_project.controller_project.number : data.google_project.project[0].number
+  # var.controller_project_id is checked first, so the count below is known when var.project_id is not.
+  has_separate_project     = var.controller_project_id != null && var.controller_project_id != "" ? var.controller_project_id != var.project_id : false
+  project_number           = local.has_separate_project ? data.google_project.project[0].number : data.google_project.controller_project.number
   default_compute_sa_email = "${local.project_number}-compute@developer.gserviceaccount.com"
 }
 
 data "google_project" "project" {
-  count      = local.controller_project_id == var.project_id ? 0 : 1
+  count      = local.has_separate_project ? 1 : 0
   project_id = var.project_id
 }
 

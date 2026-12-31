@@ -19,7 +19,7 @@ variable "project_id" {
 
 variable "service_account_email_provided" {
   type        = bool
-  description = "When true, login_nodes.service_account.email is guaranteed non-null by the caller so per-template project lookup is skipped."
+  description = "When true, login_nodes.service_account.email is guaranteed non-null and non-empty by the caller so per-template project lookup is skipped."
   default     = false
   nullable    = false
 }

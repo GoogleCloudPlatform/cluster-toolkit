@@ -20,9 +20,14 @@ variable "project_id" {
 
 variable "service_account_email_provided" {
   type        = bool
-  description = "When true, service_account.email is guaranteed non-null by the caller so per-template project lookup is skipped."
+  description = "When true, service_account.email is guaranteed non-null and non-empty by the caller so per-template project lookup is skipped."
   default     = false
   nullable    = false
+
+  validation {
+    condition     = !var.service_account_email_provided || (var.service_account != null ? (var.service_account.email != null && var.service_account.email != "") : false)
+    error_message = "When service_account_email_provided is true, service_account.email must be a non-null, non-empty string."
+  }
 }
 
 variable "name_prefix" {

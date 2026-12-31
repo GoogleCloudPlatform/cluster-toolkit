@@ -39,7 +39,7 @@ module "login" {
   login_nodes = merge(each.value, {
     service_account = {
       email  = coalesce(try(each.value.service_account.email, null), local.default_compute_sa_email)
-      scopes = try(each.value.service_account.scopes, null)
+      scopes = try(each.value.service_account.scopes, null) != null ? each.value.service_account.scopes : ["https://www.googleapis.com/auth/cloud-platform"]
     }
   })
 
