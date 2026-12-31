@@ -240,7 +240,7 @@ class PermissionsModuleTests(unittest.TestCase):
         )
         self.assertFalse(inst.test_func())
 
-    def test_credential_permission_uses_is_cluster_admin(self):
+    def test_credential_permission_requires_superuser(self):
         perm = self.perms.CredentialPermission()
         self.assertTrue(
             perm.has_permission(
@@ -252,7 +252,7 @@ class PermissionsModuleTests(unittest.TestCase):
                 None,
             )
         )
-        self.assertTrue(
+        self.assertFalse(
             perm.has_permission(
                 types.SimpleNamespace(
                     user=_StubUser(
@@ -271,6 +271,22 @@ class PermissionsModuleTests(unittest.TestCase):
                 ),
                 None,
             )
+        )
+        self.assertFalse(
+            perm.has_permission(
+                types.SimpleNamespace(
+                    user=_StubUser(
+                        is_authenticated=False, is_superuser=True, admin_role=False
+                    )
+                ),
+                None,
+            )
+        )
+        self.assertFalse(
+            perm.has_permission(types.SimpleNamespace(user=None), None)
+        )
+        self.assertFalse(
+            perm.has_permission(types.SimpleNamespace(), None)
         )
 
 
@@ -690,6 +706,55 @@ class CredentialValidateAPIViewTests(unittest.TestCase):
             tuple(mod.CredentialValidateAPIView.permission_classes),
             (_StubIsAuthenticated, _StubCredentialPermission),
         )
+        self.assertEqual(
+            tuple(mod.CredentialViewSet.permission_classes),
+            (_StubIsAuthenticated, _StubCredentialPermission),
+        )
+        self.assertNotIn("create", mod.CredentialViewSet.__dict__)
+
+        viewset = mod.CredentialViewSet()
+        user = _StubUser(is_authenticated=True, is_superuser=True)
+        viewset.request = types.SimpleNamespace(user=user)
+        serializer = mock.MagicMock()
+        viewset.perform_create(serializer)
+        serializer.save.assert_called_once_with(owner=user)
+
+    def test_credential_serializer_marks_owner_read_only(self):
+        pkg = "ofe_cred_serializer_test"
+        serializers_mod = _module(
+            "rest_framework.serializers",
+            ModelSerializer=type("ModelSerializer", (), {}),
+            CharField=lambda *a, **kw: ("CharField", a, kw),
+            SerializerMethodField=lambda *a, **kw: ("SerializerMethodField", a, kw),
+            JSONField=lambda *a, **kw: ("JSONField", a, kw),
+        )
+        models_mod = _module(
+            f"{pkg}.models",
+            Application=type("Application", (), {}),
+            Cluster=type("Cluster", (), {}),
+            Credential=type("Credential", (), {}),
+            Job=type("Job", (), {}),
+            User=type("User", (), {}),
+            Task=type("Task", (), {}),
+            VirtualNetwork=type("VirtualNetwork", (), {}),
+            VirtualSubnet=type("VirtualSubnet", (), {}),
+            MountPoint=type("MountPoint", (), {}),
+        )
+        stubs = {
+            "rest_framework": _package(
+                "rest_framework", serializers=serializers_mod
+            ),
+            "rest_framework.serializers": serializers_mod,
+            pkg: _package(pkg),
+            f"{pkg}.models": models_mod,
+        }
+        mod = _load_file(
+            f"{pkg}.serializers", GHPCFE_DIR / "serializers.py", stubs
+        )
+        meta = mod.CredentialSerializer.Meta
+        self.assertEqual(meta.fields, ("id", "name", "owner", "detail"))
+        self.assertIn("owner", meta.read_only_fields)
+        self.assertEqual(meta.extra_kwargs, {"detail": {"write_only": True}})
 
 
 def _load_real_permissions(pkg):

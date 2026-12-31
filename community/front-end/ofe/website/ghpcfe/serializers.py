@@ -33,6 +33,7 @@ class CredentialSerializer(serializers.ModelSerializer):
     class Meta:
         model = Credential
         fields = ("id", "name", "owner", "detail")
+        read_only_fields = ("owner",)
         extra_kwargs = {"detail": {"write_only": True}}
 
 
