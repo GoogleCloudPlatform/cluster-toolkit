@@ -140,6 +140,29 @@ install_pip3() {
 	fi
 }
 
+# Retries a pip install command with exponential backoff to handle transient
+# network interruptions (e.g. PyPI ConnectionResetError mid-download).
+pip_install_with_retry() {
+	pip_max_attempts="${PIP_INSTALL_MAX_ATTEMPTS:-5}"
+	pip_retry_delay="${PIP_INSTALL_RETRY_DELAY:-5}"
+	pip_attempt=1
+	while true; do
+		if "$@"; then
+			return 0
+		else
+			pip_exit_code=$?
+		fi
+		if [ "${pip_attempt}" -ge "${pip_max_attempts}" ]; then
+			echo "Error: pip install failed after ${pip_attempt} attempts (exit code ${pip_exit_code})" >&2
+			return "${pip_exit_code}"
+		fi
+		echo "Warning: pip install failed (attempt ${pip_attempt}/${pip_max_attempts}, exit code ${pip_exit_code}); retrying in ${pip_retry_delay}s..." >&2
+		sleep "${pip_retry_delay}"
+		pip_attempt=$((pip_attempt + 1))
+		pip_retry_delay=$((pip_retry_delay * 2))
+	done
+}
+
 main() {
 	if [ $# -gt 1 ]; then
 		echo "Error: provide only 1 optional argument identifying virtual environment path for Ansible"
@@ -188,12 +211,12 @@ main() {
 	venv_python_path=${venv_path}/bin/python3
 
 	# Install build tools first
-	${venv_python_path} -m pip install \
+	pip_install_with_retry "${venv_python_path}" -m pip install \
 		--require-hashes \
 		-r "${BUILD_TOOLS_REQ_FILE}"
 
 	# Install Ansible and remaining dependencies
-	${venv_python_path} -m pip install \
+	pip_install_with_retry "${venv_python_path}" -m pip install \
 		--require-hashes \
 		-r "${ANSIBLE_REQ_FILE}"
 

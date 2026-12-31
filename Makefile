@@ -314,4 +314,4 @@ test-ml-diagnostics-installer:
 	python3 -m unittest tests.test_install_ml_diagnostics_agent
 
 test-startup-scripts:
-	python3 -m unittest tests.test_needrestart_guard tests.test_wait_for_startup_status
+	python3 -m unittest tests.test_needrestart_guard tests.test_wait_for_startup_status tests.test_install_ansible tests.test_gather_startup_script_logs
