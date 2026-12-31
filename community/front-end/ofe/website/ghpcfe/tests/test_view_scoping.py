@@ -18,6 +18,8 @@ Importable without Django so root pytest/unittest runs these tests directly.
 """
 
 import asyncio
+import contextlib
+from decimal import Decimal
 import importlib.util
 import sys
 import types
@@ -302,15 +304,45 @@ class JobViewsScopingTests(unittest.TestCase):
         self.cluster_base_qs = _StubQuerySet(["c1"])
         self.cluster_filter_result = _StubQuerySet(["c1"], exists_val=True)
         self.cluster_filter_calls = []
+        self.atomic_depth = 0
+        self.atomic_entries = 0
+        self.lock_order = []
+        self.locked_users = {}
+
+        @contextlib.contextmanager
+        def _fake_atomic():
+            self.atomic_entries += 1
+            self.atomic_depth += 1
+            try:
+                yield
+            finally:
+                self.atomic_depth -= 1
 
         def _cluster_filter(**kw):
             qs = self.cluster_filter_result.filter(**kw)
             self.cluster_filter_calls.append(qs)
             return qs
 
+        def _job_select_for_update():
+            self.assertGreater(self.atomic_depth, 0)
+            self.lock_order.append("Job")
+            return self.job_select_qs
+
+        def _user_select_for_update():
+            self.assertGreater(self.atomic_depth, 0)
+            self.lock_order.append("User")
+
+            def _get(pk):
+                return self.locked_users[pk]
+
+            return types.SimpleNamespace(get=_get)
+
         job_objects = types.SimpleNamespace(
             all=lambda: self.job_base_qs,
-            select_related=lambda *a: self.job_select_qs,
+            select_for_update=_job_select_for_update,
+        )
+        user_objects = types.SimpleNamespace(
+            select_for_update=_user_select_for_update,
         )
         cluster_objects = types.SimpleNamespace(
             all=lambda: self.cluster_base_qs,
@@ -366,6 +398,10 @@ class JobViewsScopingTests(unittest.TestCase):
             "django.core.exceptions": _module(
                 "django.core.exceptions", PermissionDenied=_PermissionDenied
             ),
+            "django.db": _module(
+                "django.db",
+                transaction=types.SimpleNamespace(atomic=_fake_atomic),
+            ),
             "django.http": _module(
                 "django.http",
                 Http404=_Http404,
@@ -397,6 +433,7 @@ class JobViewsScopingTests(unittest.TestCase):
                 ContainerJob=type(
                     "ContainerJob", (), {"DoesNotExist": type("DoesNotExist", (Exception,), {})}
                 ),
+                User=types.SimpleNamespace(objects=user_objects),
             ),
             f"{pkg}.serializers": _module(
                 f"{pkg}.serializers", JobSerializer=type("JobSerializer", (), {})
@@ -609,11 +646,14 @@ class JobViewsScopingTests(unittest.TestCase):
     def test_backend_job_run_enforces_owner_and_checks_cluster_before_save(self):
         mod = self._load_jobs()
         normal = _StubUser(pk=2, is_authenticated=True)
+        normal.quota_type = "u"
+        self.locked_users[2] = normal
         job_obj = types.SimpleNamespace(
             id=55,
             cluster_id=9,
             cluster=types.SimpleNamespace(id=9),
             status="n",
+            job_cost=Decimal("5.00"),
             save=mock.MagicMock(),
         )
 
@@ -639,6 +679,8 @@ class JobViewsScopingTests(unittest.TestCase):
         ):
             with self.assertRaises(_PermissionDenied):
                 view.post(types.SimpleNamespace(user=normal), pk=55)
+        self.assertEqual(self.lock_order, ["User", "Job"])
+        self.assertEqual(self.atomic_depth, 0)
         self.assertEqual(job_obj.status, "n")
         job_obj.save.assert_not_called()
         self.assertEqual(
@@ -654,9 +696,11 @@ class JobViewsScopingTests(unittest.TestCase):
         self.assertEqual(job_obj.status, "n")
         job_obj.save.assert_not_called()
 
-        # Missing Google SocialAccount resets status to "n" and saves the job
+        # Missing Google SocialAccount leaves status "n" without saving the job
         social_user = _StubUser(pk=2, is_authenticated=True, is_superuser=False)
+        social_user.quota_type = "u"
         social_user.socialaccount_set = types.SimpleNamespace(first=lambda: None)
+        self.locked_users[2] = social_user
 
         class _NoSocialJob:
             id = 56
@@ -664,6 +708,7 @@ class JobViewsScopingTests(unittest.TestCase):
             cluster = types.SimpleNamespace(id=9)
             user = social_user
             status = "n"
+            job_cost = Decimal("5.00")
             save = mock.MagicMock()
 
             @property
@@ -676,9 +721,211 @@ class JobViewsScopingTests(unittest.TestCase):
         resp = view.post(types.SimpleNamespace(user=social_user), pk=56)
         self.assertIn("job-detail", resp.url)
         self.assertEqual(no_social_job.status, "n")
-        self.assertEqual(no_social_job.save.call_count, 2)
+        no_social_job.save.assert_not_called()
         mod.c2.send_command.assert_not_called()
-        mod.messages.error.assert_called_once()
+
+    def test_backend_job_run_enforces_new_status_and_spend_quota(self):
+        mod = self._load_jobs()
+        view = mod.BackendJobRun()
+        self.cluster_filter_result = _StubQuerySet(["c1"], exists_val=True)
+
+        def _make_user(quota_type, quota_amount="100.00", total_spend="0.00"):
+            u = _StubUser(pk=12, is_authenticated=True, is_superuser=False)
+            u.quota_type = quota_type
+            u.quota_amount = Decimal(quota_amount)
+            u.total_spend = lambda: Decimal(total_spend)
+            u.socialaccount_set = types.SimpleNamespace(
+                first=lambda: types.SimpleNamespace(uid="google-uid-12")
+            )
+            self.locked_users[12] = u
+            return u
+
+        def _make_job(status="n", job_cost=Decimal("20.00"), container_payload=None):
+            class _RunJob:
+                def __init__(self):
+                    self.id = 88
+                    self.cluster_id = 9
+                    self.cluster = types.SimpleNamespace(id=9)
+                    self.status = status
+                    self.job_cost = job_cost
+                    self.run_script = "#!/bin/bash\necho hi"
+                    self.number_of_nodes = 2
+                    self.partition = types.SimpleNamespace(
+                        name="compute", GPU_per_node=0
+                    )
+                    self.application = types.SimpleNamespace(load_command="")
+                    self.ranks_per_node = 1
+                    self.threads_per_rank = 1
+                    self.wall_clock_time_limit = 60
+                    self.input_data = ""
+                    self.result_data = ""
+                    self.save = mock.MagicMock()
+
+                @property
+                def containerjob(self):
+                    if container_payload is None:
+                        raise mod.ContainerJob.DoesNotExist()
+                    return types.SimpleNamespace(
+                        get_container_payload=lambda: dict(container_payload)
+                    )
+
+            return _RunJob()
+
+        # Non-"n" statuses are rejected without saving or dispatching to C2.
+        user = _make_user("u")
+        for status in ("p", "q", "d", "r", "u", "c", "e"):
+            with self.subTest(status=status):
+                mod.c2.send_command.reset_mock()
+                mod.messages.error.reset_mock()
+                job = _make_job(status=status)
+                self.get_404_handler = lambda klass, j=job, **kw: j
+                resp = view.post(types.SimpleNamespace(user=user), pk=88)
+                self.assertIn("job-detail", resp.url)
+                self.assertEqual(job.status, status)
+                job.save.assert_not_called()
+                mod.c2.send_command.assert_not_called()
+                mod.messages.error.assert_called_once()
+
+        # Disabled and unknown quota types are rejected.
+        for bad_quota in ("d", "x"):
+            with self.subTest(quota_type=bad_quota):
+                mod.c2.send_command.reset_mock()
+                mod.messages.error.reset_mock()
+                u = _make_user(bad_quota)
+                job = _make_job(status="n", job_cost=Decimal("10.00"))
+                self.get_404_handler = lambda klass, j=job, **kw: j
+                resp = view.post(types.SimpleNamespace(user=u), pk=88)
+                self.assertIn("job-detail", resp.url)
+                self.assertEqual(job.status, "n")
+                job.save.assert_not_called()
+                mod.c2.send_command.assert_not_called()
+                self.assertIn("quota disabled", mod.messages.error.call_args[0][1].lower())
+
+        # Limited quota: total_spend includes this job's persisted job_cost.
+        # Prior spend = $40, this job = $65 => total_spend = $105 > $100 quota.
+        mod.c2.send_command.reset_mock()
+        mod.messages.error.reset_mock()
+        u_over = _make_user("l", quota_amount="100.00", total_spend="105.00")
+        job_over = _make_job(status="n", job_cost=Decimal("65.00"))
+        self.get_404_handler = lambda klass, **kw: job_over
+        resp = view.post(types.SimpleNamespace(user=u_over), pk=88)
+        self.assertIn("job-detail", resp.url)
+        self.assertEqual(job_over.status, "n")
+        job_over.save.assert_not_called()
+        mod.c2.send_command.assert_not_called()
+        self.assertIn(
+            "have $60.00, job would require $65.00",
+            mod.messages.error.call_args[0][1],
+        )
+
+        # Limited quota: sufficient budget must NOT double-count this job.
+        # Prior spend = $40, this job = $55 => total_spend = $95 <= $100 quota.
+        mod.c2.send_command.reset_mock()
+        mod.messages.error.reset_mock()
+        self.lock_order.clear()
+        send_atomic_depths = []
+        mod.c2.send_command.side_effect = lambda *a, **kw: send_atomic_depths.append(
+            self.atomic_depth
+        )
+        u_ok = _make_user("l", quota_amount="100.00", total_spend="95.00")
+        job_ok = _make_job(
+            status="n",
+            job_cost=Decimal("55.00"),
+            container_payload={"container_image": "gcr.io/proj/img:latest"},
+        )
+        self.get_404_handler = lambda klass, **kw: job_ok
+        resp = view.post(types.SimpleNamespace(user=u_ok), pk=88)
+        self.assertIn("job-detail", resp.url)
+        self.assertEqual(self.lock_order, ["User", "Job"])
+        self.assertEqual(job_ok.status, "p")
+        job_ok.save.assert_called_once_with(update_fields=["status"])
+        mod.c2.send_command.assert_called_once()
+        # C2 Pub/Sub dispatch must happen outside transaction.atomic().
+        self.assertEqual(send_atomic_depths, [0])
+        sent_data = mod.c2.send_command.call_args.kwargs["data"]
+        self.assertEqual(sent_data["container_image"], "gcr.io/proj/img:latest")
+
+        # None job_cost is treated as $0 under limited quota with positive balance.
+        mod.c2.send_command.reset_mock()
+        u_none = _make_user("l", quota_amount="10.00", total_spend="0.00")
+        job_none = _make_job(status="n", job_cost=None)
+        self.get_404_handler = lambda klass, **kw: job_none
+        resp = view.post(types.SimpleNamespace(user=u_none), pk=88)
+        self.assertIn("job-detail", resp.url)
+        self.assertEqual(job_none.status, "p")
+        mod.c2.send_command.assert_called_once()
+
+    def test_job_create_and_rerun_check_quota_atomically_before_save(self):
+        mod = self._load_jobs()
+        user = _StubUser(pk=21, is_authenticated=True)
+        user.quota_type = "l"
+        user.quota_amount = Decimal("10.00")
+        user.total_spend = lambda: Decimal("8.00")
+        self.locked_users[21] = user
+
+        cluster = types.SimpleNamespace(
+            pk=20,
+            id=20,
+            cloud_region="us-central1",
+            cloud_zone="us-central1-a",
+            cloud_credential=types.SimpleNamespace(detail="{}"),
+        )
+        app = types.SimpleNamespace(pk=10, id=10, install_loc=None, cluster_id=20)
+        part = types.SimpleNamespace(cluster_id=20, machine_type="n2-standard-4")
+
+        for view_cls, kwargs, lookup in (
+            (
+                mod.JobCreateView2,
+                {"app": 10, "cluster": 20},
+                lambda klass, **kw: app if kw.get("pk") == 10 else cluster,
+            ),
+            (
+                mod.JobRerunView,
+                {"job": 77},
+                lambda klass, **kw: types.SimpleNamespace(
+                    pk=77, cluster_id=20, application_id=10
+                ),
+            ),
+        ):
+            with self.subTest(view=view_cls.__name__):
+                self.get_404_handler = lookup
+                self.cluster_filter_result = _StubQuerySet([cluster], exists_val=True)
+                self.app_base_qs = _StubQuerySet([app], exists_val=True)
+                invalid_atomic_depths = []
+
+                view = view_cls()
+                view.request = types.SimpleNamespace(user=user)
+                view.kwargs = kwargs
+                view.form_invalid = lambda f: (
+                    invalid_atomic_depths.append(self.atomic_depth),
+                    "INVALID",
+                )[1]
+
+                new_job = types.SimpleNamespace(
+                    cluster_id=20,
+                    application_id=10,
+                    cluster=cluster,
+                    partition=part,
+                    number_of_nodes=5,
+                    wall_clock_time_limit=60,
+                    save=mock.MagicMock(),
+                )
+                form = types.SimpleNamespace(
+                    save=lambda commit=False, obj=new_job: obj,
+                    add_error=mock.MagicMock(),
+                )
+                with mock.patch.object(mod.BackendJobRun, "post") as run_post:
+                    res = view.form_valid(form)
+                self.assertEqual(res, "INVALID")
+                # form_invalid must run after transaction.atomic() exits.
+                self.assertEqual(invalid_atomic_depths, [0])
+                new_job.save.assert_not_called()
+                run_post.assert_not_called()
+                form.add_error.assert_called_once()
+                self.assertIn(
+                    "Insufficient quota remaining",
+                    form.add_error.call_args[0][1],
+                )
 
 
 class ApplicationAndAsyncScopingTests(unittest.TestCase):

@@ -18,6 +18,7 @@ Importable without Django so root unittest/pytest runs these tests directly.
 """
 
 import asyncio
+import contextlib
 import importlib.util
 import re
 import sys
@@ -224,6 +225,12 @@ class StartBackgroundTaskTests(unittest.TestCase):
             "django.core": _package("django.core"),
             "django.core.exceptions": _module(
                 "django.core.exceptions", PermissionDenied=_PermissionDenied
+            ),
+            "django.db": _module(
+                "django.db",
+                transaction=types.SimpleNamespace(
+                    atomic=lambda: contextlib.nullcontext()
+                ),
             ),
             "django.db": _module(
                 "django.db",
@@ -1844,6 +1851,7 @@ class RemainingBackendPostViewTests(unittest.TestCase):
         )
         app_obj = types.SimpleNamespace(pk=5, id=5, install_loc=None, cluster_id=7, cluster=cluster)
         job_user = _StubUser("alice", is_authenticated=True)
+        job_user.pk = 11
         job_user.quota_type = "l"
         job_user.quota_amount = Decimal("100.00")
         job_user.total_spend = lambda: Decimal("25.00")
@@ -1926,6 +1934,12 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             "django.core.exceptions": _module(
                 "django.core.exceptions", PermissionDenied=_PermissionDenied
             ),
+            "django.db": _module(
+                "django.db",
+                transaction=types.SimpleNamespace(
+                    atomic=lambda: contextlib.nullcontext()
+                ),
+            ),
             "django.http": _module(
                 "django.http",
                 Http404=_Http404,
@@ -1969,6 +1983,13 @@ class RemainingBackendPostViewTests(unittest.TestCase):
                     )
                 ),
                 ContainerJob=type("ContainerJob", (), {"DoesNotExist": Exception}),
+                User=types.SimpleNamespace(
+                    objects=types.SimpleNamespace(
+                        select_for_update=lambda: types.SimpleNamespace(
+                            get=lambda pk: job_user
+                        )
+                    )
+                ),
             ),
             f"{job_pkg}.serializers": _module(
                 f"{job_pkg}.serializers", JobSerializer=object
