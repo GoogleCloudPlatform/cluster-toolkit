@@ -125,9 +125,9 @@ does not expose (such as `MessageTimeout`, `SlurmctldDebug`, `SlurmdDebug` or
    banner. The section below it holds the placeholders and the
    `include cloud.conf` line that the module needs.
 3. Pass the template to `schedmd-slurm-gcp-v6-controller` using either:
-   * `slurm_conf_tpl`: path to the `.tpl` file. Terraform resolves relative
-     paths from the deployment group directory (`<deployment_name>/<group>/`),
-     so use an absolute path.
+   * `slurm_conf_tpl`: path to the `.tpl` file. Wrap it in `ghpc_stage`, which
+     resolves the path relative to the blueprint and copies the file into the
+     deployment folder.
    * `slurm_conf_template`: inline template string (takes precedence over
      `slurm_conf_tpl` if both are set).
 
@@ -136,7 +136,7 @@ does not expose (such as `MessageTimeout`, `SlurmctldDebug`, `SlurmdDebug` or
   source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
   use: [network, partition, slurm_login]
   settings:
-    slurm_conf_tpl: /path/to/my-slurm.conf.tpl
+    slurm_conf_tpl: $(ghpc_stage("./my-slurm.conf.tpl"))
 ```
 
 `cloud.conf` is included at the end of `slurm.conf` and wins over the template.
