@@ -110,7 +110,7 @@ locals {
         runner_content_b64 = base64encode(
           can(ns.mount_runner.content) ? ns.mount_runner.content : file(ns.mount_runner.source)
         )
-        runner_args     = lookup(ns.mount_runner, "args", "")
+        runner_args_b64 = base64encode(try(ns.mount_runner["args"], null) == null ? "" : ns.mount_runner["args"])
         retry_attempts  = local.mount_retry_attempts
         retry_seconds   = local.mount_retry_seconds
         continue_on_err = contains([for option in split(",", ns.mount_options) : trimspace(option)], "nofail")

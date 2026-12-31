@@ -25,13 +25,18 @@
 install_turbovnc() {
 	local version=3.3.1
 	local sha256=cb975ccc3570f35d7b47fb56d4e2f7d5121418e3e6a831a3f24b831251ddbc4b
-	local rpm="/tmp/turbovnc-${version}.x86_64.rpm"
+	local tmpdir rpm rc=0
+	tmpdir="$(mktemp -d)" || return 1
+	rpm="${tmpdir}/turbovnc-${version}.x86_64.rpm"
 
-	curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$rpm" \
-		"https://github.com/TurboVNC/turbovnc/releases/download/${version}/turbovnc-${version}.x86_64.rpm"
-	echo "${sha256}  ${rpm}" | sha256sum -c - >/dev/null
-	dnf install -y "$rpm"
-	rm -f "$rpm"
+	(
+		curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$rpm" \
+			"https://github.com/TurboVNC/turbovnc/releases/download/${version}/turbovnc-${version}.x86_64.rpm" &&
+			echo "${sha256}  ${rpm}" | sha256sum -c - >/dev/null &&
+			dnf install -y "$rpm"
+	) || rc=$?
+	rm -rf "$tmpdir"
+	return "$rc"
 }
 
 dnf install -y curl

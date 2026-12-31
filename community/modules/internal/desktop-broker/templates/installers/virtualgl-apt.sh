@@ -31,15 +31,22 @@
 install_virtualgl() {
 	local version=3.1.4
 	local sha256=02edc6b599571c385389af1a006f07a70c298e1d97c580a9bfd4b39d835c51e6
-	local deb="/tmp/virtualgl_${version}_amd64.deb"
+	local tmpdir deb rc=0
+	tmpdir="$(mktemp -d)" || return 1
+	deb="${tmpdir}/virtualgl_${version}_amd64.deb"
 
-	apt-get install -y curl || return 1
-	curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$deb" \
-		"https://github.com/VirtualGL/virtualgl/releases/download/${version}/virtualgl_${version}_amd64.deb" || return 1
-	echo "${sha256}  ${deb}" | sha256sum -c - >/dev/null || return 1
-	# apt-get, not dpkg -i, so the package's own dependencies are resolved.
-	apt-get install -y "$deb" || return 1
-	rm -f "$deb"
+	(
+		chmod 0755 "$tmpdir" &&
+			apt-get install -y curl &&
+			curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$deb" \
+				"https://github.com/VirtualGL/virtualgl/releases/download/${version}/virtualgl_${version}_amd64.deb" &&
+			chmod 0644 "$deb" &&
+			echo "${sha256}  ${deb}" | sha256sum -c - >/dev/null &&
+			# apt-get, not dpkg -i, so the package's own dependencies are resolved.
+			apt-get install -y "$deb"
+	) || rc=$?
+	rm -rf "$tmpdir"
+	return "$rc"
 }
 
 # Deliberately non-fatal. VirtualGL is an enhancement, and the broker already

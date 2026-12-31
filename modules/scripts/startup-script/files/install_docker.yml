@@ -70,19 +70,33 @@
     - ansible_distribution != "Rocky"
     - not docker_binary.stat.exists
     block:
-    - name: Download Docker Installer
-      ansible.builtin.get_url:
-        url: https://get.docker.com
-        dest: /tmp/get-docker.sh
-        owner: root
-        group: root
-        mode: '0755'
+    - name: Create temporary directory for Docker installer
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: docker-install-
+      register: docker_installer_dir
 
-    - name: Install Docker Engine Community Edition
-      ansible.builtin.command: sh /tmp/get-docker.sh
-      register: docker_installed
-      changed_when: docker_installed.rc == 0
-      failed_when: docker_installed.rc != 0
+    - name: Download and run Docker installer
+      block:
+      - name: Download Docker Installer
+        ansible.builtin.get_url:
+          url: https://get.docker.com
+          dest: "{{ docker_installer_dir.path }}/get-docker.sh"
+          owner: root
+          group: root
+          mode: '0700'
+
+      - name: Install Docker Engine Community Edition
+        ansible.builtin.command: "sh {{ docker_installer_dir.path }}/get-docker.sh"
+        register: docker_installed
+        changed_when: docker_installed.rc == 0
+        failed_when: docker_installed.rc != 0
+      always:
+      - name: Remove temporary directory for Docker installer
+        ansible.builtin.file:
+          path: "{{ docker_installer_dir.path }}"
+          state: absent
+        when: docker_installer_dir.path is defined
 
   # Common tasks for all distributions
   - name: Create Docker daemon configuration

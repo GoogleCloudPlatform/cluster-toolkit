@@ -130,6 +130,28 @@ def test_a_real_connection_reports_this_process():
         server, _ = listener.accept()
         try:
             assert identity.peer_uid(_Transport(server)) == os.getuid()
+            assert identity.socket_peer_uid(client) == os.getuid()
         finally:
             for connection in (server, client, listener):
                 connection.close()
+
+
+def test_require_unix_socket_accepts_socket_and_rejects_symlink_and_file():
+    with tempfile.TemporaryDirectory(dir="/tmp") as short:
+        root = Path(short)
+        sock_path = root / "vnc.sock"
+        link_path = root / "link.sock"
+        regular = root / "regular"
+        regular.write_text("x")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(sock_path))
+        listener.listen(1)
+        link_path.symlink_to(sock_path)
+        try:
+            identity.require_unix_socket(sock_path)
+            for bad in (link_path, regular):
+                with pytest.raises(BrokerError) as excinfo:
+                    identity.require_unix_socket(bad)
+                assert excinfo.value.status == 403
+        finally:
+            listener.close()

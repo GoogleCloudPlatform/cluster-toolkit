@@ -15,13 +15,17 @@
 """Request routing in the broker: what gets a session, what is counted."""
 
 import asyncio
+import os
 import socket
+import tempfile
 import types
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("aiohttp")
 
+from desktop_broker import novnc  # noqa: E402
 from desktop_broker.app import Broker  # noqa: E402
 from desktop_broker.errors import BrokerError  # noqa: E402
 from desktop_broker.novnc import NoVncFrontend  # noqa: E402
@@ -218,3 +222,132 @@ def test_cross_site_websockets_are_refused_before_a_session(broker, origin):
     assert response.status == 403
     assert broker.sessions.ensured == 0
     assert broker.frontend.served == []
+
+
+def _bind_display_listener(path):
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(path))
+    listener.listen(1)
+    return listener
+
+
+@pytest.mark.parametrize("bad_uid", [None, 0, True])
+def test_bridge_refuses_invalid_session_uid(bad_uid):
+    frontend = NoVncFrontend(types.SimpleNamespace(novnc_dir=None))
+    with pytest.raises(BrokerError) as excinfo:
+        asyncio.run(frontend._bridge(_Request("/websockify"), {"uid": bad_uid, "vnc_socket": "/tmp/x.sock"}))
+    assert excinfo.value.status == 403
+
+
+def test_bridge_refuses_symlinked_display_socket_without_connecting():
+    frontend = NoVncFrontend(types.SimpleNamespace(novnc_dir=None))
+    with tempfile.TemporaryDirectory(dir="/tmp") as short:
+        other_sock = Path(short) / "other.sock"
+        link_sock = Path(short) / "vnc.sock"
+        listener = _bind_display_listener(other_sock)
+        link_sock.symlink_to(other_sock)
+        try:
+            with pytest.raises(BrokerError) as excinfo:
+                asyncio.run(frontend._bridge(_Request("/websockify"), {"uid": 1001, "vnc_socket": str(link_sock)}))
+            assert excinfo.value.status == 403
+            listener.setblocking(False)
+            with pytest.raises(BlockingIOError):
+                listener.accept()
+        finally:
+            listener.close()
+
+
+@pytest.mark.parametrize("peer_uid", [0, 1002])
+def test_bridge_refuses_mismatched_peer_uid_and_closes_writer(monkeypatch, peer_uid):
+    frontend = NoVncFrontend(types.SimpleNamespace(novnc_dir=None))
+    state = {"closed": False, "prepared": False}
+
+    class _FakeWriter:
+        transport = object()
+
+        def close(self):
+            state["closed"] = True
+
+        async def wait_closed(self):
+            raise OSError("broken pipe")
+
+    class _FakeWS:
+        def __init__(self, **kwargs):
+            self.prepared = False
+
+        async def prepare(self, request):
+            state["prepared"] = True
+
+    async def fake_open(path):
+        return object(), _FakeWriter()
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as short:
+        sock_path = Path(short) / "vnc.sock"
+        listener = _bind_display_listener(sock_path)
+        monkeypatch.setattr(asyncio, "open_unix_connection", fake_open)
+        monkeypatch.setattr(novnc.identity, "peer_uid", lambda transport: peer_uid)
+        monkeypatch.setattr(novnc.web, "WebSocketResponse", _FakeWS)
+        try:
+            with pytest.raises(BrokerError) as excinfo:
+                asyncio.run(frontend._bridge(_Request("/websockify"), {"uid": 1001, "vnc_socket": str(sock_path)}))
+            assert excinfo.value.status == 403
+            assert state == {"closed": True, "prepared": False}
+        finally:
+            listener.close()
+
+
+@pytest.mark.skipif(
+    os.getuid() == 0 or not hasattr(socket, "SO_PEERCRED"),
+    reason="requires non-root uid on Linux",
+)
+def test_bridge_relays_bytes_for_owned_display_socket(monkeypatch):
+    frontend = NoVncFrontend(types.SimpleNamespace(novnc_dir=None))
+    received_by_client, received_by_display = [], []
+
+    class _FakeWS:
+        def __init__(self, **kwargs):
+            self.prepared = self.closed = False
+
+        async def prepare(self, request):
+            self.prepared = True
+
+        async def send_bytes(self, data):
+            received_by_client.append(data)
+
+        async def close(self):
+            self.closed = True
+
+        def __aiter__(self):
+            async def gen():
+                yield types.SimpleNamespace(type=novnc.WSMsgType.BINARY, data=b"from-browser")
+                await asyncio.Event().wait()
+
+            return gen()
+
+    monkeypatch.setattr(novnc.web, "WebSocketResponse", _FakeWS)
+
+    async def run():
+        with tempfile.TemporaryDirectory(dir="/tmp") as short:
+            sock_path = Path(short) / "vnc.sock"
+
+            async def handle_display(reader, writer):
+                received_by_display.append(await reader.read(64))
+                writer.write(b"from-display")
+                await writer.drain()
+                writer.close()
+                await writer.wait_closed()
+
+            server = await asyncio.start_unix_server(handle_display, path=str(sock_path))
+            try:
+                ws = await frontend._bridge(
+                    _Request("/websockify"),
+                    {"uid": os.getuid(), "vnc_socket": str(sock_path)},
+                )
+                assert ws.prepared and ws.closed
+            finally:
+                server.close()
+                await server.wait_closed()
+
+    asyncio.run(run())
+    assert received_by_display == [b"from-browser"]
+    assert received_by_client == [b"from-display"]

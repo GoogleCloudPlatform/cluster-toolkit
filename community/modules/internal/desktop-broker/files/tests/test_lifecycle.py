@@ -366,3 +366,63 @@ def test_stop_clears_only_stale_x11_files(manager, x11_tmp, live):
     manager.stop(session_for(manager))
     assert lock.exists() is live
     assert manager.store.load("alice") is None
+
+
+# -- display socket ownership checks -----------------------------------------
+
+
+def _real_manager(tmp_path):
+    return SessionManager(
+        config=_Config(),
+        store=SessionStore(tmp_path / "state", max_user_sessions=4),
+        user_environment=_UserEnvironment(tmp_path / "run"),
+        oslogin_directory=_OsLogin(),
+        vnc_backend=_Backend(),
+        passwd_lookup=lambda username: USERS[username],
+    )
+
+
+def _bind_listener(path):
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(path))
+    listener.listen(1)
+    return listener
+
+
+@pytest.mark.parametrize(
+    "session_uid, peer_uid, ready",
+    [(1001, 1001, True), (1001, 0, False), (1001, 1002, False), (0, 0, False), (None, 1001, False)],
+)
+def test_endpoint_ready_checks_peer_uid(tmp_path, monkeypatch, session_uid, peer_uid, ready):
+    mgr = _real_manager(tmp_path)
+    with tempfile.TemporaryDirectory(dir="/tmp") as short:
+        sock_path = Path(short) / "vnc.sock"
+        listener = _bind_listener(sock_path)
+        monkeypatch.setattr(lifecycle.identity, "socket_peer_uid", lambda conn: peer_uid)
+        try:
+            assert mgr._endpoint_ready({"uid": session_uid, "vnc_socket": str(sock_path)}) is ready
+        finally:
+            listener.close()
+
+
+def test_endpoint_ready_and_ensure_sync_reject_symlinked_socket(tmp_path, monkeypatch):
+    mgr = _real_manager(tmp_path)
+    with tempfile.TemporaryDirectory(dir="/tmp") as short:
+        other_sock = Path(short) / "other.sock"
+        listener = _bind_listener(other_sock)
+        user_dir = mgr.user_environment.ensure_runtime_dir(ALICE.pw_uid, ALICE.pw_gid)
+        vnc_sock = user_dir / "vnc.sock"
+        vnc_sock.symlink_to(other_sock)
+        session = session_for(mgr)
+        monkeypatch.setattr(mgr, "_wait_until_ready", lambda s: True)
+        try:
+            assert mgr._endpoint_ready(session) is False
+            mgr.ensure_sync("alice")
+            assert not vnc_sock.is_symlink()
+            assert other_sock.exists()
+            assert started_on(mgr) == [":1"]
+            listener.setblocking(False)
+            with pytest.raises(BlockingIOError):
+                listener.accept()
+        finally:
+            listener.close()

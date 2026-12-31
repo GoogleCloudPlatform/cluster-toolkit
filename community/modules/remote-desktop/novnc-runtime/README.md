@@ -25,8 +25,9 @@ login node.
 Each user's Xvnc listens on a unix socket at
 `/run/ghpc-remote-desktop/<uid>/vnc.sock`, in a directory owned by that user
 with mode `0700`, and its TCP listener is disabled outright. The broker runs as
-root, identifies the user from its own socket (see [Access](#access)), and then
-relays the browser's websocket straight to that socket.
+root, identifies the user from its own socket (see [Access](#access)), verifies
+the display socket belongs to that user (`SO_PEERCRED`), and then relays the
+browser's websocket straight to that socket.
 
 There is no loopback TCP port for a display, which matters on a shared login
 node: a TCP port on `127.0.0.1` is reachable by every local user, whereas the

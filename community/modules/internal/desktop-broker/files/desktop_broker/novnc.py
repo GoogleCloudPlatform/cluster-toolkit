@@ -25,6 +25,7 @@ import urllib.parse
 
 from aiohttp import WSMsgType, web
 
+from . import identity
 from .errors import BrokerError
 
 LOG = logging.getLogger("ghpc-desktop-broker")
@@ -90,40 +91,58 @@ class NoVncFrontend:
         return web.FileResponse(self._resolve_static_file(path))
 
     async def _bridge(self, request, session):
-        socket_path = session["vnc_socket"]
+        expected_uid = session.get("uid")
+        if (
+            not isinstance(expected_uid, int)
+            or isinstance(expected_uid, bool)
+            or expected_uid <= 0
+        ):
+            raise BrokerError(
+                403, "The desktop session does not belong to this user."
+            )
+        socket_path = session.get("vnc_socket")
+        if not socket_path:
+            raise BrokerError(502, "The desktop session is not reachable.")
         try:
+            identity.require_unix_socket(socket_path)
             reader, writer = await asyncio.open_unix_connection(socket_path)
         except OSError as err:
             raise BrokerError(502, "The desktop session is not reachable.") from err
 
-        client_ws = web.WebSocketResponse(
-            protocols=("binary",), heartbeat=30, max_msg_size=0
-        )
-        await client_ws.prepare(request)
-
-        async def client_to_display():
-            async for message in client_ws:
-                if message.type == WSMsgType.BINARY:
-                    writer.write(message.data)
-                    await writer.drain()
-                elif message.type == WSMsgType.TEXT:
-                    writer.write(message.data.encode("utf-8"))
-                    await writer.drain()
-                else:
-                    break
-
-        async def display_to_client():
-            while True:
-                chunk = await reader.read(RELAY_CHUNK_BYTES)
-                if not chunk:
-                    break
-                await client_ws.send_bytes(chunk)
-
-        relay_tasks = [
-            asyncio.create_task(client_to_display()),
-            asyncio.create_task(display_to_client()),
-        ]
+        client_ws = None
         try:
+            if identity.peer_uid(writer.transport) != expected_uid:
+                raise BrokerError(
+                    403, "The desktop session does not belong to this user."
+                )
+
+            client_ws = web.WebSocketResponse(
+                protocols=("binary",), heartbeat=30, max_msg_size=0
+            )
+            await client_ws.prepare(request)
+
+            async def client_to_display():
+                async for message in client_ws:
+                    if message.type == WSMsgType.BINARY:
+                        writer.write(message.data)
+                        await writer.drain()
+                    elif message.type == WSMsgType.TEXT:
+                        writer.write(message.data.encode("utf-8"))
+                        await writer.drain()
+                    else:
+                        break
+
+            async def display_to_client():
+                while True:
+                    chunk = await reader.read(RELAY_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    await client_ws.send_bytes(chunk)
+
+            relay_tasks = [
+                asyncio.create_task(client_to_display()),
+                asyncio.create_task(display_to_client()),
+            ]
             # Whichever direction finishes first ends the session. The other
             # would otherwise block forever on a read that never completes.
             done, pending = await asyncio.wait(
@@ -142,5 +161,6 @@ class NoVncFrontend:
                 await writer.wait_closed()
             except OSError:
                 pass
-            await client_ws.close()
+            if client_ws is not None and client_ws.prepared:
+                await client_ws.close()
         return client_ws

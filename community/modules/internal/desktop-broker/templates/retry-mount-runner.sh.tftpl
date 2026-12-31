@@ -21,9 +21,25 @@ chmod 0755 "$runner_path"
 # entry because of option drift (for example `_netdev` added elsewhere, or the
 # kernel reporting `nfs4` for an `nfs` mount). Treat an already-mounted
 # matching source/target as success before invoking the wrapped helper.
-if [ -n "${runner_args}" ]; then
-  # shellcheck disable=SC2086
-  eval "set -- ${runner_args}"
+%{ if runner_args_b64 != "" ~}
+runner_args=()
+while IFS= read -r -d '' arg; do
+  runner_args+=("$arg")
+done < <(
+  base64 -d <<'EOF_GHPC_RUNNER_ARGS' | python3 -c '
+import shlex, sys
+tokens = shlex.split(sys.stdin.read())
+if tokens:
+    sys.stdout.write("\0".join(tokens) + "\0")
+'
+${runner_args_b64}
+EOF_GHPC_RUNNER_ARGS
+)
+if [ -n "$${!:-}" ]; then
+  wait "$!"
+fi
+if [ "$${#runner_args[@]}" -gt 0 ]; then
+  set -- "$${runner_args[@]}"
   if [ "$#" -ge 4 ]; then
     source_spec="$2"
     if [ "$4" != "gcsfuse" ]; then
@@ -38,6 +54,9 @@ if [ -n "${runner_args}" ]; then
 else
   set --
 fi
+%{ else ~}
+set --
+%{ endif ~}
 
 last_exit_code=1
 for attempt in $(seq 1 ${retry_attempts}); do

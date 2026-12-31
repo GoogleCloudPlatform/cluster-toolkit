@@ -14,8 +14,13 @@
 
 """The user's session environment."""
 
+import base64
+import json
 import os
+import re
 import stat
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -144,3 +149,60 @@ def test_ensure_home_writes_no_xstartup_into_home(env, tmp_path, recorded_run_as
     assert "input_text" not in call
     assert call["args"][-1] == (home / ".vnc").as_posix()
     assert not (home / ".vnc" / "xstartup").exists()
+
+
+_TEMPLATES = Path(__file__).resolve().parent.parent.parent / "templates"
+
+
+def _render_retry_runner(raw_args):
+    runner = "#!/bin/bash\npython3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' \"$@\"\n"
+    args_b64 = base64.b64encode(raw_args.encode()).decode("ascii")
+    text = (_TEMPLATES / "retry-mount-runner.sh.tftpl").read_text(encoding="utf-8")
+    conds = {'runner_args_b64 != ""': bool(args_b64), "continue_on_err": False}
+    text = re.sub(
+        r"%\{\s*if\s+(.+?)\s*~\}\n(.*?)(?:%\{\s*else\s*~\}\n(.*?))?%\{\s*endif\s*~\}\n?",
+        lambda m: m.group(2) if conds[m.group(1).strip()] else (m.group(3) or ""),
+        text,
+        flags=re.DOTALL,
+    )
+    for k, v in (
+        ("${runner_content_b64}", base64.b64encode(runner.encode()).decode("ascii")),
+        ("${runner_args_b64}", args_b64),
+        ("${retry_attempts}", "1"),
+        ("${retry_seconds}", "0"),
+        ("$${", "${"),
+    ):
+        text = text.replace(k, v)
+    return text
+
+
+@pytest.mark.parametrize(
+    "raw_args, expected",
+    [
+        ("", []),
+        ('"10.0.0.1" "/share" "/mnt/my dir" "nfs" "ro" "" ""', ["10.0.0.1", "/share", "/mnt/my dir", "nfs", "ro", "", ""]),
+    ],
+)
+def test_retry_mount_runner_preserves_quoted_arguments(raw_args, expected):
+    res = subprocess.run(["bash", "-s"], input=_render_retry_runner(raw_args), capture_output=True, text=True, check=True)
+    assert json.loads(res.stdout.strip()) == expected
+
+
+def test_retry_mount_runner_passes_metacharacters_literally():
+    raw = '"$TEST_VAR" "${TEST_VAR}" "a;b" "x|y"'
+    env = {**os.environ, "TEST_VAR": "expanded"}
+    res = subprocess.run(
+        ["bash", "-s"],
+        input=_render_retry_runner(raw),
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    assert json.loads(res.stdout.strip()) == ["$TEST_VAR", "${TEST_VAR}", "a;b", "x|y"]
+
+
+def test_installer_scripts_use_mktemp_dirs():
+    for script in sorted((_TEMPLATES / "installers").glob("*.sh")):
+        assert subprocess.run(["bash", "-n", str(script)], check=False).returncode == 0
+        assert '"/tmp/' not in script.read_text(encoding="utf-8")

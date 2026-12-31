@@ -30,14 +30,19 @@
 install_virtualgl() {
 	local version=3.1.4
 	local sha256=349b9cacb508058a071e4414294d417d9b8db45dd35d2e9296b0ee1c6743fdbd
-	local rpm="/tmp/VirtualGL-${version}.x86_64.rpm"
+	local tmpdir rpm rc=0
+	tmpdir="$(mktemp -d)" || return 1
+	rpm="${tmpdir}/VirtualGL-${version}.x86_64.rpm"
 
-	dnf install -y curl || return 1
-	curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$rpm" \
-		"https://github.com/VirtualGL/virtualgl/releases/download/${version}/VirtualGL-${version}.x86_64.rpm" || return 1
-	echo "${sha256}  ${rpm}" | sha256sum -c - >/dev/null || return 1
-	dnf install -y "$rpm" || return 1
-	rm -f "$rpm"
+	(
+		dnf install -y curl &&
+			curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$rpm" \
+				"https://github.com/VirtualGL/virtualgl/releases/download/${version}/VirtualGL-${version}.x86_64.rpm" &&
+			echo "${sha256}  ${rpm}" | sha256sum -c - >/dev/null &&
+			dnf install -y "$rpm"
+	) || rc=$?
+	rm -rf "$tmpdir"
+	return "$rc"
 }
 
 # Deliberately non-fatal - see the apt installer for why.

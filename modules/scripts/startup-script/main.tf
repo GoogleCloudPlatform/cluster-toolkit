@@ -44,8 +44,8 @@ locals {
     host_name_prefix = var.configure_ssh_host_patterns
   }
 
-  prefix_file                  = "/tmp/prefix_file.json"
-  ansible_docker_settings_file = "/tmp/ansible_docker_settings.json"
+  prefix_file                  = "/usr/local/ghpc/prefix_file.json"
+  ansible_docker_settings_file = "/usr/local/ghpc/ansible_docker_settings.json"
 
   # construct custom compute endpoint URL if compute version is provided
   compute_endpoint_url = var.compute_endpoint_version != null ? "https://www.googleapis.com/compute/${var.compute_endpoint_version}/" : null
