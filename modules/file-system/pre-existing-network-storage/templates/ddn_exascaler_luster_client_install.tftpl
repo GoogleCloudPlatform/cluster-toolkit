@@ -40,7 +40,8 @@ cat >/etc/esc-client.conf<<EOF
 EOF
 
 tmp_tool=$(mktemp /tmp/esc-client.XXXXXX)
-trap 'if [ -n "$tmp_tool" ]; then rm -f "$tmp_tool"; fi' EXIT INT TERM
+trap 'if [ -n "$tmp_tool" ]; then rm -f "$tmp_tool"; fi' EXIT
+trap 'if [ -n "$tmp_tool" ]; then rm -f "$tmp_tool"; fi; exit 1' INT TERM
 
 set -- -fsSL
 %{ if installer_protocol == "https" ~}
