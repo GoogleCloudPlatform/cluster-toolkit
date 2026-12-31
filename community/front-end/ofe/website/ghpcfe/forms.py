@@ -39,12 +39,30 @@ from .models import *  # pylint: disable=wildcard-import,unused-wildcard-import
 logger = logging.getLogger(__name__)
 
 
+def _validate_unique_email(email, instance=None):
+    """Normalize and enforce case-insensitive uniqueness for user emails."""
+    normalized = (email or "").strip().lower()
+    if not normalized:
+        raise ValidationError("Email address is required.")
+    qs = User.objects.filter(email__iexact=normalized)
+    if instance is not None and getattr(instance, "pk", None) is not None:
+        qs = qs.exclude(pk=instance.pk)
+    if qs.exists():
+        raise ValidationError("A user with this email address already exists.")
+    return normalized
+
+
 class UserCreationForm(BaseUserCreationForm):
     """Custom UserCreationForm"""
 
-    class Meta(BaseUserCreationForm):
+    class Meta(BaseUserCreationForm.Meta):
         model = User
-        fields = ("email",)
+        fields = ("username", "email")
+
+    def clean_email(self):
+        return _validate_unique_email(
+            self.cleaned_data.get("email"), instance=self.instance
+        )
 
 
 class UserUpdateForm(BaseUserChangeForm):
@@ -58,6 +76,11 @@ class UserUpdateForm(BaseUserChangeForm):
         widgets = {
             "email": forms.TextInput(attrs={"class": "form-control"}),
         }
+
+    def clean_email(self):
+        return _validate_unique_email(
+            self.cleaned_data.get("email"), instance=self.instance
+        )
 
 
 class UserAdminUpdateForm(forms.ModelForm):
@@ -81,6 +104,11 @@ class UserAdminUpdateForm(forms.ModelForm):
             ),
             "quota_amount": forms.NumberInput(attrs={"class": "form-control"}),
         }
+
+    def clean_email(self):
+        return _validate_unique_email(
+            self.cleaned_data.get("email"), instance=self.instance
+        )
 
 
 class CredentialForm(forms.ModelForm):

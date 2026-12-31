@@ -408,6 +408,8 @@ class WebserverStartupScriptTests(unittest.TestCase):
             src,
         )
         self.assertIn('rpm --import "${WORKDIR}/grafana-gpg.key" || exit 1', src)
+        self.assertIn("header_property = username", src)
+        self.assertNotIn("header_property = email", src)
 
         tf_src = TF_MAIN.read_text(encoding="utf-8")
         self.assertIn("server_config_file = yamlencode({", tf_src)

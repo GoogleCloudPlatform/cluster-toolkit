@@ -26,6 +26,7 @@ from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, RegexValidator, MaxLengthValidator
 from django.db import models
+from django.db.models.functions import Lower
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from rest_framework.authtoken.models import Token
@@ -154,7 +155,17 @@ class Role(models.Model):
 class User(AbstractUser):
     """A custom User model extending the base Django one"""
 
+    email = models.EmailField("email address")
     roles = models.ManyToManyField(Role)
+
+    class Meta(AbstractUser.Meta):
+        abstract = False
+        constraints = [
+            models.UniqueConstraint(
+                Lower("email"),
+                name="ghpcfe_user_email_ci_unique",
+            ),
+        ]
     QUOTA_TYPE = (
         ("u", "Unlimited compute spend"),
         ("l", "Limited compute spend"),

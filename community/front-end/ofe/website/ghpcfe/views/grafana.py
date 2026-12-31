@@ -18,13 +18,22 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.views.generic import base
 from revproxy.views import ProxyView
 
+from ..grafana import grafana_proxy_user
+
+
 class GrafanaProxyView(LoginRequiredMixin, ProxyView):
     """Proxy View"""
     upstream = "http://127.0.0.1:3000/grafana"
 
     def get_proxy_request_headers(self, request):
         headers = super().get_proxy_request_headers(request)
-        headers["X-WEBAUTH-USER"] = request.user.email
+        headers = {
+            key: value
+            for key, value in headers.items()
+            if not key.lower().startswith("x-webauth-")
+            and key.lower() != "authorization"
+        }
+        headers["X-WEBAUTH-USER"] = grafana_proxy_user(request.user)
         headers["Host"] = request.get_host()
         return headers
 

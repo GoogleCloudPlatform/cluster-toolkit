@@ -71,6 +71,9 @@ class UserAdmin(BaseUserAdmin):
             "fields": ("last_login", "date_joined")
         }),
     )
+    add_fieldsets = BaseUserAdmin.add_fieldsets + (
+        (None, {"fields": ("email",)}),
+    )
 
 
 class ContainerRegistryInline(admin.TabularInline):

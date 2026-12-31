@@ -16,6 +16,10 @@
 
 import json
 import logging
+import os
+from pathlib import Path
+import secrets
+import stat
 
 from grafana_api.grafana_face import GrafanaFace
 
@@ -23,8 +27,88 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
+
+def _read_secret_file(path):
+    """Read an existing regular secret file and ensure 0600 permissions."""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Secret path is not a regular file: {path}")
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            os.fchmod(fd, 0o600)
+        fp = os.fdopen(fd, "r", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    with fp:
+        value = fp.read().strip()
+    if not value:
+        raise ValueError(f"Secret file is empty: {path}")
+    return value
+
+
+def get_grafana_admin_password(path=None):
+    """Load or create the dedicated Grafana admin password file (0600)."""
+    if path is None:
+        base_dir = getattr(settings, "BASE_DIR", None)
+        if base_dir is None:
+            base_dir = Path(__file__).resolve().parents[1]
+        pw_path = Path(base_dir) / ".grafana_admin_password"
+    else:
+        pw_path = Path(path)
+
+    try:
+        return _read_secret_file(pw_path)
+    except FileNotFoundError:
+        password = secrets.token_urlsafe(32)
+        tmp_path = pw_path.with_name(
+            f"{pw_path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+        )
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        fd = os.open(tmp_path, flags, 0o600)
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+                fp = os.fdopen(fd, "w", encoding="utf-8")
+            except Exception:
+                os.close(fd)
+                raise
+            with fp:
+                fp.write(password)
+                fp.flush()
+                os.fsync(fp.fileno())
+            try:
+                os.link(tmp_path, pw_path)
+            except FileExistsError:
+                return _read_secret_file(pw_path)
+            return password
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except FileNotFoundError:
+                pass
+
+
+def grafana_proxy_user(user):
+    """Return the stable Grafana proxy login identifier for a Django user."""
+    if getattr(user, "pk", None) is None:
+        raise ValueError("Authenticated user must have a primary key.")
+    return f"ofe-user-{user.pk}"
+
+
 def add_gcp_datasource(name, creds):
-    auth = ("admin", settings.SECRET_KEY)
+    auth = ("admin", get_grafana_admin_password())
     api = GrafanaFace(auth=auth, host="localhost:3000")
     creds = json.loads(creds)
     api.datasource.create_datasource(
@@ -332,7 +416,7 @@ def create_cluster_dashboard(cluster):
         "filderId": 0,
         "overwrite": True,
     }
-    auth = ("admin", settings.SECRET_KEY)
+    auth = ("admin", get_grafana_admin_password())
     api = GrafanaFace(auth=auth, host="localhost:3000")
     dash = api.dashboard.update_dashboard(dashboard)
     # {id, slug, status: success, uid, url, version}

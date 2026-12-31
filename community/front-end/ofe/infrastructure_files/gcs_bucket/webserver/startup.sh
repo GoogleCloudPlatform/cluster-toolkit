@@ -370,7 +370,7 @@ root_url = %(protocol)s://%(domain)s:%(http_port)s/grafana/
 [auth.proxy]
 enabled = true
 whitelist = 127.0.0.1
-header_property = email
+header_property = username
 EOL
 
 printf "Creating supervisord service..."
