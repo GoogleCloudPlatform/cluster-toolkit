@@ -229,7 +229,12 @@ class ClusterInfo:
             ]
             if not is_shared:
                 checks.append(
-                    ("server_ip", utils.validate_hostname_or_ip(mp.export.server_name))
+                    (
+                        "server_ip",
+                        utils.validate_hostname_or_ip(mp.export.server_name)
+                        if mp.export.server_name
+                        else "Must be a valid hostname, IP address, or Lustre MGS NID.",
+                    )
                 )
             for field, error in checks:
                 if error:

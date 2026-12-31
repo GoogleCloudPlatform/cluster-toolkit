@@ -15,6 +15,7 @@
 """Tests for blueprint YAML scalar serialization, input validation, and Terraform JSON vars."""
 
 import ast
+import html
 import importlib.util
 import json
 import re
@@ -43,6 +44,58 @@ def _load_utils():
 
 
 utils = _load_utils()
+
+
+class _SafeStr(str):
+    """Stand-in for django.utils.safestring.SafeString."""
+
+
+def _load_yaml_extras():
+    registered = {}
+
+    class _Library:
+        def filter(self, name=None):
+            def _dec(fn):
+                registered[name or fn.__name__] = fn
+                return fn
+
+            return _dec
+
+    django = types.ModuleType("django")
+    django_tmpl = types.ModuleType("django.template")
+    django_tmpl.Library = _Library
+    django_utils = types.ModuleType("django.utils")
+    django_safe = types.ModuleType("django.utils.safestring")
+    django_safe.mark_safe = _SafeStr
+    pkg = types.ModuleType("ofe_tag_stub")
+    pkg.__path__ = []
+    cm = types.ModuleType("ofe_tag_stub.cluster_manager")
+    cm.__path__ = []
+    cm.utils = utils
+    tt = types.ModuleType("ofe_tag_stub.templatetags")
+    tt.__path__ = []
+
+    stubs = {
+        "django": django,
+        "django.template": django_tmpl,
+        "django.utils": django_utils,
+        "django.utils.safestring": django_safe,
+        "ofe_tag_stub": pkg,
+        "ofe_tag_stub.cluster_manager": cm,
+        "ofe_tag_stub.cluster_manager.utils": utils,
+        "ofe_tag_stub.templatetags": tt,
+    }
+    with mock.patch.dict(sys.modules, stubs):
+        spec = importlib.util.spec_from_file_location(
+            "ofe_tag_stub.templatetags.yaml_extras",
+            WEBSITE_DIR / "ghpcfe" / "templatetags" / "yaml_extras.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    return registered
+
+
+REGISTERED_FILTERS = _load_yaml_extras()
 
 
 def _resolve_var(expr, ctx):
@@ -111,18 +164,27 @@ def _render_django_template(text, ctx):
                         body, _, _ = _render_block(start_idx, sub_ctx, {"endfor"})
                         out.append(body)
                     idx = end_idx
+                else:
+                    raise AssertionError(f"Unsupported template tag: {tag}")
             elif tok.startswith("{{"):
                 inner = tok[2:-2].strip()
                 parts = [p.strip() for p in inner.split("|")]
                 val = _resolve_var(parts[0], local_ctx)
                 for flt in parts[1:]:
-                    if flt == "yaml_str":
-                        val = utils.yaml_scalar(val)
+                    if flt in REGISTERED_FILTERS:
+                        val = REGISTERED_FILTERS[flt](val)
                     elif flt == "lower":
                         val = str(val).lower()
                     elif flt == "safe":
-                        val = "" if val is None else str(val)
-                out.append("" if val is None else str(val))
+                        val = _SafeStr("" if val is None else val)
+                    else:
+                        raise AssertionError(f"Unsupported template filter: {flt}")
+                if val is None:
+                    out.append("")
+                elif isinstance(val, _SafeStr):
+                    out.append(val)
+                else:
+                    out.append(html.escape(str(val), quote=True))
             else:
                 out.append(tok)
         return "".join(out), idx, ""
@@ -281,6 +343,10 @@ class YamlScalarAndValidatorTests(unittest.TestCase):
 
         self.assertIsNone(utils.validate_gcp_project_id("my-proj-123"))
         self.assertIsNone(utils.validate_gcp_project_id("example.com:my-proj"))
+        self.assertIsNone(
+            utils.validate_gcp_project_id("my-organization.com:hpc-cluster-prod")
+        )
+        self.assertIsNotNone(utils.validate_gcp_project_id("a.b:cd"))
         self.assertIsNotNone(utils.validate_gcp_project_id('bad"\n'))
 
         self.assertIsNone(utils.validate_gcp_resource_name("us-central1-a"))
@@ -300,55 +366,75 @@ class YamlScalarAndValidatorTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn('"ghpcfe.templatetags.yaml_extras"', settings_text)
+        self.assertIn("yaml_str", REGISTERED_FILTERS)
+        rendered = REGISTERED_FILTERS["yaml_str"]("$(vars.x)")
+        self.assertIsInstance(rendered, _SafeStr)
+        self.assertEqual(rendered, json.dumps(r"\$(vars.x)"))
 
-        # Load yaml_extras with minimal Django template stubs.
-        registered = {}
-
-        class _Library:
-            def filter(self, name=None):
-                def _dec(fn):
-                    registered[name or fn.__name__] = fn
-                    return fn
-
-                return _dec
-
-        django = types.ModuleType("django")
-        django_tmpl = types.ModuleType("django.template")
-        django_tmpl.Library = _Library
-        django_utils = types.ModuleType("django.utils")
-        django_safe = types.ModuleType("django.utils.safestring")
-        django_safe.mark_safe = lambda s: s
-        pkg = types.ModuleType("ofe_tag_stub")
-        pkg.__path__ = []
-        cm = types.ModuleType("ofe_tag_stub.cluster_manager")
-        cm.__path__ = []
-        cm.utils = utils
-        tt = types.ModuleType("ofe_tag_stub.templatetags")
-        tt.__path__ = []
-
-        stubs = {
-            "django": django,
-            "django.template": django_tmpl,
-            "django.utils": django_utils,
-            "django.utils.safestring": django_safe,
-            "ofe_tag_stub": pkg,
-            "ofe_tag_stub.cluster_manager": cm,
-            "ofe_tag_stub.cluster_manager.utils": utils,
-            "ofe_tag_stub.templatetags": tt,
-        }
-        with mock.patch.dict(sys.modules, stubs):
-            spec = importlib.util.spec_from_file_location(
-                "ofe_tag_stub.templatetags.yaml_extras",
-                WEBSITE_DIR / "ghpcfe" / "templatetags" / "yaml_extras.py",
-            )
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-
-        self.assertIn("yaml_str", registered)
-        self.assertEqual(
-            registered["yaml_str"]("$(vars.x)"),
-            json.dumps(r"\$(vars.x)"),
+    def test_model_validators_and_field_wiring(self):
+        tree = ast.parse(
+            (WEBSITE_DIR / "ghpcfe" / "models.py").read_text(encoding="utf-8")
         )
+        expected_wiring = {
+            ("Filesystem", "hostname_or_ip"): ["HostnameOrIPValidator"],
+            ("FilesystemExport", "export_name"): ["ExportNameValidator"],
+            ("MountPoint", "mount_options"): ["MountOptionsValidator"],
+            ("MountPoint", "mount_path"): ["MountPathValidator"],
+            ("ContainerRegistry", "repo_password"): ["NoControlCharsValidator"],
+            ("ContainerRegistry", "repo_username"): ["NoControlCharsValidator"],
+        }
+        target_validators = {
+            "MountPathValidator",
+            "MountOptionsValidator",
+            "HostnameOrIPValidator",
+            "ExportNameValidator",
+            "NoControlCharsValidator",
+        }
+        wired = {}
+        validator_defs = []
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in target_validators:
+                validator_defs.append(node)
+            elif isinstance(node, ast.ClassDef):
+                for stmt in node.body:
+                    if (
+                        isinstance(stmt, ast.Assign)
+                        and len(stmt.targets) == 1
+                        and isinstance(stmt.targets[0], ast.Name)
+                        and isinstance(stmt.value, ast.Call)
+                    ):
+                        for kw in stmt.value.keywords:
+                            if kw.arg == "validators" and isinstance(kw.value, ast.List):
+                                wired[(node.name, stmt.targets[0].id)] = [
+                                    elt.id
+                                    for elt in kw.value.elts
+                                    if isinstance(elt, ast.Name)
+                                ]
+        for key, expected in expected_wiring.items():
+            self.assertEqual(wired.get(key), expected, f"Missing validator on {key}")
+
+        ns = {
+            "ValidationError": ValueError,
+            **{k: getattr(utils, k) for k in dir(utils) if k.startswith("validate_")},
+        }
+        exec(  # pylint: disable=exec-used
+            compile(
+                ast.Module(body=validator_defs, type_ignores=[]),
+                "models.py",
+                "exec",
+            ),
+            ns,
+        )
+        for fn_name, ok_val, bad_val in (
+            ("MountPathValidator", "/mnt/data", "relative/path"),
+            ("MountOptionsValidator", "ro,flock", "ro\nbad: 1"),
+            ("HostnameOrIPValidator", "10.0.0.1@tcp", "bad host"),
+            ("ExportNameValidator", "/vol1", "../escape"),
+            ("NoControlCharsValidator", "secret!", "bad\npw"),
+        ):
+            self.assertIsNone(ns[fn_name](ok_val))
+            with self.assertRaises(ValueError):
+                ns[fn_name](bad_val)
 
 
 def _model_field_names(model_name):
@@ -580,26 +666,50 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
             self.assertIn("10.0.0.10@tcp:10.0.0.11@tcp", rendered)
 
     def test_invalid_inputs_rejected_before_writing_or_saving(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cluster, registry, cfg = self._make_cluster(tmp)
+        def _bad_password(_cluster, registry):
             registry.repo_password = "bad\npassword"
-            with mock.patch.object(
-                utils, "load_config", return_value=cfg
-            ), mock.patch.object(
-                utils, "get_state_namespace", return_value="20261231-abcd1234"
-            ):
-                ci = clusterinfo.ClusterInfo(cluster)
-                ci.cluster_dir.mkdir(parents=True)
-                with self.assertRaises(ValueError):
-                    ci._prepare_ghpc_yaml()  # pylint: disable=protected-access
-            registry.save.assert_not_called()
-            self.assertFalse((ci.cluster_dir / "cluster.yaml").exists())
 
+        def _bad_cloud_id(cluster, _registry):
+            cluster.cloud_id = "Bad_Cloud_ID"
+
+        def _bad_mount(cluster, _registry):
+            cluster.mount_points.order_by("mount_order")[1].export.server_name = (
+                "bad host"
+            )
+
+        def _empty_mount_server(cluster, _registry):
+            cluster.mount_points.order_by("mount_order")[1].export.server_name = ""
+
+        def _no_subnet(cluster, _registry):
             cluster.subnet = None
-            with mock.patch.object(utils, "load_config", return_value=cfg):
-                ci = clusterinfo.ClusterInfo(cluster)
-                with self.assertRaises(ValueError):
-                    ci._prepare_ghpc_yaml()  # pylint: disable=protected-access
+
+        def _no_vpc(cluster, _registry):
+            cluster.subnet.vpc = None
+
+        for idx, (mutate, err_re) in enumerate(
+            (
+                (_bad_password, r"registry 9: repo_password"),
+                (_bad_cloud_id, r"invalid cloud_id"),
+                (_bad_mount, r"mount 2 invalid server_ip"),
+                (_empty_mount_server, r"mount 2 invalid server_ip"),
+                (_no_subnet, r"has no subnet or VPC configured"),
+                (_no_vpc, r"has no subnet or VPC configured"),
+            )
+        ):
+            with self.subTest(case=idx), tempfile.TemporaryDirectory() as tmp:
+                cluster, registry, cfg = self._make_cluster(tmp)
+                mutate(cluster, registry)
+                with mock.patch.object(
+                    utils, "load_config", return_value=cfg
+                ), mock.patch.object(
+                    utils, "get_state_namespace", return_value="20261231-abcd1234"
+                ):
+                    ci = clusterinfo.ClusterInfo(cluster)
+                    ci.cluster_dir.mkdir(parents=True)
+                    with self.assertRaisesRegex(ValueError, err_re):
+                        ci._prepare_ghpc_yaml()  # pylint: disable=protected-access
+                registry.save.assert_not_called()
+                self.assertFalse((ci.cluster_dir / "cluster.yaml").exists())
 
 
 class TerraformJsonVarsTests(unittest.TestCase):
@@ -620,7 +730,7 @@ class TerraformJsonVarsTests(unittest.TestCase):
                 cloud_id="my-vpc",
                 cloud_provider="GCP",
                 cloud_region="us-central1",
-                cloud_zone="us-central1-a",
+                cloud_zone=None,
                 is_managed=False,
                 cloud_credential=types.SimpleNamespace(
                     detail=json.dumps({"project_id": "my-gcp-project"})
@@ -641,7 +751,6 @@ class TerraformJsonVarsTests(unittest.TestCase):
                 tfvars,
                 {
                     "region": "us-central1",
-                    "zone": "us-central1-a",
                     "project": "my-gcp-project",
                 },
             )
@@ -676,12 +785,45 @@ class TerraformJsonVarsTests(unittest.TestCase):
             self.assertFalse(sub_path.exists())
             self.assertFalse(legacy_tf.exists())
 
-            # Invalid cloud_id is rejected before writing.
+            # Invalid inputs are rejected before writing .tf.json or creating vpc dir.
+            clean_dir = base / "clean_tf"
+            clean_dir.mkdir()
             bad_vpc = types.SimpleNamespace(
                 id=5, cloud_id='bad"\nresource {}', cloud_provider="GCP"
             )
-            with self.assertRaises(ValueError):
-                vpc_mod.generate_vpc_tf_datablock(bad_vpc, vpc_dir)
+            with self.assertRaisesRegex(ValueError, r"VPC 5 invalid cloud_id"):
+                vpc_mod.generate_vpc_tf_datablock(bad_vpc, clean_dir)
+            self.assertFalse((clean_dir / "vpc.tf.json").exists())
+
+            bad_subnet = types.SimpleNamespace(
+                id=12, cloud_id="Bad_Subnet", cloud_provider="GCP", vpc=vpc
+            )
+            with self.assertRaisesRegex(ValueError, r"Subnet 12 invalid cloud_id"):
+                vpc_mod.generate_subnet_tf_datablock(bad_subnet, clean_dir)
+            self.assertFalse((clean_dir / "subnet-12.tf.json").exists())
+
+            for bad_id, bad_region, bad_cloud_id, managed, err_re in (
+                (6, 'us-central1"\n', "my-vpc", True, r"VPC 6 invalid region"),
+                (7, "us-central1", "Bad_VPC", False, r"VPC 7 invalid cloud_id"),
+            ):
+                bad_create_vpc = types.SimpleNamespace(
+                    id=bad_id,
+                    cloud_id=bad_cloud_id,
+                    cloud_provider="GCP",
+                    cloud_region=bad_region,
+                    cloud_zone=None,
+                    is_managed=managed,
+                    cloud_credential=vpc.cloud_credential,
+                )
+                with mock.patch.object(
+                    utils, "load_config", return_value=cfg
+                ), mock.patch.object(
+                    utils, "get_state_namespace", return_value="20261231-abcd1234"
+                ), mock.patch.object(utils, "run_terraform") as run_tf:
+                    with self.assertRaisesRegex(ValueError, err_re):
+                        vpc_mod.create_vpc(bad_create_vpc)
+                self.assertFalse((base / "vpcs" / f"vpc_{bad_id}").exists())
+                run_tf.assert_not_called()
 
     def test_workbench_tfvars_emits_json_and_validates(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -720,11 +862,13 @@ class TerraformJsonVarsTests(unittest.TestCase):
                 "workbench/workbench_3_startup_script",
             )
 
+            (tf_dir / "terraform.tfvars.json").unlink()
             wb.trusted_user = types.SimpleNamespace(email='bad"\n@x')
             with mock.patch.object(utils, "load_config", return_value=cfg):
                 wbi = workbenchinfo.WorkbenchInfo(wb)
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, r"invalid trusted_user"):
                     wbi.prepare_terraform_vars()
+            self.assertFalse((tf_dir / "terraform.tfvars.json").exists())
 
 
 if __name__ == "__main__":

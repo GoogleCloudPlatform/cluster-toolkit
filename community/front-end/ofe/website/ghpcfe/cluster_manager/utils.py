@@ -200,12 +200,10 @@ def validate_no_control_chars(value, field_name="Value"):
 
 def validate_gcp_project_id(value):
     """Return an error string if value is not a valid GCP project ID, else None."""
-    if (
-        not isinstance(value, str)
-        or len(value) < 6
-        or len(value) > 30
-        or not _GCP_PROJECT_ID_RE.fullmatch(value)
-    ):
+    if not isinstance(value, str) or not _GCP_PROJECT_ID_RE.fullmatch(value):
+        return "Must be a valid GCP project ID."
+    domain, sep, project_id = value.rpartition(":")
+    if (sep and len(domain) > 253) or not 6 <= len(project_id) <= 30:
         return "Must be a valid GCP project ID."
     return None
 

@@ -28,6 +28,21 @@ logger = logging.getLogger(__name__)
 
 
 def create_vpc(vpc: VirtualNetwork) -> None:
+    project_id = json.loads(vpc.cloud_credential.detail)["project_id"]
+    checks = [
+        ("project", utils.validate_gcp_project_id(project_id)),
+        ("region", utils.validate_gcp_resource_name(vpc.cloud_region, "region")),
+    ]
+    if not vpc.is_managed:
+        checks.append(
+            (
+                "cloud_id",
+                utils.validate_gcp_resource_name(vpc.cloud_id, "vpc.cloud_id"),
+            )
+        )
+    for field, error in checks:
+        if error:
+            raise ValueError(f"VPC {vpc.id} invalid {field}: {error}")
 
     # create working directory and copy in TerraForm templates
     target_dir = _tf_dir_for_vpc(vpc.id)
@@ -46,19 +61,9 @@ def create_vpc(vpc: VirtualNetwork) -> None:
         target_dir / "cloud_credentials", f"{vpc.cloud_credential.detail}\n"
     )
 
-    project_id = json.loads(vpc.cloud_credential.detail)["project_id"]
-    for field, error in (
-        ("project", utils.validate_gcp_project_id(project_id)),
-        ("region", utils.validate_gcp_resource_name(vpc.cloud_region, "region")),
-        ("zone", utils.validate_gcp_resource_name(vpc.cloud_zone, "zone")),
-    ):
-        if error:
-            raise ValueError(f"VPC {vpc.id} invalid {field}: {error}")
-
     # create Terraform variable definition file
     tfvars_data = {
         "region": vpc.cloud_region,
-        "zone": vpc.cloud_zone,
         "project": project_id,
     }
     with open(target_dir / "terraform.tfvars.json", "w", encoding="utf-8") as fp:
