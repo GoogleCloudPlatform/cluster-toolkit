@@ -15,7 +15,7 @@
 ---
 repos:
 - repo: https://github.com/antonbabenko/pre-commit-terraform
-  rev: v1.86.0
+  rev: 8d41a13a731d43fda68af0e20a99a879c294950d  # frozen: v1.86.0
   hooks:
   - id: terraform_fmt
   - id: terraform_tflint
@@ -262,7 +262,7 @@ repos:
     exclude: ".*tpl|.*unlinted"
 
 - repo: https://github.com/dnephin/pre-commit-golang
-  rev: v0.5.1
+  rev: fb24a639f7c938759fe56eeebbb7713b69d60494  # frozen: v0.5.1
   hooks:
   - id: go-fmt
   - id: go-vet
@@ -274,17 +274,17 @@ repos:
 #   hooks:
 #   - id: go-critic
 - repo: https://github.com/golangci/golangci-lint
-  rev: v2.13.1
+  rev: 6d2288e072e6f9c9bca28180cae9ce58a049c912  # frozen: v2.13.1
   hooks:
   - id: golangci-lint
     entry: golangci-lint run --new-from-rev HEAD
 - repo: https://github.com/adrienverge/yamllint
-  rev: v1.34.0
+  rev: dd99a1c965b56027e9773442f41d3c58cc53c690  # frozen: v1.34.0
   hooks:
   - id: yamllint
     args: [-c=.yamllint, --no-warnings]
 - repo: https://github.com/jackdewinter/pymarkdown
-  rev: v0.9.17
+  rev: acddb492bac9c4f8ba5ba88862e1d871cdbb59e7  # frozen: v0.9.17
   hooks:
   - id: pymarkdown
     # Rules at https://github.com/jackdewinter/pymarkdown/tree/main/docs/rules
@@ -298,11 +298,11 @@ repos:
     exclude: (AGENTS\.md|CLAUDE\.md|GEMINI\.md|skills\/.*)
     args: [--disable-rules, "MD013,MD022,MD033,MD034,MD041,MD046,MD024", scan]
 - repo: https://github.com/jumanjihouse/pre-commit-hooks
-  rev: "3.0.0"
+  rev: 38980559e3a605691d6579f96222c30778e5a69e  # frozen: 3.0.0
   hooks:
   - id: script-must-have-extension
 - repo: https://github.com/shellcheck-py/shellcheck-py
-  rev: v0.11.0.1
+  rev: 745eface02aef23e168a8afb6b5737818efbea95  # frozen: v0.11.0.1
   hooks:
   - id: shellcheck
     # jumanjihouse hook passed -e SC1091 by default and ran in parallel
@@ -310,11 +310,11 @@ repos:
     require_serial: false
     exclude: ".*unlinted"
 - repo: https://github.com/pre-commit/pre-commit-hooks
-  rev: v4.5.0
+  rev: c4a0b883114b00d8d76b479c820ce7950211c99b  # frozen: v4.5.0
   hooks:
   - id: end-of-file-fixer
 - repo: https://github.com/codespell-project/codespell
-  rev: v2.2.6
+  rev: 6e41aba91fb32e9feb741a6258eefeb9c6e4a482  # frozen: v2.2.6
   hooks:
   - id: codespell
     exclude: requirements.txt$|/js/|go.sum$|cluster-toolkit-writers.json$
