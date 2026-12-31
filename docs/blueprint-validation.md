@@ -316,7 +316,7 @@ ghpc:
 ```
 
 ### CIDR Validator
-The `cidr` validator ensures that input variables are valid IP CIDR blocks. It validates strings, lists of strings, or specific fields within objects and maps when `object_key` is set. Supports optional `allow_null` (defaults to `false`), `split_comma` (defaults to `false`; when `true`, splits comma-separated CIDR strings and validates each non-empty trimmed entry in canonical form), and `optional` (defaults to `true`) flags.
+The `cidr` validator ensures that input variables are valid IP CIDR blocks in canonical network form (for example, `192.168.1.0/24` rather than `192.168.1.5/24`). It validates strings, lists of strings, or specific fields within objects and maps when `object_key` is set. Supports optional `allow_null` (defaults to `false`), `split_comma` (defaults to `false`; when `true`, splits comma-separated CIDR strings and validates each non-empty trimmed entry), and `optional` (defaults to `true`) flags.
 
 **Example definition in `metadata.yaml`:**
 
@@ -327,6 +327,7 @@ ghpc:
     inputs:
       vars: [master_authorized_networks]
       object_key: cidr_block
+      split_comma: true
     error_message: "All values in 'master_authorized_networks.cidr_block' must be in CIDR format (e.g. 1.2.3.4/32)."
 ```
 

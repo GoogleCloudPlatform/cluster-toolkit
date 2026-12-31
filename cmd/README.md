@@ -171,7 +171,7 @@ gcluster create <BLUEPRINT_FILE> [flags]
 
 * `--skip-validators strings`: Validators to skip (comma-separated).
 * `-l, --validation-level string`: sets validation level to one of (`"ERROR"`, `"WARNING"`, `"IGNORE"`) (default `"ERROR"`).
-* `--vars strings`: comma-separated list of name=value variables to override YAML configuration. Can be used multiple times. Arrays or maps containing comma-separated values must be enclosed in double quotes. The double quotes may require escaping depending on the shell used. Examples below have been tested using a `bash` shell:
+* `--vars strings`: comma-separated list of name=value variables to override YAML configuration. Can be used multiple times. Strings, arrays, or maps containing comma-separated values must be enclosed in double quotes. The double quotes may require escaping depending on the shell used. Examples below have been tested using a `bash` shell:
 
   * `--vars foo=bar,baz=2`
   * `--vars bar=2 --vars baz=3.14`

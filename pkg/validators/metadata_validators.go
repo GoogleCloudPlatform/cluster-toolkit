@@ -12,6 +12,8 @@
 package validators
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -37,9 +39,6 @@ func extractCIDRValue(val cty.Value, objectKey string, allowNull bool, path conf
 		return val, nil
 	}
 	if val.Type().IsObjectType() {
-		if objectKey == "" {
-			return cty.NilVal, config.BpError{Err: fmt.Errorf("object_key is required when validating an object"), Path: path}
-		}
 		if !val.Type().HasAttribute(objectKey) {
 			if !allowNull {
 				return cty.NilVal, config.BpError{Err: fmt.Errorf("missing key %q in object", objectKey), Path: path}
@@ -49,9 +48,6 @@ func extractCIDRValue(val cty.Value, objectKey string, allowNull bool, path conf
 		return val.GetAttr(objectKey), nil
 	}
 	if val.Type().IsMapType() {
-		if objectKey == "" {
-			return cty.NilVal, config.BpError{Err: fmt.Errorf("object_key is required when validating a map"), Path: path}
-		}
 		if !val.HasIndex(cty.StringVal(objectKey)).True() {
 			if !allowNull {
 				return cty.NilVal, config.BpError{Err: fmt.Errorf("missing key %q in map", objectKey), Path: path}
@@ -63,69 +59,64 @@ func extractCIDRValue(val cty.Value, objectKey string, allowNull bool, path conf
 	return cty.NilVal, config.BpError{Err: fmt.Errorf("unsupported type %s for CIDR validation", val.Type().FriendlyName()), Path: path}
 }
 
-func validateSingleCIDR(str string, rule modulereader.ValidationRule, path config.Path) error {
+func formatCIDRError(errMsg, detail string, path config.Path) error {
+	if errMsg != "" {
+		detail = fmt.Sprintf("%s: %s", strings.TrimSuffix(errMsg, "."), detail)
+	}
+	return config.BpError{Err: errors.New(detail), Path: path}
+}
+
+func validateSingleCIDR(str, errMsg string, path config.Path) error {
 	_, ipNet, err := net.ParseCIDR(str)
 	if err != nil {
-		detail := err.Error()
-		if rule.ErrorMessage != "" {
-			detail = fmt.Sprintf("%s: %s", strings.TrimSuffix(rule.ErrorMessage, "."), detail)
-		}
-		return config.BpError{Err: fmt.Errorf("%s", detail), Path: path}
+		return formatCIDRError(errMsg, err.Error(), path)
 	}
 	if canonical := ipNet.String(); str != canonical {
-		detail := fmt.Sprintf("CIDR %q must be in canonical network form (use %q)", str, canonical)
-		if rule.ErrorMessage != "" {
-			detail = fmt.Sprintf("%s: %s", strings.TrimSuffix(rule.ErrorMessage, "."), detail)
-		}
-		return config.BpError{Err: fmt.Errorf("%s", detail), Path: path}
+		return formatCIDRError(errMsg, fmt.Sprintf("CIDR %q must be in canonical network form (use %q)", str, canonical), path)
 	}
 	return nil
 }
 
-func handleEmptyCIDRValue(allowNull bool, rule modulereader.ValidationRule, path config.Path) error {
-	if allowNull {
-		return nil
-	}
-	msg := rule.ErrorMessage
-	if msg == "" {
-		msg = "CIDR block cannot be null or empty"
-	}
-	return config.BpError{Err: fmt.Errorf("%s", msg), Path: path}
+func emptyCIDRError(errMsg string, path config.Path) error {
+	return config.BpError{Err: errors.New(cmp.Or(errMsg, "CIDR block cannot be null or empty")), Path: path}
 }
 
-func validateCommaSeparatedCIDRs(str string, rule modulereader.ValidationRule, allowNull bool, path config.Path) error {
-	var cidrs []string
-	for _, part := range strings.Split(str, ",") {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			cidrs = append(cidrs, trimmed)
+func validateCommaSeparatedCIDRs(str, errMsg string, path config.Path) error {
+	hasCIDR := false
+	for part := range strings.SplitSeq(str, ",") {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
 		}
-	}
-	if len(cidrs) == 0 {
-		return handleEmptyCIDRValue(allowNull, rule, path)
-	}
-	for _, cidr := range cidrs {
-		if err := validateSingleCIDR(cidr, rule, path); err != nil {
+		hasCIDR = true
+		if err := validateSingleCIDR(trimmed, errMsg, path); err != nil {
 			return err
 		}
 	}
+	if !hasCIDR {
+		return emptyCIDRError(errMsg, path)
+	}
 	return nil
 }
 
-func validateCIDRValue(cidrVal cty.Value, rule modulereader.ValidationRule, allowNull bool, splitComma bool, path config.Path) error {
+func validateCIDRValue(cidrVal cty.Value, errMsg string, allowNull bool, splitComma bool, path config.Path) error {
 	if cidrVal == cty.NilVal || !cidrVal.IsKnown() {
 		return nil
 	}
 	if cidrVal.IsNull() {
-		return handleEmptyCIDRValue(allowNull, rule, path)
+		if allowNull {
+			return nil
+		}
+		return emptyCIDRError(errMsg, path)
 	}
 	if cidrVal.Type() != cty.String {
 		return config.BpError{Err: fmt.Errorf("CIDR block must be a string, got %s", cidrVal.Type().FriendlyName()), Path: path}
 	}
 	str := cidrVal.AsString()
 	if !splitComma {
-		return validateSingleCIDR(str, rule, path)
+		return validateSingleCIDR(str, errMsg, path)
 	}
-	return validateCommaSeparatedCIDRs(str, rule, allowNull, path)
+	return validateCommaSeparatedCIDRs(str, errMsg, path)
 }
 
 // Validate checks if the variables specified in the rule are valid CIDR addresses.
@@ -136,14 +127,13 @@ func (c *CIDRValidator) Validate(
 	group config.Group,
 	modIdx int) error {
 
+	modPath := config.Root.Groups.At(bp.GroupIndex(group.Name)).Modules.At(modIdx).Source
 	allowNull, err := parseBoolInput(rule.Inputs, "allow_null", false)
 	if err != nil {
-		modPath := config.Root.Groups.At(bp.GroupIndex(group.Name)).Modules.At(modIdx).Source
 		return config.BpError{Err: fmt.Errorf("validation rule for module %q: %v", mod.ID, err), Path: modPath}
 	}
 	splitComma, err := parseBoolInput(rule.Inputs, "split_comma", false)
 	if err != nil {
-		modPath := config.Root.Groups.At(bp.GroupIndex(group.Name)).Modules.At(modIdx).Source
 		return config.BpError{Err: fmt.Errorf("validation rule for module %q: %v", mod.ID, err), Path: modPath}
 	}
 	objectKey, _ := parseString(rule.Inputs["object_key"])
@@ -161,7 +151,7 @@ func (c *CIDRValidator) Validate(
 					return err
 				}
 			}
-			if err := validateCIDRValue(cidrVal, rule, allowNull, splitComma, t.Path); err != nil {
+			if err := validateCIDRValue(cidrVal, rule.ErrorMessage, allowNull, splitComma, t.Path); err != nil {
 				return err
 			}
 		}

@@ -2620,10 +2620,17 @@ func TestCIDRValidator_SplitCommaAndCanonical(t *testing.T) {
 			wantErrSub: "split_comma",
 		},
 		{
-			name:    "split_comma_allow_null_accepts_blank_csv",
+			name:    "split_comma_allow_null_accepts_null",
 			setting: "master_authorized_networks",
 			inputs:  map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true, "allow_null": true},
-			val:     netVal(cty.StringVal(" , ")),
+			val:     netVal(cty.NullVal(cty.String)),
+		},
+		{
+			name:       "split_comma_allow_null_rejects_blank_csv",
+			setting:    "master_authorized_networks",
+			inputs:     map[string]interface{}{"vars": []interface{}{"master_authorized_networks"}, "object_key": "cidr_block", "split_comma": true, "allow_null": true},
+			val:        netVal(cty.StringVal(" , ")),
+			wantErrSub: "master_authorized_networks.cidr_block must contain valid canonical CIDRs.",
 		},
 		{
 			name:    "unknown_nested_cidr_is_skipped",

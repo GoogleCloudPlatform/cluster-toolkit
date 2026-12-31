@@ -549,6 +549,7 @@ func TestExpandOrDie_AuthorizedCIDRCSV(t *testing.T) {
 
 	origLevel := expandFlags.validationLevel
 	origVars := expandFlags.cliVariables
+	origVarsChanged := expandCmd.Flags().Lookup("vars").Changed
 	origSkip := expandFlags.validatorsToSkip
 	origDep := expandFlags.deploymentFile
 	origCtx := expandCmd.Context()
@@ -558,6 +559,7 @@ func TestExpandOrDie_AuthorizedCIDRCSV(t *testing.T) {
 	t.Cleanup(func() {
 		expandFlags.validationLevel = origLevel
 		expandFlags.cliVariables = origVars
+		expandCmd.Flags().Lookup("vars").Changed = origVarsChanged
 		expandFlags.validatorsToSkip = origSkip
 		expandFlags.deploymentFile = origDep
 		expandCmd.SetContext(origCtx)
@@ -572,11 +574,11 @@ func TestExpandOrDie_AuthorizedCIDRCSV(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		depYAML    string
-		cliVars    []string
-		wantText   string
-		wantErrSub string
+		name        string
+		depYAML     string
+		rawVarsFlag string
+		wantText    string
+		wantErrSub  string
 	}{
 		{
 			name: "csv_via_deployment_file",
@@ -587,13 +589,9 @@ func TestExpandOrDie_AuthorizedCIDRCSV(t *testing.T) {
 			wantText: "authorized_cidr: 10.0.0.0/8, 192.168.1.0/24",
 		},
 		{
-			name: "csv_via_cli_vars",
-			cliVars: []string{
-				"project_id=invalid-project",
-				"deployment_name=test-csv-cli",
-				"authorized_cidr=10.0.0.0/8, 192.168.1.0/24",
-			},
-			wantText: "authorized_cidr: 10.0.0.0/8, 192.168.1.0/24",
+			name:        "csv_via_cli_vars",
+			rawVarsFlag: `project_id=invalid-project,deployment_name=test-csv-cli,"authorized_cidr=10.0.0.0/8, 192.168.1.0/24"`,
+			wantText:    "authorized_cidr: 10.0.0.0/8, 192.168.1.0/24",
 		},
 		{
 			name: "invalid_csv_rejected_by_metadata_validator",
@@ -615,44 +613,55 @@ func TestExpandOrDie_AuthorizedCIDRCSV(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			expandFlags.deploymentFile = ""
-			if tc.depYAML != "" {
-				depPath := filepath.Join(t.TempDir(), "deployment.yaml")
-				if err := os.WriteFile(depPath, []byte(tc.depYAML), 0644); err != nil {
-					t.Fatalf("failed to write deployment file: %v", err)
-				}
-				expandFlags.deploymentFile = depPath
-			}
-			expandFlags.validationLevel = "WARNING"
-			expandFlags.cliVariables = tc.cliVars
-			expandFlags.validatorsToSkip = skipCloud
-
-			bp, _ := expandOrDie(expandCmd, "examples/hpc-gke.yaml")
-			err := validators.Execute(bp)
-			if tc.wantErrSub != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErrSub) {
-					t.Fatalf("expected error containing %q, got: %v", tc.wantErrSub, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected validation error: %v", err)
-			}
-			outPath := filepath.Join(t.TempDir(), "expanded.yaml")
-			if err := bp.Export(outPath); err != nil {
-				t.Fatalf("failed to export expanded blueprint: %v", err)
-			}
-			raw, err := os.ReadFile(outPath)
-			if err != nil {
-				t.Fatalf("failed to read expanded blueprint: %v", err)
-			}
-			if !bytes.Contains(raw, []byte("cidr_block: ((var.authorized_cidr))")) {
-				t.Fatalf("expected expanded blueprint to wire master_authorized_networks.cidr_block to var.authorized_cidr, got:\n%s", raw)
-			}
-			if !bytes.Contains(raw, []byte(tc.wantText)) {
-				t.Fatalf("expected expanded blueprint to contain %q, got:\n%s", tc.wantText, raw)
-			}
+			runAuthorizedCIDRCSVCase(t, skipCloud, tc.depYAML, tc.rawVarsFlag, tc.wantText, tc.wantErrSub)
 		})
+	}
+}
+
+func runAuthorizedCIDRCSVCase(t *testing.T, skipCloud []string, depYAML, rawVarsFlag, wantText, wantErrSub string) {
+	t.Helper()
+	expandFlags.deploymentFile = ""
+	if depYAML != "" {
+		depPath := filepath.Join(t.TempDir(), "deployment.yaml")
+		if err := os.WriteFile(depPath, []byte(depYAML), 0644); err != nil {
+			t.Fatalf("failed to write deployment file: %v", err)
+		}
+		expandFlags.deploymentFile = depPath
+	}
+	expandFlags.validationLevel = "WARNING"
+	expandFlags.cliVariables = nil
+	expandFlags.validatorsToSkip = skipCloud
+	expandCmd.Flags().Lookup("vars").Changed = false
+	if rawVarsFlag != "" {
+		if err := expandCmd.ParseFlags([]string{"--vars", rawVarsFlag}); err != nil {
+			t.Fatalf("failed to parse --vars: %v", err)
+		}
+	}
+
+	bp, _ := expandOrDie(expandCmd, "examples/hpc-gke.yaml")
+	err := validators.Execute(bp)
+	if wantErrSub != "" {
+		if err == nil || !strings.Contains(err.Error(), wantErrSub) {
+			t.Fatalf("expected error containing %q, got: %v", wantErrSub, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+	outPath := filepath.Join(t.TempDir(), "expanded.yaml")
+	if err := bp.Export(outPath); err != nil {
+		t.Fatalf("failed to export expanded blueprint: %v", err)
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("failed to read expanded blueprint: %v", err)
+	}
+	if !bytes.Contains(raw, []byte("cidr_block: ((var.authorized_cidr))")) {
+		t.Fatalf("expected expanded blueprint to wire master_authorized_networks.cidr_block to var.authorized_cidr, got:\n%s", raw)
+	}
+	if !bytes.Contains(raw, []byte(wantText)) {
+		t.Fatalf("expected expanded blueprint to contain %q, got:\n%s", wantText, raw)
 	}
 }
 

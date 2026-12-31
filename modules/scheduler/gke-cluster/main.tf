@@ -190,28 +190,26 @@ locals {
   # multi-CIDR entries get -0, -1, ... suffixes. Duplicate CIDRs keep the
   # first entry's display_name.
   expanded_master_authorized_networks = flatten([
-    for net in coalesce(var.master_authorized_networks, []) : [
-      for idx, cidr in distinct([
-        for c in split(",", net.cidr_block) : trimspace(c)
-        if trimspace(c) != ""
-        ]) : {
-        cidr_block = cidr
-        display_name = length(distinct([
-          for c in split(",", net.cidr_block) : trimspace(c)
-          if trimspace(c) != ""
-        ])) == 1 ? net.display_name : "${net.display_name}-${idx}"
+    for net in [
+      for raw in coalesce(var.master_authorized_networks, []) : {
+        display_name = raw.display_name
+        cidrs        = distinct(compact([for c in try(split(",", raw.cidr_block), []) : trimspace(c)]))
+      }
+      ] : [
+      for idx, cidr in net.cidrs : {
+        cidr_block   = cidr
+        display_name = length(net.cidrs) == 1 || net.display_name == null || net.display_name == "" ? net.display_name : "${net.display_name}-${idx}"
       }
     ]
   ])
 
-  master_authorized_network_first_index = {
-    for cidr in distinct([for n in local.expanded_master_authorized_networks : n.cidr_block]) :
-    cidr => index([for n in local.expanded_master_authorized_networks : n.cidr_block], cidr)
+  master_authorized_networks_by_cidr = {
+    for n in local.expanded_master_authorized_networks : n.cidr_block => n...
   }
 
   master_authorized_networks = [
-    for idx, n in local.expanded_master_authorized_networks : n
-    if local.master_authorized_network_first_index[n.cidr_block] == idx
+    for cidr in distinct([for n in local.expanded_master_authorized_networks : n.cidr_block]) :
+    local.master_authorized_networks_by_cidr[cidr][0]
   ]
 }
 

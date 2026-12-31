@@ -392,7 +392,7 @@ variable "gcp_public_cidrs_access_enabled" {
 }
 
 variable "master_authorized_networks" {
-  description = "External network(s) that can access Kubernetes master through HTTPS. Each `cidr_block` accepts a single canonical CIDR or a comma-separated list of canonical CIDRs (e.g. `1.2.3.4/32, 10.20.0.0/16`)."
+  description = "External network(s) that can access Kubernetes master through HTTPS. Each `cidr_block` accepts a single canonical CIDR or a comma-separated list of canonical CIDRs (e.g. `1.2.3.4/32, 10.20.0.0/16`). Multi-CIDR entries append `-0`, `-1`, ... to `display_name` (single-CIDR entries stay unchanged); duplicate CIDRs keep the first entry's `display_name`."
   type = list(object({
     cidr_block   = string
     display_name = string
@@ -401,19 +401,12 @@ variable "master_authorized_networks" {
 
   validation {
     condition = var.master_authorized_networks == null ? true : alltrue([
-      for net in var.master_authorized_networks : (
-        net.cidr_block != null &&
-        try(
-          length([
-            for c in split(",", net.cidr_block) : trimspace(c)
-            if trimspace(c) != ""
-          ]) > 0 &&
-          alltrue([
-            for c in split(",", net.cidr_block) : cidrsubnet(trimspace(c), 0, 0) == trimspace(c)
-            if trimspace(c) != ""
-          ]),
-          false
-        )
+      for net in var.master_authorized_networks : try(
+        length(compact([for c in split(",", net.cidr_block) : trimspace(c)])) > 0 &&
+        alltrue([
+          for c in compact([for s in split(",", net.cidr_block) : trimspace(s)]) : cidrsubnet(c, 0, 0) == c
+        ]),
+        false
       )
     ])
     error_message = "Validation failed due to invalid CIDR IP address in 'master_authorized_networks.cidr_block'. Each entry must be a non-empty canonical CIDR or comma-separated list of canonical CIDRs (e.g. 1.2.3.4/32 or 1.2.3.4/32, 10.20.0.0/16)."
