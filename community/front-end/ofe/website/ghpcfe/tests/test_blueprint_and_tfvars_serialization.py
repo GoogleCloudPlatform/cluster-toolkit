@@ -523,6 +523,29 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
                 "sql-demo-1234abcd",
             )
 
+    def test_filesystems_when_shared_fs_is_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster, _registry, cfg = self._make_cluster(tmp)
+            cluster.shared_fs = None
+            mp_ext = types.SimpleNamespace(
+                id=2,
+                mount_path="/mnt/lustre",
+                mount_options="ro,flock",
+                fstype_name="lustre",
+                export=types.SimpleNamespace(
+                    export_name="/fsx",
+                    server_name="10.0.0.10@tcp:10.0.0.11@tcp",
+                ),
+            )
+            cluster.mount_points = types.SimpleNamespace(
+                order_by=lambda _f: [mp_ext]
+            )
+            with mock.patch.object(utils, "load_config", return_value=cfg):
+                ci = clusterinfo.ClusterInfo(cluster)
+                rendered, refs = ci._prepare_ghpc_filesystems()  # pylint: disable=protected-access
+            self.assertEqual(refs, ["mount_num_2"])
+            self.assertIn("10.0.0.10@tcp:10.0.0.11@tcp", rendered)
+
     def test_invalid_inputs_rejected_before_writing_or_saving(self):
         with tempfile.TemporaryDirectory() as tmp:
             cluster, registry, cfg = self._make_cluster(tmp)

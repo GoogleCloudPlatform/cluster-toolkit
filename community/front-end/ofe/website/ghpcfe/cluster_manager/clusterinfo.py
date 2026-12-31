@@ -218,7 +218,10 @@ class ClusterInfo:
 
         for (count, mp) in enumerate(self.cluster.mount_points.order_by("mount_order")):
             storage_id = f"mount_num_{mp.id}"
-            is_shared = mp.export in self.cluster.shared_fs.exports.all()
+            is_shared = (
+                self.cluster.shared_fs is not None
+                and mp.export in self.cluster.shared_fs.exports.all()
+            )
             checks = [
                 ("mount_path", utils.validate_mount_path(mp.mount_path)),
                 ("mount_options", utils.validate_mount_options(mp.mount_options)),
