@@ -13,10 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Dict, Callable, Any, Optional
+from typing import Dict, Callable, Any, List, Optional, Tuple
 import argparse
+import json
 import os
+import re
 import shelve
+import time
 import uuid
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
@@ -48,14 +51,29 @@ BQ_ROW_BATCH_SIZE = 5000
 job_idx_cache_path = script.parent / "bq_job_idx_cache"
 
 SLURM_TIME_FORMAT = r"%Y-%m-%dT%H:%M:%S"
+# Format sacct is asked to print job times in: the local time with its UTC offset.
+SACCT_TIME_FORMAT = SLURM_TIME_FORMAT + "%z"
+
+# Settings for the `sacct --json` calls that read job name, comment and wckey.
+JSON_ATTEMPTS = 3
+JSON_TIMEOUT = 120  # seconds, per attempt
+JSON_RETRY_DELAY = 5  # seconds
+JSON_BATCH_SIZE = 1000  # job IDs per call
+
+
+def parse_sacct_time(time_string: str) -> datetime:
+    """Parses a sacct job time; it is offset-aware if sacct printed the offset."""
+    try:
+        return datetime.strptime(time_string, SACCT_TIME_FORMAT)
+    except ValueError:
+        return datetime.strptime(time_string, SLURM_TIME_FORMAT)
 
 
 def make_datetime(time_string):
-    if time_string == "None":
+    if not time_string or time_string in ("None", "Unknown"):
         return None
-    return datetime.strptime(time_string, SLURM_TIME_FORMAT).replace(
-        tzinfo=timezone.utc
-    )
+    # BigQuery gets the controller's local time, as before
+    return parse_sacct_time(time_string).replace(tzinfo=timezone.utc)
 
 
 def make_time_interval(seconds):
@@ -140,7 +158,6 @@ slurm_field_map = {
     "job_id_raw": "JobIDRaw",
     "job_id": "JobID",
     "state": "State",
-    "job_name": "JobName",
     "partition": "Partition",
     "submit_time": "Submit",
     "start_time": "Start",
@@ -155,11 +172,7 @@ slurm_field_map = {
     "uid": "Uid",
     "group": "Group",
     "gid": "Gid",
-    "wckey": "Wckey",
     "qos": "Qos",
-    "comment": "Comment",
-    "admin_comment": "AdminComment",
-    # "extra": "Extra",
     "exit_code": "ExitCode",
     "alloc_cpus": "AllocCPUs",
     "alloc_nodes": "AllocNodes",
@@ -170,6 +183,8 @@ slurm_field_map = {
     "ave_cpu": "AveCPU",
     "tres_usage_tot": "TresUsageInTot",
 }
+# Free-text fields (JobName, Wckey, Comment, AdminComment) are not listed in
+# slurm_field_map; they are read from `sacct --json`, see job_text_fields.
 
 # new field name is the key for job_schema. Used to lookup the datatype when
 # creating the job rows
@@ -177,6 +192,102 @@ job_schema = {field.name: field for field in schema_fields}
 # Order is important here, as that is how they are parsed from sacct output
 Job = namedtuple("Job", job_schema.keys()) # type: ignore 
 # ... see https://github.com/python/mypy/issues/848
+
+
+def job_text_fields(job: Any) -> Dict[str, str]:
+    """Returns the free-text BigQuery fields of one `sacct --json` job."""
+
+    def get(obj: Any, key: str) -> Any:
+        return obj.get(key) if isinstance(obj, dict) else None
+
+    wckey = get(get(job, "wckey"), "wckey")
+    flags = get(get(job, "wckey"), "flags")
+    if isinstance(wckey, str) and isinstance(flags, list):
+        # sacct --parsable2 marks a default wckey with a leading "*"
+        wckey = ("*" if "ASSIGNED_DEFAULT" in flags else "") + wckey
+    text = {
+        "job_name": get(job, "name"),
+        "wckey": wckey,
+        "comment": get(get(job, "comment"), "job"),
+        "admin_comment": get(get(job, "comment"), "administrator"),
+    }
+    return {k: v for k, v in text.items() if isinstance(v, str)}
+
+
+JobTextKey = Tuple[int, int]
+
+
+def job_text_key(job_id: Any, submit: Any) -> Optional[JobTextKey]:
+    """Key that matches one accounting record across both sacct outputs.
+
+    A job ID can have several records (for example after a requeue); they
+    differ in submit time. `submit` is epoch seconds or a sacct time string.
+    """
+    try:
+        if isinstance(submit, str):
+            submit = parse_sacct_time(submit).timestamp()
+        return int(job_id), int(submit)
+    except (ValueError, TypeError):
+        return None
+
+
+def sacct_job_id(job: Dict[str, str]) -> Optional[str]:
+    """Returns the ID to select this job with in `sacct -j`, or None.
+
+    `-j <raw ID>` also returns every task of the array with that ID, so an
+    array task is selected as "<array>_<task>". A grouped array record such
+    as "16_[0-3]" cannot be selected without its array, so it has no ID here.
+    """
+    if re.fullmatch(r"\d+_\d+", job["job_id"]):
+        return job["job_id"]
+    if "[" in job["job_id"]:
+        return None
+    return job["job_id_raw"]
+
+
+def sacct_json_jobs(sacct_args: str) -> Optional[List[Any]]:
+    """Returns the jobs of one `sacct --json` call, or None if it keeps failing."""
+    for attempt in range(1, JSON_ATTEMPTS + 1):
+        try:
+            out = run(
+                f"{SACCT} {sacct_args} --json",
+                timeout=JSON_TIMEOUT,
+                encoding="utf-8",
+                errors="replace",
+            ).stdout
+            jobs = json.loads(out)["jobs"]
+            if not isinstance(jobs, list):
+                raise ValueError("unexpected sacct --json output")
+            return jobs
+        except Exception as e:
+            util.log.warning(
+                f"sacct --json attempt {attempt}/{JSON_ATTEMPTS} failed: {e!r}"
+            )
+            if attempt < JSON_ATTEMPTS:
+                time.sleep(JSON_RETRY_DELAY)
+    return None
+
+
+def fetch_job_text(
+    sacct_filters: str, job_ids: List[str]
+) -> Dict[JobTextKey, Dict[str, str]]:
+    """Best-effort: returns {job_text_key: free-text fields} for the given job IDs."""
+    text: Dict[JobTextKey, Dict[str, str]] = {}
+    for ids in util.chunked(job_ids, n=JSON_BATCH_SIZE):
+        batch = ",".join(ids)
+        jobs = sacct_json_jobs(f"{sacct_filters} -j {batch}")
+        if jobs is None:
+            util.log.error("sacct --json failed, not reading the remaining job text")
+            break
+        for job in jobs:
+            if not isinstance(job, dict) or not isinstance(job.get("time"), dict):
+                continue
+            key = job_text_key(job.get("job_id"), job["time"].get("submission"))
+            if key is not None:
+                fields = job_text_fields(job)
+                # two different records with the same key are ambiguous: use neither
+                text[key] = fields if text.get(key, fields) == fields else {}
+    return text
 
 client: Optional[bq.Client] = None
 dataset: Optional[bq.Dataset] = None
@@ -220,22 +331,58 @@ def load_slurm_jobs(start, end):
     # slurm_fields and bq_fields will be in matching order
     slurm_fields = ",".join(slurm_field_map.values())
     bq_fields = slurm_field_map.keys()
-    cmd = (
-        f"{SACCT} --start {start_iso} --end {end_iso} -X -D --format={slurm_fields} "
-        f"--state={states} --parsable2 --noheader --allusers --duplicates"
+    filters = (
+        f"--start {start_iso} --end {end_iso} -X "
+        f"--state={states} --allusers --duplicates"
     )
-    text = run(cmd).stdout.splitlines()
+    cmd = f"{SACCT} {filters} --format={slurm_fields} --parsable2 --noheader"
+    # sacct follows SLURM_TIME_FORMAT
+    env = {**os.environ, "SLURM_TIME_FORMAT": SACCT_TIME_FORMAT}
+    text = run(cmd, env=env).stdout.splitlines()
     # zip pairs bq_fields with the value from sacct
-    jobs = [dict(zip(bq_fields, line.split("|"))) for line in text]
+    jobs = []
+    for line in text:
+        parts = line.split("|")
+        if len(parts) != len(slurm_field_map):
+            util.log.error(f"skipping sacct line with {len(parts)} fields: {line!r}")
+            continue
+        jobs.append(dict(zip(bq_fields, parts)))
 
     # The job index cache allows us to avoid sending duplicate jobs. This avoids a race condition with updating the database.
     with shelve.open(str(job_idx_cache_path), flag="r") as job_idx_cache:
-        job_rows = [
-            make_job_row(job)
-            for job in jobs
-            if str(job["job_db_uuid"]) not in job_idx_cache
-        ]
-    return job_rows
+        new_jobs = [j for j in jobs if str(j["job_db_uuid"]) not in job_idx_cache]
+
+    # (sacct job, BigQuery row, job_text_key) of the jobs that can be loaded
+    loadable = []
+    unreadable = len(text) - len(jobs)
+    for job in new_jobs:
+        try:
+            row = make_job_row(job)
+        except (ValueError, KeyError, TypeError) as e:
+            unreadable += 1
+            util.log.error(f"skipping job {job.get('job_id')!r}: {e!r}")
+            continue
+        loadable.append((job, row, job_text_key(job["job_id_raw"], job["submit_time"])))
+    if unreadable and not loadable:
+        # no new job in this window could be read: fail so that it is tried again
+        raise RuntimeError(f"none of the {unreadable} sacct lines could be loaded")
+
+    job_ids = sorted(
+        {job_id for job, _, key in loadable if key and (job_id := sacct_job_id(job))}
+    )
+    job_text = fetch_job_text(filters, job_ids)
+    no_text = 0
+    for _, row, key in loadable:
+        fields = job_text.get(key) if key else None
+        if fields:
+            row.update(fields)
+        else:
+            no_text += 1
+    if no_text:
+        util.log.warning(
+            f"job name, comment and wckey not loaded for {no_text} of {len(loadable)} jobs"
+        )
+    return [row for _, row, _ in loadable]
 
 
 def get_controller_region() -> Optional[str]:
@@ -279,8 +426,9 @@ def init_table():
     table = client.update_table(table, ["schema"])
 
 
-def purge_job_idx_cache():
-    purge_time = datetime.now() - timedelta(minutes=30)
+def purge_job_idx_cache(start):
+    # keep the jobs that the window starting at `start` can still return
+    purge_time = min(start, datetime.now() - timedelta(minutes=30))
     with shelve.open(str(job_idx_cache_path), writeback=True) as cache:
         to_delete = []
         for idx, stamp in cache.items():
@@ -342,10 +490,10 @@ def main():
     if not lookup().cfg.enable_bigquery_load:
         print("bigquery load is not currently enabled")
         exit(0)
-    purge_job_idx_cache()
+    start, end = get_time_window()
+    purge_job_idx_cache(start)
     init_table()
 
-    start, end = get_time_window()
     jobs = load_slurm_jobs(start, end)
     # on failure, an exception will cause the timestamp not to be rewritten. So
     # it will try again next time. If some writes succeed, we don't currently
