@@ -26,26 +26,43 @@
       path: /usr/bin/weka
     register: weka_binary
 
-  - name: Create temporary location for installation script
-    ansible.builtin.tempfile:
-      state: file
-    register:
-      install_script
+  - name: Install WEKA client
     when: not weka_binary.stat.exists
+    block:
+    - name: Create temporary location for installation script
+      ansible.builtin.tempfile:
+        state: file
+      register: install_script
 
-  - name: Download WEKA client
-    ansible.builtin.get_url:
-      url: http://${server_ip}:14000/dist/v1/install
-      dest: "{{ install_script.path }}"
-      mode: "700"
-    when: not weka_binary.stat.exists
+    - name: Download WEKA client
+      ansible.builtin.get_url:
+        url: ${installer_protocol}://${server_ip}:14000/dist/v1/install
+        dest: "{{ install_script.path }}"
+        mode: "0700"
+%{ if installer_protocol == "https" ~}
+        validate_certs: true
+%{ endif ~}
+%{ if installer_sha256 != "" ~}
+        checksum: "sha256:${installer_sha256}"
+%{ endif ~}
+%{ if installer_protocol == "https" ~}
+%{ if ca_cert_path != "" ~}
+      environment:
+        SSL_CERT_FILE: ${jsonencode(ca_cert_path)}
+%{ endif ~}
+%{ endif ~}
 
-  - name: Run WEKA installation script
-    ansible.builtin.shell:
-      cmd: "{{ install_script.path }}"
-    when: not weka_binary.stat.exists
-    register: weka_install_result
-    changed_when: weka_install_result.rc == 0
+    - name: Run WEKA installation script
+      ansible.builtin.shell:
+        cmd: "{{ install_script.path }}"
+      register: weka_install_result
+      changed_when: weka_install_result.rc == 0
+    always:
+    - name: Remove temporary installation script
+      ansible.builtin.file:
+        path: "{{ install_script.path }}"
+        state: absent
+      when: install_script.path is defined
 
   - name: Read metadata network_storage information
     ansible.builtin.uri:

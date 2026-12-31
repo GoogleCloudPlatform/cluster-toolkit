@@ -37,3 +37,39 @@ variable "server_ip" {
   type        = string
   default     = ""
 }
+
+variable "installer_protocol" {
+  description = "Protocol (\"https\" or \"http\") used to download the WEKA client installation script from the backend."
+  type        = string
+  default     = "https"
+  nullable    = false
+
+  validation {
+    condition     = contains(["https", "http"], var.installer_protocol)
+    error_message = "installer_protocol must be either \"https\" or \"http\"."
+  }
+}
+
+variable "installer_sha256" {
+  description = "Optional 64-character hexadecimal SHA-256 digest used to verify the downloaded WEKA client installation script before execution."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^([0-9a-fA-F]{64})?$", var.installer_sha256))
+    error_message = "installer_sha256 must be empty or a 64-character hexadecimal SHA-256 digest."
+  }
+}
+
+variable "ca_cert_path" {
+  description = "Optional path on the client VM to a PEM CA certificate bundle (passed via SSL_CERT_FILE) when downloading the WEKA client installer over HTTPS (subsequent weka CLI downloads use the host CA trust store)."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = !can(regex("[\r\n]", var.ca_cert_path))
+    error_message = "ca_cert_path must not contain newline characters."
+  }
+}

@@ -64,12 +64,19 @@ locals {
   fs_type = strcontains(var.fs_type, "lustre") ? "lustre" : var.fs_type
 
   # Client Install
+  ddn_lustre_installer_protocol       = coalesce(try(var.lustre_options.installer_protocol, "https"), "https")
+  ddn_lustre_client_setup_tool_sha256 = lower(try(coalesce(var.lustre_options.client_setup_tool_sha256), ""))
+  ddn_lustre_ca_cert_path             = replace(try(coalesce(var.lustre_options.ca_cert_path), ""), "'", "'\\''")
+
   ddn_lustre_client_install_script = templatefile(
     "${path.module}/templates/ddn_exascaler_luster_client_install.tftpl",
     {
-      server_ip    = split("@", var.server_ip)[0]
-      remote_mount = local.remote_mount
-      local_mount  = var.local_mount
+      server_ip                = split("@", var.server_ip)[0]
+      remote_mount             = local.remote_mount
+      local_mount              = var.local_mount
+      installer_protocol       = local.ddn_lustre_installer_protocol
+      client_setup_tool_sha256 = local.ddn_lustre_client_setup_tool_sha256
+      ca_cert_path             = local.ddn_lustre_ca_cert_path
     }
   )
   managed_lustre_client_install_script = file("${path.module}/scripts/install-managed-lustre-client.sh")

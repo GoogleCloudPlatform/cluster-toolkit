@@ -89,3 +89,34 @@ variable "managed_lustre_options" {
   })
   default = {}
 }
+
+variable "lustre_options" {
+  description = <<-EOT
+    DDN EXAScaler Lustre client installer options (used when fs_type = "lustre"):
+      installer_protocol (string, default = "https") - Protocol ("https" or "http") used to fetch client-setup-tool and client-packages.
+      client_setup_tool_sha256 (string, default = "") - Optional 64-character hexadecimal SHA-256 digest used to verify client-setup-tool before execution.
+      ca_cert_path (string, default = "") - Optional path on the client VM to a PEM CA certificate bundle passed to curl (--cacert) when downloading client-setup-tool over HTTPS (subsequent esc-client downloads use the host CA trust store).
+    EOT
+  type = object({
+    installer_protocol       = optional(string, "https")
+    client_setup_tool_sha256 = optional(string, "")
+    ca_cert_path             = optional(string, "")
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = contains(["https", "http"], coalesce(try(var.lustre_options.installer_protocol, "https"), "https"))
+    error_message = "lustre_options.installer_protocol must be either \"https\" or \"http\"."
+  }
+
+  validation {
+    condition     = can(regex("^([0-9a-fA-F]{64})?$", try(coalesce(var.lustre_options.client_setup_tool_sha256), "")))
+    error_message = "lustre_options.client_setup_tool_sha256 must be empty or a 64-character hexadecimal SHA-256 digest."
+  }
+
+  validation {
+    condition     = !can(regex("[\r\n]", try(coalesce(var.lustre_options.ca_cert_path), "")))
+    error_message = "lustre_options.ca_cert_path must not contain newline characters."
+  }
+}

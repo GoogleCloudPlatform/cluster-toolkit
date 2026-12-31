@@ -23,7 +23,7 @@
 # to set up EXAScaler Cloud filesystem on a new client instance,
 # run the following commands on the client with root privileges:
 set -e
-if [[ ! -z $(cat /proc/filesystems | grep lustre) ]]; then
+if grep -q lustre /proc/filesystems; then
   echo "Skipping lustre client install as it is already supported"
   exit 0
 fi
@@ -34,17 +34,41 @@ cat >/etc/esc-client.conf<<EOF
   "MountConfig": {
     "ClientDevice": "${server_ip}@tcp:${remote_mount}",
     "Mountpoint": "${local_mount}",
-    "PackageSource": "http://${server_ip}/client-packages"
+    "PackageSource": "${installer_protocol}://${server_ip}/client-packages"
   }
 }
 EOF
 
-for i in 1 2 3 4 5 6 7 8 9 10;
-do
-  echo $i
-  curl -fsSL http://${server_ip}/client-setup-tool -o /usr/sbin/esc-client && break || sleep 3;
+tmp_tool=$(mktemp /tmp/esc-client.XXXXXX)
+trap 'rm -f "$tmp_tool"' EXIT
+
+set -- -fsSL
+%{ if installer_protocol == "https" ~}
+set -- "$@" --proto '=https' --proto-redir '=https' --tlsv1.2
+%{ if ca_cert_path != "" ~}
+set -- "$@" --cacert '${ca_cert_path}'
+%{ endif ~}
+%{ endif ~}
+
+downloaded=0
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  echo "$i"
+  if curl "$@" "${installer_protocol}://${server_ip}/client-setup-tool" -o "$tmp_tool"; then
+    downloaded=1
+    break
+  fi
+  sleep 3
 done
-chmod +x /usr/sbin/esc-client
+if [ "$downloaded" -ne 1 ]; then
+  echo "ERROR: Failed to download client-setup-tool from ${installer_protocol}://${server_ip}/client-setup-tool" >&2
+  exit 1
+fi
+
+%{ if client_setup_tool_sha256 != "" ~}
+printf '%s  %s\n' '${client_setup_tool_sha256}' "$tmp_tool" | sha256sum -c -
+%{ endif ~}
+install -m 0755 "$tmp_tool" /usr/sbin/esc-client
+rm -f "$tmp_tool"
 esc-client auto setup --config /etc/esc-client.conf
 esc-client unmount -m "${local_mount}"
 mv /etc/fstab.last /etc/fstab
