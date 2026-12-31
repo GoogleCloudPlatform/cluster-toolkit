@@ -62,8 +62,8 @@ vars:
   reservation_subblocks: {}
 
   # GKE version for the cluster and A5X nodes, a RAPID version. A5X needs
-  # 1.37.3-gke.1247000 or later (COS image with the NVIDIA 620.70.10 driver and
-  # IMEX for VR200).
+  # 1.37.4-gke.1361000 or later (COS image with NVIDIA driver, IMEX for VR200,
+  # and GPUDirect Storage /dev/nvidia-fs* support).
   version_prefix:
 
   # true: GKE accelerator network profile and GKE-managed DRANET for the 8
@@ -71,3 +71,7 @@ vars:
   # ResourceClaimTemplate for RDMA workloads (needed across racks).
   # false: eth0 only, no RDMA.
   enable_dranet: true
+
+  # true: enable GPUDirect Storage (nvidia_fs and /dev/nvidia-fs*) on A5X nodes.
+  # false: disable GPUDirect Storage.
+  enable_gds: true

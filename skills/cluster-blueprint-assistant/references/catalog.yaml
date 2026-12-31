@@ -692,6 +692,7 @@ blueprints:
     authorized_cidr: null
     deployment_name: null
     enable_dranet: true
+    enable_gds: true
     gpu_driver_version: LATEST
     ignore_node_count_changes: true
     k8s_service_account_name: workload-identity-k8s-sa
