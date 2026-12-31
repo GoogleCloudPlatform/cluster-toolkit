@@ -489,8 +489,8 @@ sys.exit(22)
         res = self._run_mount_script(
             {
                 "/attributes/weka-mode": "dpdk",
-                "/attributes/weka-mgmt_interface": "0",
-                "/attributes/weka-data_interfaces": "1,2",
+                "/attributes/weka-mgmt_interface": " 0 ",
+                "/attributes/weka-data_interfaces": "1, 2",
                 "/attributes/weka-options": "num_cores=4",
                 "/network-interfaces/0/ip": "10.0.0.5",
                 "/network-interfaces/1/ip": "10.1.0.5",
@@ -499,10 +499,12 @@ sys.exit(22)
                 "/network-interfaces/2/ip": "10.2.0.5",
                 "/network-interfaces/2/subnetmask": "255.255.0.0",
                 "/network-interfaces/2/gateway": "10.2.0.1",
-            }
+            },
+            mount_options="-o ro",
         )
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         argv = self._read_mount_argv()
+        self.assertIn("ro", argv)
         self.assertIn("mgmt_ip=10.0.0.5", argv)
         self.assertIn("net=eth1/10.1.0.5/24/10.1.0.1", argv)
         self.assertIn("net=eth2/10.2.0.5/16/10.2.0.1", argv)
@@ -704,7 +706,7 @@ output "mount_playbook" {{
         self.assertIsInstance(mount_plays, list)
         mount_script = mount_plays[0]["tasks"][0]["ansible.builtin.copy"]["content"]
         self.assertIn('WEKA_MOUNT_ARGS=(-o "$WEKA_OPTIONS")', mount_script)
-        self.assertIn('[[ ! "$WEKA_MGMT_INTERFACE" =~ ^[0-9]+$ ]]', mount_script)
+        self.assertIn('if [[ "$WEKA_MGMT_INTERFACE" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]]; then', mount_script)
 
     def test_weka_rejects_invalid_inputs(self) -> None:
         invalid_cases = [

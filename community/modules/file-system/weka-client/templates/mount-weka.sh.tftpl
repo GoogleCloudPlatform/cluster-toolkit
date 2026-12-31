@@ -30,7 +30,9 @@ WEKA_MGMT_INTERFACE=$(curl --fail -s -H "Metadata-Flavor: Google" "$${ATTR_URL}m
 # shellcheck disable=SC1083
 WEKA_OPTIONS=$(curl --fail -s -H "Metadata-Flavor: Google" "$${ATTR_URL}options" || exit 0)
 
-if [[ ! "$WEKA_MGMT_INTERFACE" =~ ^[0-9]+$ ]]; then
+if [[ "$WEKA_MGMT_INTERFACE" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]]; then
+    WEKA_MGMT_INTERFACE="$${BASH_REMATCH[1]}"
+else
     echo "Invalid weka-mgmt_interface metadata value: $WEKA_MGMT_INTERFACE (expected non-negative integer)" >&2
     exit 1
 fi
@@ -91,8 +93,9 @@ MOUNT_OPTIONS="${mount_options}"
 # shellcheck disable=SC2034
 MOUNT_ARGS=(-t wekafs)
 if [[ -n "$MOUNT_OPTIONS" ]]; then
-    # shellcheck disable=SC2206
-    MOUNT_ARGS+=($MOUNT_OPTIONS)
+    # shellcheck disable=SC2034
+    IFS=' ' read -r -a MOUNT_OPTS_ARR <<< "$MOUNT_OPTIONS"
+    MOUNT_ARGS+=("$${MOUNT_OPTS_ARR[@]}")
 fi
 
 if [[ "$WEKA_MODE" == "udp" ]] ; then
@@ -112,7 +115,9 @@ elif [[ "$WEKA_MODE" == "dpdk" ]] ; then
     DATA_OPTIONS=()
     # shellcheck disable=SC2066
     for interface in "$${DATA_INTERFACES[@]}" ; do
-        if [[ ! "$interface" =~ ^[0-9]+$ ]]; then
+        if [[ "$interface" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]]; then
+            interface="$${BASH_REMATCH[1]}"
+        else
             echo "Invalid weka-data_interfaces entry: $interface (expected non-negative integer)" >&2
             exit 1
         fi
