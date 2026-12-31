@@ -88,7 +88,7 @@ def test_partitionlines_skip_nodeset_lines_all_empty():
     assert "Nodes=" not in line
 
 
-@pytest.mark.parametrize("version", ["24.11", "25.05", "25.11", "26.05"])
+@pytest.mark.parametrize("version", ["24.11", "25.05", "25.11", "26.05", "26.11"])
 @mock.patch("util.Lookup.slurm_version", new_callable=mock.PropertyMock)
 def test_make_cloud_conf_skip_nodeset_lines(mock_slurm_version, version):
     import re
@@ -269,6 +269,9 @@ def test_conflines(mock_slurm_version, version, cfg, want):
         ("24.11", False),
         ("25.05", False),
         ("25.11", True),
+        ("26.05", True),
+        # Slurm 26.11 removed the option and made replies always asynchronous.
+        ("26.11", False),
     ]
 )
 @mock.patch('util.Lookup.slurm_version', new_callable=mock.PropertyMock)
@@ -369,7 +372,7 @@ def test_conflines_enable_openmetrics(mock_slurm_version, version, expect_featur
         assert "MetricsType=metrics/openmetrics" not in res
 
 
-@pytest.mark.parametrize("version", ["24.11", "25.05", "25.11", "26.05"])
+@pytest.mark.parametrize("version", ["24.11", "25.05", "25.11", "26.05", "26.11"])
 @pytest.mark.parametrize("as_nsdict", [False, True])
 @mock.patch('util.Lookup.slurm_version', new_callable=mock.PropertyMock)
 def test_conflines_job_limits(mock_slurm_version, as_nsdict, version):
@@ -669,6 +672,98 @@ def test_v2605_generator_tpu_vs_cpu(mock_slurm_version, tmp_path):
     topo_by_name = {entry["topology"]: entry for entry in topo_sections}
     assert conf_v2605.TOPOLOGY_TPU_BLOCK in topo_by_name
     assert topo_by_name[conf_v2605.TOPOLOGY_TPU_BLOCK]["block"]["block_sizes"] == [1]
+
+
+@pytest.mark.parametrize(
+    "version,want_v2611",
+    [("26.05", False), ("26.11", True), ("27.05", True)],
+)
+@mock.patch("util.Lookup.slurm_version", new_callable=mock.PropertyMock)
+def test_get_generator_v2611_dispatch(mock_slurm_version, version, want_v2611):
+    import conf_v2605
+    import conf_v2611
+
+    mock_slurm_version.return_value = version
+    gen = conf.get_generator(util.Lookup(TstCfg(install_dir="ukulele")))
+    assert isinstance(gen, conf_v2605.SlurmConfigGeneratorV2605)
+    assert isinstance(gen, conf_v2611.SlurmConfigGeneratorV2611) == want_v2611
+
+
+@mock.patch("util.Lookup.slurm_version", new_callable=mock.PropertyMock)
+def test_v2611_generator_tpu_omits_cli_filter(mock_slurm_version, tmp_path, caplog):
+    import logging
+
+    import conf_v2605
+    import conf_v2611
+    from util import MachineType
+
+    mock_slurm_version.return_value = "26.11"
+
+    part = TstPartition("p_static", partition_nodeset=["v6es"])
+    part.partition_nodeset_dyn = []  # type: ignore[attr-defined]
+    part.partition_feature = None  # type: ignore[attr-defined]
+    part.partition_conf = {}  # type: ignore[attr-defined]
+    lkp = util.Lookup(TstCfg(
+        install_dir="ukulele",
+        output_dir=str(tmp_path),
+        nodeset={
+            "v6es": TstNodeset(
+                "v6es",
+                instance_template="tpl-v6e",
+                node_count_static=4,
+                node_count_dynamic_max=0,
+                accelerator_topology="2x4",
+            )
+        },
+        partitions={"p_static": part},
+    ))
+    lkp.template_info = mock.Mock(return_value=mock.Mock(
+        machine_type=MachineType(
+            name="ct6e-standard-4t", guest_cpus=0, memory_mb=0, accelerators=[]
+        ),
+        gpu=None,
+    ))
+    lkp.template_machine_conf = mock.Mock(return_value=TstMachineConf(  # type: ignore[method-assign]
+        cpus=4, memory=1024, sockets=1, sockets_per_board=1, boards=1,
+        threads_per_core=1, cores_per_socket=4,
+    ))
+
+    gen = conf.get_generator(lkp)
+    assert isinstance(gen, conf_v2611.SlurmConfigGeneratorV2611)
+    conflines = gen.conflines()
+    # Slurm 26.11 has no cli_filter/tpu plugin.
+    assert "CliFilterPlugins" not in conflines
+    assert "GresTypes=tpu" in conflines
+    assert "JobSubmitPlugins=tpu" in conflines
+    # Slurm 26.11 removed enable_async_reply and made replies always asynchronous.
+    assert "enable_async_reply" not in conflines
+    assert "SlurmctldParameters=" in conflines
+
+    # Only "tpu" is dropped; other cli_filter plugins are kept.
+    opts = {"CliFilterPlugins": "lua"}
+    gen._add_tpu_conflines(opts)
+    assert opts["CliFilterPlugins"] == ["lua"]
+    assert opts["JobSubmitPlugins"] == ["tpu"]
+
+    # Node and partition lines are unchanged from 26.05.
+    cloud_conf = gen.make_cloud_conf()
+    assert "Gres=tpu:v6e:4" in cloud_conf
+    assert "Feature=v6e_2x4" in cloud_conf
+    assert f"Topology={conf_v2605.TOPOLOGY_TPU_BLOCK}" in cloud_conf
+
+    # Slurm 26.11 reads tpu.yaml, so tpu.conf.example is not installed.
+    (tmp_path / "tpu.conf.example").write_text("TPUType=v6e\n")
+    with caplog.at_level(logging.WARNING):
+        gen._install_tpu_conf()
+    assert (tmp_path / "tpu.conf.example").exists()
+    assert not (tmp_path / "tpu.conf").exists()
+    # A warning is logged only when tpu.yaml is missing.
+    assert "tpu.yaml not found" in caplog.text
+    caplog.clear()
+    (tmp_path / "tpu.yaml").write_text("")
+    with caplog.at_level(logging.WARNING):
+        gen._install_tpu_conf()
+    assert "tpu.yaml" not in caplog.text
 
 
 @pytest.mark.parametrize("tpl_name", ["htc-slurm.conf.tpl", "long-prolog-slurm.conf.tpl"])

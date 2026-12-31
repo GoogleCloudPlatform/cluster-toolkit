@@ -28,8 +28,21 @@
     set -e
     scontrol show config | grep -E "GresTypes\s*=.*tpu"
     scontrol show config | grep -E "JobSubmitPlugins\s*=.*tpu"
-    scontrol show config | grep -E "CliFilterPlugins\s*=.*tpu"
-    scontrol show config | grep -E "SlurmctldParameters\s*=.*enable_async_reply"
+    # cli_filter/tpu exists only in the Slurm 26.05 TPU patch. Slurm 26.11 handles
+    # --layout natively, and srun fails to start if CliFilterPlugins=tpu is set.
+    # Slurm 26.11 also removed SlurmctldParameters=enable_async_reply and made replies
+    # always asynchronous, so it is expected only below 26.11.
+    slurm_version=$(scontrol show config | awk -F= '/^SLURM_VERSION/ {gsub(/ /, "", $2); print $2}')
+    test -n "${slurm_version}"
+    if [ "$(printf '%s\n' "26.11" "${slurm_version}" | sort -V | head -n 1)" = "26.11" ]; then
+      if scontrol show config | grep -E "CliFilterPlugins\s*=.*tpu"; then
+        echo "CliFilterPlugins=tpu must not be set on Slurm ${slurm_version}" >&2
+        exit 1
+      fi
+    else
+      scontrol show config | grep -E "CliFilterPlugins\s*=.*tpu"
+      scontrol show config | grep -E "SlurmctldParameters\s*=.*enable_async_reply"
+    fi
   args:
     executable: /bin/bash
   changed_when: false

@@ -338,6 +338,10 @@ class SlurmConfigGenerator:
 
 def get_generator(lkp: util.Lookup) -> SlurmConfigGenerator:
     """Factory function to return the correct Slurm config generator version."""
+    if util.slurm_version_gte(lkp.slurm_version, "26.11"):
+        from conf_v2611 import SlurmConfigGeneratorV2611
+        return SlurmConfigGeneratorV2611(lkp)
+
     if util.slurm_version_gte(lkp.slurm_version, "26.05"):
         from conf_v2605 import SlurmConfigGeneratorV2605
         return SlurmConfigGeneratorV2605(lkp)
