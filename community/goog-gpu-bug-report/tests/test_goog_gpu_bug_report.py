@@ -181,6 +181,16 @@ def _create_mft_tarball(
   return hashlib.sha256(archive_path.read_bytes()).hexdigest()
 
 
+def _extract_tar_command(command, **_kwargs):
+  """Extracts a tar -xzf <archive> -C <dest> command for unit tests."""
+  with tarfile.open(command[2], "r:gz") as tar:
+    if hasattr(tarfile, "data_filter"):
+      tar.extractall(path=command[4], filter="data")
+    else:
+      tar.extractall(path=command[4])
+  return 0, "", ""
+
+
 class RunCommandTest(unittest.TestCase):
   """Tests for RunCommand argv-list and shell-string handling."""
 
@@ -235,11 +245,9 @@ class MftStagingAndInstallerTest(unittest.TestCase):
 
       run_calls = []
 
-      def fake_run(command, **_kwargs):
+      def fake_run(command, **kwargs):
         run_calls.append(command)
-        with tarfile.open(command[2], "r:gz") as tar:
-          tar.extractall(path=command[4], filter="data")
-        return 0, "", ""
+        return _extract_tar_command(command, **kwargs)
 
       with (
           mock.patch.object(
@@ -275,11 +283,6 @@ class MftStagingAndInstallerTest(unittest.TestCase):
       def fake_download(_url, dest_path):
         Path(dest_path).write_bytes(source_tgz.read_bytes())
 
-      def fake_run(command, **_kwargs):
-        with tarfile.open(command[2], "r:gz") as tar:
-          tar.extractall(path=command[4], filter="data")
-        return 0, "", ""
-
       with (
           mock.patch.object(
               _CONSTANTS, "MFT_STAGING_PARENT_DIR", staging_parent
@@ -290,7 +293,9 @@ class MftStagingAndInstallerTest(unittest.TestCase):
           mock.patch.object(
               _APP, "DownloadFileFromUrl", side_effect=fake_download
           ),
-          mock.patch.object(_APP, "RunCommand", side_effect=fake_run),
+          mock.patch.object(
+              _APP, "RunCommand", side_effect=_extract_tar_command
+          ),
       ):
         installer_path = _APP.DownloadAndUnpackMft(
             architecture=_APP.Architecture.ARM,
@@ -364,16 +369,13 @@ class MftStagingAndInstallerTest(unittest.TestCase):
       def fake_download(_url, dest_path):
         Path(dest_path).write_bytes(source_tgz.read_bytes())
 
-      def fake_run(command, **_kwargs):
-        with tarfile.open(command[2], "r:gz") as tar:
-          tar.extractall(path=command[4], filter="data")
-        return 0, "", ""
-
       with (
           mock.patch.object(
               _APP, "DownloadFileFromUrl", side_effect=fake_download
           ),
-          mock.patch.object(_APP, "RunCommand", side_effect=fake_run),
+          mock.patch.object(
+              _APP, "RunCommand", side_effect=_extract_tar_command
+          ),
       ):
         installer_path = _APP.DownloadAndUnpackMft(
             architecture=_APP.Architecture.X86,
