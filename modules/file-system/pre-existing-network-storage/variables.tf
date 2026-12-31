@@ -111,12 +111,12 @@ variable "lustre_options" {
   }
 
   validation {
-    condition     = can(regex("^([0-9a-fA-F]{64})?$", try(coalesce(var.lustre_options.client_setup_tool_sha256), "")))
+    condition     = can(regex("^([0-9a-fA-F]{64})?$", var.lustre_options.client_setup_tool_sha256))
     error_message = "lustre_options.client_setup_tool_sha256 must be empty or a 64-character hexadecimal SHA-256 digest."
   }
 
   validation {
-    condition     = !can(regex("[\r\n]", try(coalesce(var.lustre_options.ca_cert_path), "")))
+    condition     = !can(regex("[\r\n]", var.lustre_options.ca_cert_path))
     error_message = "lustre_options.ca_cert_path must not contain newline characters."
   }
 }

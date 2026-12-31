@@ -30,13 +30,17 @@ WEKA_MGMT_INTERFACE=$(curl --fail -s -H "Metadata-Flavor: Google" "$${ATTR_URL}m
 # shellcheck disable=SC1083
 WEKA_OPTIONS=$(curl --fail -s -H "Metadata-Flavor: Google" "$${ATTR_URL}options" || exit 0)
 
-if [[ "$WEKA_MGMT_INTERFACE" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]]; then
-    WEKA_MGMT_INTERFACE="$${BASH_REMATCH[1]}"
-    WEKA_MGMT_INTERFACE=$((10#$WEKA_MGMT_INTERFACE))
-else
-    echo "Invalid weka-mgmt_interface metadata value: $WEKA_MGMT_INTERFACE (expected non-negative integer)" >&2
-    exit 1
-fi
+parse_interface_index () {
+    if [[ "$1" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]]; then
+        local idx="$${BASH_REMATCH[1]}"
+        echo "$((10#$idx))"
+    else
+        echo "Invalid $2: $1 (expected non-negative integer)" >&2
+        return 1
+    fi
+}
+
+WEKA_MGMT_INTERFACE=$(parse_interface_index "$WEKA_MGMT_INTERFACE" "weka-mgmt_interface metadata value")
 
 # shellcheck disable=SC2034
 WEKA_MOUNT_ARGS=()
@@ -73,7 +77,7 @@ else
 fi
 
 # ensure that /etc/hosts contains entry for hostname pointing to primary interface
-MGMT_DEV="$DEVICE_NAME$(( DEVICE_INDEX_BASE + 10#$WEKA_MGMT_INTERFACE ))"
+MGMT_DEV="$DEVICE_NAME$(( DEVICE_INDEX_BASE + WEKA_MGMT_INTERFACE ))"
 NEW_IP=$(ip -4 -o addr show dev "$MGMT_DEV" | head -n 1 | sed -e 's/^.*inet \([0-9\.]\+\)\/.*$/\1/')
 if [ -n "$NEW_IP" ] ; then
     HOSTNAME=$(hostname)
@@ -116,18 +120,12 @@ elif [[ "$WEKA_MODE" == "dpdk" ]] ; then
     DATA_OPTIONS=()
     # shellcheck disable=SC2066
     for interface in "$${DATA_INTERFACES[@]}" ; do
-        if [[ "$interface" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]]; then
-            interface="$${BASH_REMATCH[1]}"
-            interface=$((10#$interface))
-        else
-            echo "Invalid weka-data_interfaces entry: $interface (expected non-negative integer)" >&2
-            exit 1
-        fi
+        interface=$(parse_interface_index "$interface" "weka-data_interfaces entry")
         INTERFACE_IP=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/ip")
         INTERFACE_MASK=$(netmask_to_cidr "$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/subnetmask")")
         INTERFACE_GATEWAY=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/gateway")
 
-        DATA_OPTIONS+=(-o "net=$DEVICE_NAME$((DEVICE_INDEX_BASE + 10#$interface))/$INTERFACE_IP/$INTERFACE_MASK/$INTERFACE_GATEWAY")
+        DATA_OPTIONS+=(-o "net=$DEVICE_NAME$((DEVICE_INDEX_BASE + interface))/$INTERFACE_IP/$INTERFACE_MASK/$INTERFACE_GATEWAY")
     done
 
     MGMT_IP=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$WEKA_MGMT_INTERFACE/ip")

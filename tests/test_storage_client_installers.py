@@ -43,20 +43,26 @@ def _write_executable(path: Path, content: str) -> None:
 
 def _render_tftpl(template_text: str, variables: dict[str, str]) -> str:
     """Minimal Terraform templatefile renderer for simple if/endif and vars."""
-    # Evaluate innermost %{ if <var> == "<val>" ~} ... %{ endif ~} blocks first.
+    # Evaluate innermost %{ if <expr> ~} ... %{ endif ~} blocks first.
     cond_re = re.compile(
-        r"%\{\s*if\s+([a-zA-Z0-9_]+)\s*(==|!=)\s*\"([^\"]*)\"\s*~\}\n?"
+        r"%\{\s*if\s+([^~]+?)\s*~\}\n?"
         r"((?:(?!%\{\s*if\b).)*?)"
         r"%\{\s*endif\s*~\}\n?",
         re.DOTALL,
     )
+    clause_re = re.compile(r'^\s*([a-zA-Z0-9_]+)\s*(==|!=)\s*"([^"]*)"\s*$')
 
     def _eval_cond(match: re.Match[str]) -> str:
-        var_name, op, expected, body = match.groups()
-        actual = variables.get(var_name, "")
-        matched = (actual == expected) if op == "==" else (actual != expected)
-        if not matched:
-            return ""
+        expr, body = match.groups()
+        for clause in expr.split("&&"):
+            clause_match = clause_re.match(clause)
+            if not clause_match:
+                raise ValueError(f"Unsupported template condition: {expr!r}")
+            var_name, op, expected = clause_match.groups()
+            actual = variables.get(var_name, "")
+            matched = (actual == expected) if op == "==" else (actual != expected)
+            if not matched:
+                return ""
         return body
 
     rendered = template_text
@@ -706,7 +712,7 @@ output "mount_playbook" {{
         self.assertIsInstance(mount_plays, list)
         mount_script = mount_plays[0]["tasks"][0]["ansible.builtin.copy"]["content"]
         self.assertIn('WEKA_MOUNT_ARGS=(-o "$WEKA_OPTIONS")', mount_script)
-        self.assertIn('if [[ "$WEKA_MGMT_INTERFACE" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]]; then', mount_script)
+        self.assertIn("parse_interface_index () {", mount_script)
 
     def test_weka_rejects_invalid_inputs(self) -> None:
         invalid_cases = [

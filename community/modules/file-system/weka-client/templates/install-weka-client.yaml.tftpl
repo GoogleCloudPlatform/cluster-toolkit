@@ -46,11 +46,9 @@
 %{ if installer_sha256 != "" ~}
         checksum: "sha256:${installer_sha256}"
 %{ endif ~}
-%{ if installer_protocol == "https" ~}
-%{ if ca_cert_path != "" ~}
+%{ if installer_protocol == "https" && ca_cert_path != "" ~}
       environment:
         SSL_CERT_FILE: ${jsonencode(ca_cert_path)}
-%{ endif ~}
 %{ endif ~}
 
     - name: Run WEKA installation script
