@@ -631,11 +631,14 @@ def _EnsureOutputDirectory(directory: str) -> None:
     raise
   try:
     stat_info = os.fstat(fd)
-    if stat_info.st_uid != os.geteuid():
-      raise ValueError(
-          f"Output directory has unexpected owner (uid={stat_info.st_uid}):"
-          f" {normalized}"
-      )
+    euid = os.geteuid()
+    if stat_info.st_uid != euid:
+      if euid != 0:
+        raise ValueError(
+            f"Output directory has unexpected owner (uid={stat_info.st_uid}):"
+            f" {normalized}"
+        )
+      os.fchown(fd, 0, 0)
     os.fchmod(fd, 0o700)
   finally:
     os.close(fd)

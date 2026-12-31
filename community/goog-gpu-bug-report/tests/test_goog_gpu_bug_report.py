@@ -488,6 +488,22 @@ class OutputDirectoryTest(unittest.TestCase):
           _APP._EnsureOutputDirectory(str(existing))
       self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o755)
 
+  def test_ensure_output_directory_chowns_when_running_as_root(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      existing = Path(tmpdir) / "existing"
+      existing.mkdir(mode=0o755)
+      existing.chmod(0o755)
+      with (
+          mock.patch.object(_APP.os, "geteuid", return_value=0),
+          mock.patch.object(
+              _APP.os, "fstat", return_value=types.SimpleNamespace(st_uid=1000)
+          ),
+          mock.patch.object(_APP.os, "fchown") as mock_fchown,
+      ):
+        _APP._EnsureOutputDirectory(str(existing))
+      mock_fchown.assert_called_once_with(mock.ANY, 0, 0)
+      self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o700)
+
 
 class LauncherAndPodConfigTest(unittest.TestCase):
   """Tests for launcher script and pod manifest mount paths."""
