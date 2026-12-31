@@ -14,6 +14,7 @@
 
 """Tests for blueprint YAML scalar serialization, input validation, and Terraform JSON vars."""
 
+import ast
 import importlib.util
 import json
 import re
@@ -350,6 +351,26 @@ class YamlScalarAndValidatorTests(unittest.TestCase):
         )
 
 
+def _model_field_names(model_name):
+    tree = ast.parse(
+        (WEBSITE_DIR / "ghpcfe" / "models.py").read_text(encoding="utf-8")
+    )
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == model_name:
+            return {
+                stmt.targets[0].id
+                for stmt in node.body
+                if isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+                and isinstance(stmt.value, ast.Call)
+                and isinstance(stmt.value.func, ast.Attribute)
+                and isinstance(stmt.value.func.value, ast.Name)
+                and stmt.value.func.value.id == "models"
+            }
+    raise AssertionError(f"Model {model_name} not found in models.py")
+
+
 class ClusterTemplateRenderingTests(unittest.TestCase):
     """End-to-end rendering of all 5 blueprint templates via ClusterInfo."""
 
@@ -398,15 +419,28 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
             GPU_per_node=1,
             GPU_type="nvidia-tesla-t4",
         )
-        registry = mock.MagicMock()
-        registry.id = 9
-        registry.repo_mode = "REMOTE_REPOSITORY"
-        registry.format = "DOCKER"
-        registry.use_public_repository = False
-        registry.repo_mirror_url = "https://registry.example.com"
-        registry.use_upstream_credentials = True
-        registry.repo_username = "user$(vars.project_id)"
-        registry.repo_password = 'p@ss"word:1'
+        valid_registry_fields = _model_field_names("ContainerRegistry")
+
+        def _validate_registry_save(update_fields=None):
+            if update_fields is not None:
+                unknown = set(update_fields) - valid_registry_fields
+                if unknown:
+                    raise ValueError(
+                        f"Unknown ContainerRegistry update_fields: {sorted(unknown)}"
+                    )
+
+        registry = types.SimpleNamespace(
+            id=9,
+            repo_mode="REMOTE_REPOSITORY",
+            format="DOCKER",
+            use_public_repository=False,
+            repo_mirror_url="https://registry.example.com",
+            use_upstream_credentials=True,
+            repo_username="user$(vars.project_id)",
+            repo_password='p@ss"word:1',
+            status="n",
+            save=mock.Mock(side_effect=_validate_registry_save),
+        )
 
         class _QuerySet(list):
             def exists(self):
@@ -506,9 +540,8 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
                 reg_settings["repo_username"], r"user\$(vars.project_id)"
             )
             self.assertEqual(reg_settings["repo_password"], 'p@ss"word:1')
-            registry.save.assert_called_once_with(
-                update_fields=["status", "cloud_state"]
-            )
+            self.assertEqual(registry.status, "i")
+            registry.save.assert_called_once_with(update_fields=["status"])
             # Partition and CloudSQL render cleanly.
             self.assertEqual(
                 modules["partition_5-nodeset"]["settings"]["reservation_name"],

@@ -275,8 +275,7 @@ class ClusterInfo:
                         f"Cluster {self.cluster.id} registry {registry.id}: {error}"
                     )
             registry.status = "i"
-            registry.cloud_state = "nm"
-            registry.save(update_fields=["status", "cloud_state"])
+            registry.save(update_fields=["status"])
 
             context = {
                 "registry_id": f"registry_{registry.id}",
