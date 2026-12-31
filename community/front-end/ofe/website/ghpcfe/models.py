@@ -164,6 +164,7 @@ class User(AbstractUser):
             models.UniqueConstraint(
                 Lower("email"),
                 name="ghpcfe_user_email_ci_unique",
+                condition=~models.Q(email=""),
             ),
         ]
     QUOTA_TYPE = (

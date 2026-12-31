@@ -293,6 +293,7 @@ class UserModelEmailConstraintTests(unittest.TestCase):
         constraints_src = ast.unparse(meta_assigns["constraints"]).replace("'", '"')
         self.assertIn('UniqueConstraint(Lower("email")', constraints_src)
         self.assertIn('name="ghpcfe_user_email_ci_unique"', constraints_src)
+        self.assertIn('condition=~models.Q(email="")', constraints_src)
 
     def test_user_admin_uses_admin_change_form_and_add_fieldsets_email(self):
         _, assigns = _find_class_assigns(ADMIN_PATH, "UserAdmin")
