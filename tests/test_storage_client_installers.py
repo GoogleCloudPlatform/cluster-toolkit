@@ -31,6 +31,7 @@ DDN_MODULE_DIR = REPO_ROOT / "modules/file-system/pre-existing-network-storage"
 DDN_TEMPLATE = DDN_MODULE_DIR / "templates/ddn_exascaler_luster_client_install.tftpl"
 WEKA_MODULE_DIR = REPO_ROOT / "community/modules/file-system/weka-client"
 WEKA_TEMPLATE = WEKA_MODULE_DIR / "templates/install-weka-client.yaml.tftpl"
+WEKA_MOUNT_TEMPLATE = WEKA_MODULE_DIR / "templates/mount-weka.sh.tftpl"
 TERRAFORM_BIN = shutil.which("terraform")
 SAMPLE_SHA256 = "a" * 64
 
@@ -335,6 +336,221 @@ class WekaClientInstallTemplateTests(unittest.TestCase):
         self.assertNotIn("validate_certs", get_url)
         self.assertNotIn("environment", download_task)
 
+    def test_weka_version_assert_and_command_argv(self) -> None:
+        plays = self._render_and_parse()
+        tasks = plays[0]["tasks"]
+        block_task = self._find_install_block(plays)
+        run_task = next(
+            t for t in block_task["block"] if t.get("name") == "Run WEKA installation script"
+        )
+        self.assertIn("ansible.builtin.command", run_task)
+        self.assertNotIn("ansible.builtin.shell", run_task)
+        self.assertEqual(
+            run_task["ansible.builtin.command"]["argv"],
+            ["{{ install_script.path }}"],
+        )
+
+        assert_task = next(
+            t for t in tasks if t.get("name") == "Validate WEKA version format"
+        )
+        that_clauses = assert_task["ansible.builtin.assert"]["that"]
+        match_clause = next(c for c in that_clauses if "match(" in c)
+        pattern_match = re.search(r"match\('([^']+)'\)", match_clause)
+        self.assertIsNotNone(pattern_match)
+        version_re = re.compile(pattern_match.group(1))
+        for valid in ("4.4.1", "4", "4.2.10.1"):
+            self.assertIsNotNone(version_re.match(valid))
+        for invalid in ("", "4.4.1;id", "4.4.1\n", "v4.4.1", "4.4..1"):
+            self.assertIsNone(version_re.match(invalid))
+
+        expected_argv = {
+            "Download user-defined WEKA version": ["weka", "version", "get", "{{ weka_version }}"],
+            "Set user-defined WEKA version": ["weka", "version", "set", "{{ weka_version }}"],
+            "Prepare WEKA version": ["weka", "version", "prepare", "{{ weka_version }}"],
+        }
+        for name, argv in expected_argv.items():
+            task = next(t for t in tasks if t.get("name") == name)
+            self.assertIn("ansible.builtin.command", task)
+            self.assertNotIn("ansible.builtin.shell", task)
+            self.assertEqual(task["ansible.builtin.command"]["argv"], argv)
+
+
+class WekaMountScriptTests(unittest.TestCase):
+    """Hermetic /bin/bash tests for mount-weka.sh.tftpl."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmpdir.name)
+        self.mock_bin = self.tmp / "mock-bin"
+        self.mock_bin.mkdir()
+        self.sys_net = self.tmp / "sys_net"
+        self.sys_net.mkdir()
+        (self.sys_net / "eth0").write_text("", encoding="utf-8")
+        self.hosts_file = self.tmp / "hosts"
+        self.hosts_file.write_text("127.0.0.1 localhost\n10.0.0.1 testhost\n", encoding="utf-8")
+        self.mount_log = self.tmp / "mount.log"
+        self.metadata_map = self.tmp / "metadata.json"
+
+        _write_executable(
+            self.mock_bin / "curl",
+            """#!/usr/bin/env python3
+import json, os, sys
+url = sys.argv[-1]
+data = json.loads(open(os.environ["MOCK_METADATA_JSON"], encoding="utf-8").read())
+for suffix, value in data.items():
+    if url.endswith(suffix):
+        if value is None:
+            sys.exit(22)
+        sys.stdout.write(value)
+        sys.exit(0)
+sys.exit(22)
+""",
+        )
+        _write_executable(
+            self.mock_bin / "ip",
+            "#!/bin/sh\necho '2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0'\n",
+        )
+        _write_executable(self.mock_bin / "hostname", "#!/bin/sh\necho testhost\n")
+        _write_executable(self.mock_bin / "service", "#!/bin/sh\nexit 0\n")
+        _write_executable(
+            self.mock_bin / "mount",
+            '#!/bin/sh\nfor arg in "$@"; do printf "%s\\0" "$arg" >>"$MOCK_MOUNT_LOG"; done\nprintf "\\n" >>"$MOCK_MOUNT_LOG"\n',
+        )
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def _run_mount_script(
+        self,
+        metadata: dict[str, str | None],
+        *,
+        mount_options: str = "",
+    ) -> subprocess.CompletedProcess[str]:
+        self.metadata_map.write_text(json.dumps(metadata), encoding="utf-8")
+        raw = WEKA_MOUNT_TEMPLATE.read_text(encoding="utf-8")
+        # Render Terraform template expressions and unescape $$ -> $.
+        rendered = _render_tftpl(
+            raw,
+            {
+                "server_ip": "10.0.0.3",
+                "remote_mount": "default",
+                "local_mount": str(self.tmp / "mnt"),
+                "mount_options": mount_options,
+            },
+        ).replace("$$", "$")
+        sandboxed = rendered.replace("/sys/class/net", str(self.sys_net)).replace(
+            "/etc/hosts", str(self.hosts_file)
+        )
+        script_path = self.tmp / "mount-weka.sh"
+        script_path.write_text(sandboxed, encoding="utf-8")
+
+        env = os.environ.copy()
+        env["PATH"] = f"{self.mock_bin}:{env.get('PATH', '')}"
+        env["MOCK_METADATA_JSON"] = str(self.metadata_map)
+        env["MOCK_MOUNT_LOG"] = str(self.mount_log)
+        return subprocess.run(
+            ["/bin/bash", str(script_path)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _read_mount_argv(self) -> list[str]:
+        raw = self.mount_log.read_bytes().strip(b"\n")
+        return [a.decode("utf-8") for a in raw.split(b"\x00") if a]
+
+    def test_udp_mount_passes_options_as_single_argv_entry(self) -> None:
+        res = self._run_mount_script(
+            {
+                "/attributes/weka-mode": "udp",
+                "/attributes/weka-mgmt_interface": "0",
+                "/attributes/weka-data_interfaces": None,
+                "/attributes/weka-options": "num_cores=4,tag=a *",
+            }
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        argv = self._read_mount_argv()
+        self.assertEqual(
+            argv,
+            [
+                "-t",
+                "wekafs",
+                "-o",
+                "net=udp",
+                "-o",
+                "num_cores=4,tag=a *",
+                "10.0.0.3/default",
+                str(self.tmp / "mnt"),
+            ],
+        )
+
+    def test_dpdk_mount_builds_net_options_array(self) -> None:
+        res = self._run_mount_script(
+            {
+                "/attributes/weka-mode": "dpdk",
+                "/attributes/weka-mgmt_interface": "0",
+                "/attributes/weka-data_interfaces": "1,2",
+                "/attributes/weka-options": "num_cores=4",
+                "/network-interfaces/0/ip": "10.0.0.5",
+                "/network-interfaces/1/ip": "10.1.0.5",
+                "/network-interfaces/1/subnetmask": "255.255.255.0",
+                "/network-interfaces/1/gateway": "10.1.0.1",
+                "/network-interfaces/2/ip": "10.2.0.5",
+                "/network-interfaces/2/subnetmask": "255.255.0.0",
+                "/network-interfaces/2/gateway": "10.2.0.1",
+            }
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        argv = self._read_mount_argv()
+        self.assertIn("mgmt_ip=10.0.0.5", argv)
+        self.assertIn("net=eth1/10.1.0.5/24/10.1.0.1", argv)
+        self.assertIn("net=eth2/10.2.0.5/16/10.2.0.1", argv)
+        self.assertIn("num_cores=4", argv)
+
+    def test_rejects_non_numeric_mgmt_interface(self) -> None:
+        marker = self.tmp / "mgmt_marker"
+        res = self._run_mount_script(
+            {
+                "/attributes/weka-mode": "udp",
+                "/attributes/weka-mgmt_interface": f"a[$(touch {marker})]",
+                "/attributes/weka-data_interfaces": None,
+                "/attributes/weka-options": None,
+            }
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.mount_log.exists())
+
+    def test_rejects_non_numeric_data_interface(self) -> None:
+        marker = self.tmp / "data_marker"
+        res = self._run_mount_script(
+            {
+                "/attributes/weka-mode": "dpdk",
+                "/attributes/weka-mgmt_interface": "0",
+                "/attributes/weka-data_interfaces": f"1,a[$(touch {marker})]",
+                "/attributes/weka-options": None,
+                "/network-interfaces/1/ip": "10.1.0.5",
+                "/network-interfaces/1/subnetmask": "255.255.255.0",
+                "/network-interfaces/1/gateway": "10.1.0.1",
+            }
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.mount_log.exists())
+
+    def test_rejects_empty_data_interfaces_in_dpdk_mode(self) -> None:
+        res = self._run_mount_script(
+            {
+                "/attributes/weka-mode": "dpdk",
+                "/attributes/weka-mgmt_interface": "0",
+                "/attributes/weka-data_interfaces": "",
+                "/attributes/weka-options": None,
+            }
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(self.mount_log.exists())
+
 
 @unittest.skipUnless(TERRAFORM_BIN, "terraform binary not found on PATH")
 class TerraformModuleRenderingAndValidationTests(unittest.TestCase):
@@ -459,10 +675,14 @@ module "weka" {{
 output "playbook" {{
   value = module.weka.client_install_runner.content
 }}
+output "mount_playbook" {{
+  value = module.weka.mount_runner.content
+}}
 """
         res = self._run_tf(tf, apply=True)
         self.assertEqual(res.returncode, 0, msg=res.stderr)
-        playbook_text = json.loads(res.stdout)["playbook"]["value"]
+        outputs = json.loads(res.stdout)
+        playbook_text = outputs["playbook"]["value"]
         plays = yaml.safe_load(playbook_text)
         block_task = next(t for t in plays[0]["tasks"] if "block" in t)
         download_task = next(
@@ -480,6 +700,11 @@ output "playbook" {{
             download_task["environment"]["SSL_CERT_FILE"],
             "/etc/ssl/weka.pem",
         )
+        mount_plays = yaml.safe_load(outputs["mount_playbook"]["value"])
+        self.assertIsInstance(mount_plays, list)
+        mount_script = mount_plays[0]["tasks"][0]["ansible.builtin.copy"]["content"]
+        self.assertIn('WEKA_MOUNT_ARGS=(-o "$WEKA_OPTIONS")', mount_script)
+        self.assertIn('[[ ! "$WEKA_MGMT_INTERFACE" =~ ^[0-9]+$ ]]', mount_script)
 
     def test_weka_rejects_invalid_inputs(self) -> None:
         invalid_cases = [
