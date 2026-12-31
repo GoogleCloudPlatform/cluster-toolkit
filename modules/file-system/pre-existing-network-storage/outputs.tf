@@ -64,7 +64,7 @@ locals {
   fs_type = strcontains(var.fs_type, "lustre") ? "lustre" : var.fs_type
 
   # Client Install
-  ddn_lustre_installer_protocol       = coalesce(try(var.lustre_options.installer_protocol, "https"), "https")
+  ddn_lustre_installer_protocol       = var.lustre_options.installer_protocol
   ddn_lustre_client_setup_tool_sha256 = lower(try(coalesce(var.lustre_options.client_setup_tool_sha256), ""))
   ddn_lustre_ca_cert_path             = replace(try(coalesce(var.lustre_options.ca_cert_path), ""), "'", "'\\''")
 

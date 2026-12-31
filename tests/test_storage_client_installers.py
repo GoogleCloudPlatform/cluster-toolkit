@@ -107,16 +107,16 @@ class DDNExascalerClientInstallScriptTests(unittest.TestCase):
         self._tmpdir.cleanup()
 
     def _install_curl_mock(self, *, fail: bool) -> None:
+        log_argv = (
+            'for arg in "$@"; do printf "%s\\0" "$arg" >>"$MOCK_CURL_LOG"; done\n'
+            'printf "\\n" >>"$MOCK_CURL_LOG"\n'
+        )
         if fail:
-            body = (
-                "#!/bin/sh\n"
-                'printf "%s\\n" "$*" >>"$MOCK_CURL_LOG"\n'
-                "exit 22\n"
-            )
+            body = f"#!/bin/sh\n{log_argv}exit 22\n"
         else:
             body = (
                 "#!/bin/sh\n"
-                'printf "%s\\n" "$*" >>"$MOCK_CURL_LOG"\n'
+                f"{log_argv}"
                 'out=""\n'
                 'prev=""\n'
                 'for arg in "$@"; do\n'
@@ -126,6 +126,16 @@ class DDNExascalerClientInstallScriptTests(unittest.TestCase):
                 'cp "$MOCK_PAYLOAD" "$out"\n'
             )
         _write_executable(self.mock_bin / "curl", body)
+
+    def _read_curl_invocations(self) -> list[list[str]]:
+        raw = self.curl_log.read_bytes()
+        invocations = []
+        for record in raw.split(b"\n"):
+            if not record:
+                continue
+            args = [a.decode("utf-8") for a in record.split(b"\x00") if a]
+            invocations.append(args)
+        return invocations
 
     def _run_rendered_script(
         self,
@@ -180,22 +190,25 @@ class DDNExascalerClientInstallScriptTests(unittest.TestCase):
             conf["MountConfig"]["PackageSource"],
             "https://10.0.0.10/client-packages",
         )
-        curl_args = self.curl_log.read_text(encoding="utf-8")
-        self.assertIn("--proto =https", curl_args)
-        self.assertIn("--proto-redir =https", curl_args)
-        self.assertIn("--tlsv1.2", curl_args)
-        self.assertIn("https://10.0.0.10/client-setup-tool", curl_args)
+        curl_argv = self._read_curl_invocations()[0]
+        self.assertIn("--proto", curl_argv)
+        self.assertEqual(curl_argv[curl_argv.index("--proto") + 1], "=https")
+        self.assertIn("--proto-redir", curl_argv)
+        self.assertEqual(curl_argv[curl_argv.index("--proto-redir") + 1], "=https")
+        self.assertIn("--tlsv1.2", curl_argv)
+        self.assertIn("https://10.0.0.10/client-setup-tool", curl_argv)
         self.assertTrue((self.sbin_dir / "esc-client").exists())
         esc_calls = self.esc_log.read_text(encoding="utf-8")
         self.assertIn("auto setup --config", esc_calls)
         self.assertIn("unmount -m /scratch", esc_calls)
 
     def test_https_with_custom_ca_cert_path_and_single_quotes(self) -> None:
-        ca_path = "/etc/ssl/certs/org's ca.pem"
+        ca_path = "/etc/ssl/certs/org's $(id) ca.pem"
         res = self._run_rendered_script(ca_cert_path=ca_path)
         self.assertEqual(res.returncode, 0, msg=res.stderr)
-        curl_args = self.curl_log.read_text(encoding="utf-8")
-        self.assertIn(f"--cacert {ca_path}", curl_args)
+        curl_argv = self._read_curl_invocations()[0]
+        idx = curl_argv.index("--cacert")
+        self.assertEqual(curl_argv[idx + 1], ca_path)
 
     def test_sha256_verification_succeeds_on_matching_digest(self) -> None:
         res = self._run_rendered_script(client_setup_tool_sha256=self.payload_sha256)
@@ -215,7 +228,8 @@ class DDNExascalerClientInstallScriptTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertFalse((self.sbin_dir / "esc-client").exists())
         self.assertFalse(self.esc_log.exists())
-        self.assertEqual(len(self.curl_log.read_text(encoding="utf-8").splitlines()), 10)
+        self.assertEqual(len(self._read_curl_invocations()), 10)
+        self.assertIn("lustre_options.ca_cert_path", res.stderr)
 
     def test_http_protocol_opt_in_omits_https_proto_flags(self) -> None:
         res = self._run_rendered_script(installer_protocol="http")
@@ -225,10 +239,10 @@ class DDNExascalerClientInstallScriptTests(unittest.TestCase):
             conf["MountConfig"]["PackageSource"],
             "http://10.0.0.10/client-packages",
         )
-        curl_args = self.curl_log.read_text(encoding="utf-8")
-        self.assertIn("http://10.0.0.10/client-setup-tool", curl_args)
-        self.assertNotIn("--proto", curl_args)
-        self.assertNotIn("--cacert", curl_args)
+        curl_argv = self._read_curl_invocations()[0]
+        self.assertIn("http://10.0.0.10/client-setup-tool", curl_argv)
+        self.assertNotIn("--proto", curl_argv)
+        self.assertNotIn("--cacert", curl_argv)
 
     def test_skips_when_lustre_already_in_proc_filesystems(self) -> None:
         self.proc_fs.write_text("nodev\tsysfs\nlustre\n", encoding="utf-8")
@@ -278,6 +292,7 @@ class WekaClientInstallTemplateTests(unittest.TestCase):
         get_url = download_task["ansible.builtin.get_url"]
         self.assertEqual(get_url["url"], "https://10.0.0.3:14000/dist/v1/install")
         self.assertIs(get_url["validate_certs"], True)
+        self.assertIs(get_url["force"], True)
         self.assertNotIn("checksum", get_url)
         self.assertNotIn("ca_path", get_url)
         self.assertNotIn("environment", download_task)
@@ -286,7 +301,10 @@ class WekaClientInstallTemplateTests(unittest.TestCase):
         self.assertEqual(len(always_tasks), 1)
         cleanup = always_tasks[0]
         self.assertEqual(cleanup["ansible.builtin.file"]["state"], "absent")
-        self.assertEqual(cleanup["when"], "install_script.path is defined")
+        self.assertEqual(
+            cleanup["when"],
+            "install_script is defined and install_script.path is defined",
+        )
 
     def test_https_with_sha256_and_custom_ca(self) -> None:
         ca_path = '/etc/ssl/certs/weka "ca".pem'
@@ -408,6 +426,7 @@ output "script" {{
 
     def test_ddn_rejects_invalid_inputs(self) -> None:
         invalid_cases = [
+            'installer_protocol = ""',
             'installer_protocol = "ftp"',
             'client_setup_tool_sha256 = "not-a-sha"',
             'ca_cert_path = "/tmp/ca.pem\\nrm -rf /"',
@@ -464,6 +483,7 @@ output "playbook" {{
 
     def test_weka_rejects_invalid_inputs(self) -> None:
         invalid_cases = [
+            'installer_protocol = ""',
             'installer_protocol = "ftp"',
             'installer_sha256 = "short"',
             'ca_cert_path = "/tmp/ca.pem\\necho bad"',

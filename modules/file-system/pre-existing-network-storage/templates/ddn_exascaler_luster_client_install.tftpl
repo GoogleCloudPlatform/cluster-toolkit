@@ -40,7 +40,7 @@ cat >/etc/esc-client.conf<<EOF
 EOF
 
 tmp_tool=$(mktemp /tmp/esc-client.XXXXXX)
-trap 'rm -f "$tmp_tool"' EXIT
+trap 'rm -f "$tmp_tool"' EXIT INT TERM
 
 set -- -fsSL
 %{ if installer_protocol == "https" ~}
@@ -61,6 +61,9 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
 done
 if [ "$downloaded" -ne 1 ]; then
   echo "ERROR: Failed to download client-setup-tool from ${installer_protocol}://${server_ip}/client-setup-tool" >&2
+%{ if installer_protocol == "https" ~}
+  echo "Hint: If the server uses a private CA, set lustre_options.ca_cert_path; for HTTP-only backends, set lustre_options.installer_protocol = \"http\"." >&2
+%{ endif ~}
   exit 1
 fi
 

@@ -39,6 +39,7 @@
         url: ${installer_protocol}://${server_ip}:14000/dist/v1/install
         dest: "{{ install_script.path }}"
         mode: "0700"
+        force: true
 %{ if installer_protocol == "https" ~}
         validate_certs: true
 %{ endif ~}
@@ -62,7 +63,7 @@
       ansible.builtin.file:
         path: "{{ install_script.path }}"
         state: absent
-      when: install_script.path is defined
+      when: install_script is defined and install_script.path is defined
 
   - name: Read metadata network_storage information
     ansible.builtin.uri:

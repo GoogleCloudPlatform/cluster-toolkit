@@ -106,7 +106,7 @@ variable "lustre_options" {
   nullable = false
 
   validation {
-    condition     = contains(["https", "http"], coalesce(try(var.lustre_options.installer_protocol, "https"), "https"))
+    condition     = contains(["https", "http"], var.lustre_options.installer_protocol)
     error_message = "lustre_options.installer_protocol must be either \"https\" or \"http\"."
   }
 
