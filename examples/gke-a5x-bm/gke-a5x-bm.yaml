@@ -67,8 +67,9 @@ vars:
   ignore_node_count_changes: true
   k8s_service_account_name: workload-identity-k8s-sa
   accelerator_type: nvidia-vr200
-  # GKE version for the cluster and A5X nodes. A5X needs 1.37.3-gke.1247000 or
-  # later: its COS image has the NVIDIA 620.70.10 driver and IMEX for VR200.
+  # GKE version for the cluster and A5X nodes. A5X needs 1.37.4-gke.1361000 or
+  # later: its COS image includes the NVIDIA driver, IMEX for VR200, and
+  # GPUDirect Storage (/dev/nvidia-fs*) support for unprivileged GPU pods.
   version_prefix:
   # GKE release channel. New 1.37 patches for A5X land in RAPID before REGULAR.
   release_channel: RAPID
@@ -81,6 +82,12 @@ vars:
   # workloads that span NVLink domains (racks).
   # false: eth0 only, in the cluster VPC.
   enable_dranet: true
+
+  # true (default): enable GPUDirect Storage (GDS) on A5X nodes via the
+  # cloud.google.com/gke-gpudirect-storage=true label (installs nvidia_fs and
+  # exposes /dev/nvidia-fs* to GPU pods for remote/RDMA storage).
+  # false: do not install nvidia_fs.
+  enable_gds: true
 
   kueue_configuration_path: $(ghpc_stage("./kueue-configuration.yaml.tftpl"))
   nvidia_dra_driver_path: $(ghpc_stage("./nvidia-dra-driver.yaml.tftpl"))
@@ -251,6 +258,7 @@ deployment_groups:
       kubernetes_labels:
         lustre.csi.storage.gke.io/multi-nic: '$(vars.enable_dranet ? "true" : "false")'
         cloud.google.com/gke-networking-dra-driver: '$(vars.enable_dranet ? "true" : "false")'
+        cloud.google.com/gke-gpudirect-storage: '$(vars.enable_gds ? "true" : "false")'
 
       reservation_affinity:
         consume_reservation_type: SPECIFIC_RESERVATION

@@ -11,6 +11,7 @@ The blueprint creates:
 * A5X nodes on the standard GKE COS image (`COS_CONTAINERD`); GKE installs the NVIDIA driver and IMEX.
 * The NVIDIA DRA driver (ComputeDomains for multi-node NVLink) with its pod quota, JobSet and Kueue.
 * RDMA (`enable_dranet: true`, the default): the GKE accelerator network profile and GKE-managed DRANET for the 8 ConnectX-9 RDMA NICs, plus asapd-lite, l3d-lite and the `all-mrdma` ResourceClaimTemplate. See [RDMA](#rdma).
+* GPUDirect Storage (`enable_gds: true`, the default): enables `nvidia_fs` and exposes `/dev/nvidia-fs*` devices to GPU pods for remote/RDMA storage. See [GPUDirect Storage](#gpudirect-storage).
 * Cloud Storage buckets mounted through GCS FUSE, and the matching persistent volumes.
 * Two job templates: `nvidia-smi` on each node, and a fio storage benchmark.
 
@@ -27,16 +28,16 @@ The blueprint creates:
 3. Tools required: `gcloud`, `kubectl` and Terraform (version 1.12.2 or later). To build Cluster Toolkit from the repository instead of using the release bundle, you also need Go (version 1.26.11 or later) and `make`. [Cloud Shell](https://docs.cloud.google.com/shell/docs/launching-cloud-shell) has all of them; for another environment, see [install dependencies](https://docs.cloud.google.com/cluster-toolkit/docs/setup/install-dependencies).
 4. From your account team:
    * allowlisting for the A5X machine type, and an A5X reservation;
-   * access to a GKE version that supports A5X: 1.37.3-gke.1247000 or later.
+   * access to a GKE version that supports A5X: 1.37.4-gke.1361000 or later.
 
 ## Get Cluster Toolkit
 
-Download a Cluster Toolkit release bundle that includes this version of the blueprint (standard GKE image, RDMA): the first release after v1.110.0. Releases v1.109.0 and v1.110.0 include the earlier custom-image version.
+Download a Cluster Toolkit release bundle that includes this version of the blueprint (standard GKE image, RDMA, GPUDirect Storage): v1.112.0 or later. Release v1.111.0 omits `enable_gds`, and releases v1.109.0 and v1.110.0 use the earlier custom-image version.
 
 ```bash
 OS=linux        # or mac
 ARCH=amd64      # or arm64
-VERSION=<release_version>   # a release after v1.110.0
+VERSION=v1.112.0   # a release after v1.111.0
 curl -LO https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/download/${VERSION}/gcluster_bundle_${OS}_${ARCH}.tgz
 mkdir -p cluster-toolkit
 tar -xzf gcluster_bundle_${OS}_${ARCH}.tgz -C cluster-toolkit
@@ -88,8 +89,9 @@ make
       reservation_project_id: PROJECT_ID # owner project if the reservation is shared
       pin_to_subblocks: true             # gcluster picks free sub-blocks and saves them below
       reservation_subblocks: {}          # sub-block map; leave empty on the first deploy
-      version_prefix: "GKE_VERSION"      # RAPID version, 1.37.3-gke.1247000 or later
+      version_prefix: "GKE_VERSION"      # RAPID version, 1.37.4-gke.1361000 or later
       enable_dranet: true                # RDMA over the 8 ConnectX-9 NICs (see RDMA); false: eth0 only
+      enable_gds: true                   # GPUDirect Storage (/dev/nvidia-fs*); false: disabled
     ```
 
 3. Deploy:
@@ -130,7 +132,7 @@ Save these sub-blocks for module "a5x-pool" to examples/gke-a5x-bm/gke-a5x-bm-de
 
 Set these in `vars` in `gke-a5x-bm.yaml`, or override them in the deployment file.
 
-* `version_prefix`: the GKE version for the cluster and A5X nodes. It must be a version offered in the RAPID channel, 1.37.3-gke.1247000 or later: its COS image has the NVIDIA 620.70.10 driver and IMEX for VR200.
+* `version_prefix`: the GKE version for the cluster and A5X nodes. It must be a version offered in the RAPID channel, 1.37.4-gke.1361000 or later: its COS image has the NVIDIA driver, IMEX for VR200, and GPUDirect Storage support.
 * `gpu_driver_version` (default `LATEST`): the NVIDIA driver that GKE installs on the A5X nodes (`LATEST` or `DEFAULT`).
 * `release_channel` (default `RAPID`): the cluster's release channel. New GKE 1.37 patches for A5X reach RAPID first.
 * `ignore_node_count_changes` (default `true`): keeps A5X node pool size changes made outside Terraform (for example with `gcloud` or an autoscaling controller). Changing `static_node_count` still resizes the node pool. Set `false` to reset the size to `static_node_count` on every deploy.
@@ -147,6 +149,13 @@ With `enable_dranet: true` (the default), the A5X node pools get the GKE acceler
 
 RDMA workloads claim `all-mrdma` in `resourceClaims`; see the [RDMA NCCL tests](#rdma-tests). Inside one NVLink domain (rack), NCCL sends traffic between nodes over multi-node NVLink; between NVLink domains, it uses RDMA. Set `enable_dranet: false` for `eth0` only, for example if your project has no RDMA network profile; workloads then stay within one rack.
 
+### GPUDirect Storage
+
+With `enable_gds: true` (the default), `a5x-pool` sets the `cloud.google.com/gke-gpudirect-storage=true` node label so GKE installs the `nvidia_fs` kernel module and mounts `/dev/nvidia-fs*` into unprivileged GPU pods (`1.37.4-gke.1361000` or later). GPUDirect Storage on A5X applies to remote/RDMA storage rather than the 4 local ephemeral SSDs (`local_ssd_count_ephemeral_storage: 4`).
+
+> [!NOTE]
+> Changing `enable_gds` on an existing node pool updates the node label in place, but `nvidia_fs` installation runs only when nodes are created. Recreate the node pool nodes if you toggle `enable_gds` after initial deployment.
+
 ### Day-2 node pool labels
 
 The blueprint un-ignores node pool labels (`"-node_config[0].labels"` under `reconfigure_ignores`), allowing Day-2 label updates defined in `kubernetes_labels` to take effect in-place on the next `gcluster deploy`.
@@ -156,7 +165,7 @@ The blueprint un-ignores node pool labels (`"-node_config[0].labels"` under `rec
 
 ## Upgrade from the custom node image
 
-Earlier versions of this blueprint used a custom node image (`CUSTOM_CONTAINERD`) with the NVIDIA driver preloaded, and installed the driver with a DaemonSet. A5X node pools on the custom image can't be converted in place to the standard GKE image (`COS_CONTAINERD`), so the A5X nodes must be recreated, on GKE 1.37.3-gke.1247000 or later.
+Earlier versions of this blueprint used a custom node image (`CUSTOM_CONTAINERD`) with the NVIDIA driver preloaded, and installed the driver with a DaemonSet. A5X node pools on the custom image can't be converted in place to the standard GKE image (`COS_CONTAINERD`), so the A5X nodes must be recreated, on GKE 1.37.4-gke.1361000 or later.
 
 > [!WARNING]
 > Recreating A5X nodes erases their Local SSD. Copy checkpoints and data you need to Cloud Storage first.
@@ -166,7 +175,7 @@ Running `./gcluster deploy` with this version of the blueprint on an existing cu
 Use one of these paths instead:
 
 * **New deployment:** create a cluster with this version of the blueprint and a new `deployment_name`, as in [Create the cluster](#create-the-cluster). Make sure the firmware and driver maintenance for GKE 1.37 has finished on your A5X racks first. If the new cluster uses the same racks as the old one, free them first: back up your data, then destroy the old deployment with the Cluster Toolkit version that created it.
-* **Existing cluster:** upgrade it with the manual steps from your account team (GKE control plane upgrade to 1.37.3-gke.1247000 or later, then A5X node pool recreation on `COS_CONTAINERD`). After a manual upgrade, don't run `./gcluster deploy` for that deployment from the earlier Cluster Toolkit version: it would try to change the cluster back to the earlier configuration.
+* **Existing cluster:** upgrade it with the manual steps from your account team (GKE control plane upgrade to 1.37.4-gke.1361000 or later, then A5X node pool recreation on `COS_CONTAINERD`). After a manual upgrade, don't run `./gcluster deploy` for that deployment from the earlier Cluster Toolkit version: it would try to change the cluster back to the earlier configuration.
 
 ## Verify the cluster
 
@@ -247,6 +256,15 @@ Use one of these paths instead:
     ```
 
     One `asapd-lite` and one `l3d-lite` pod per A5X node are `Running`, each `asapd-lite` pod registers 8 RDMA interfaces, the `all-mrdma` template and the `mrdma.google.com` device class exist, and the GKE networking DRA driver has one pod ready per A5X node.
+
+9. With `enable_gds: true`, GPUDirect Storage (`/dev/nvidia-fs*`) is exposed to unprivileged GPU pods:
+
+    ```bash
+    kubectl get nodes -l cloud.google.com/gke-gpudirect-storage=true
+    kubectl logs -n kube-system -l k8s-app=nvidia-gpu-device-plugin -c nvidia-gpu-device-plugin --max-log-requests=100 --tail=-1 --prefix | grep -i "nvidia-fs"
+    ```
+
+    The A5X nodes carry the `cloud.google.com/gke-gpudirect-storage=true` label and the device plugin logs show `/dev/nvidia-fs0`..`/dev/nvidia-fs15` discovered.
 
 ## Run NCCL tests
 
@@ -379,3 +397,5 @@ To avoid recurring charges for the resources, clean up the resources that are pr
 cd cluster-toolkit
 ./gcluster destroy DEPLOYMENT_NAME
 ```
+
+The `training` and `checkpoint` Cloud Storage buckets (`training-DEPLOYMENT_NAME-*` and `checkpoint-DEPLOYMENT_NAME-*`) have `force_destroy: false` to prevent accidental data loss. If you ran `storage-fio-job` or wrote data to either bucket, empty those data buckets (for example with `gcloud storage rm -r 'gs://DATA_BUCKET_NAME/*'`, not the Terraform state `BUCKET_NAME`) before running `./gcluster destroy`. If the workload policy fails to delete on the first attempt (`resourceInUseByAnotherResource`) while GKE finishes removing the node pool's instance group manager, wait a few seconds and re-run `./gcluster destroy DEPLOYMENT_NAME`.
