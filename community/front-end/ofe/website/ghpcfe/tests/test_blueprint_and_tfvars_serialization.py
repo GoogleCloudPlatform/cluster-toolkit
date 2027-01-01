@@ -462,7 +462,7 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
 
     def _make_cluster(self, tmpdir):
         shared_export = types.SimpleNamespace(
-            export_name="/home", server_name="10.0.0.1"
+            export_name="/home", server_name=None
         )
         lustre_export = types.SimpleNamespace(
             export_name="lustrefs", server_name="10.0.0.10@tcp:10.0.0.11@tcp"
@@ -504,6 +504,17 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
             additional_disk_auto_delete=True,
             GPU_per_node=1,
             GPU_type="nvidia-tesla-t4",
+        )
+        part_imported = types.SimpleNamespace(
+            **{
+                **part.__dict__,
+                "id": 6,
+                "name": "comp-b",
+                "reservation_name": "",
+                "image": types.SimpleNamespace(
+                    family="imported-img", source_image_family="Imported"
+                ),
+            }
         )
         valid_registry_fields = _model_field_names("ContainerRegistry")
 
@@ -565,7 +576,7 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
             mount_points=types.SimpleNamespace(
                 order_by=lambda _f: [mp_shared, mp_lustre]
             ),
-            partitions=types.SimpleNamespace(all=lambda: [part]),
+            partitions=types.SimpleNamespace(all=lambda: [part, part_imported]),
             container_registry_relations=types.SimpleNamespace(
                 exclude=lambda **_: _QuerySet([registry])
             ),
@@ -637,10 +648,30 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
                 modules["partition_5-nodeset"]["settings"]["instance_image"]["family"],
                 "image-custom-img",
             )
+            self.assertNotIn(
+                "reservation_name",
+                modules["partition_6-nodeset"]["settings"],
+            )
+            self.assertEqual(
+                modules["partition_6-nodeset"]["settings"]["instance_image"]["family"],
+                "imported-img",
+            )
             self.assertEqual(
                 modules["slurm-sql"]["settings"]["sql_instance_name"],
                 "sql-demo-1234abcd",
             )
+
+            # Ready registries are not demoted during Day-2 blueprint regeneration.
+            registry.status = "r"
+            registry.save.reset_mock()
+            with mock.patch.object(
+                utils, "load_config", return_value=cfg
+            ), mock.patch.object(
+                utils, "get_state_namespace", return_value="20261231-abcd1234"
+            ):
+                ci._prepare_ghpc_yaml()  # pylint: disable=protected-access
+            self.assertEqual(registry.status, "r")
+            registry.save.assert_not_called()
 
     def test_filesystems_when_shared_fs_is_none(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -669,6 +700,14 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
         def _bad_password(_cluster, registry):
             registry.repo_password = "bad\npassword"
 
+        def _bad_second_registry(cluster, registry):
+            bad_reg = types.SimpleNamespace(
+                **{**registry.__dict__, "id": 10, "repo_password": "bad\npassword"}
+            )
+            cluster.container_registry_relations = types.SimpleNamespace(
+                exclude=lambda **_: [registry, bad_reg]
+            )
+
         def _bad_cloud_id(cluster, _registry):
             cluster.cloud_id = "Bad_Cloud_ID"
 
@@ -689,6 +728,7 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
         for idx, (mutate, err_re) in enumerate(
             (
                 (_bad_password, r"registry 9: repo_password"),
+                (_bad_second_registry, r"registry 10: repo_password"),
                 (_bad_cloud_id, r"invalid cloud_id"),
                 (_bad_mount, r"mount 2 invalid server_ip"),
                 (_empty_mount_server, r"mount 2 invalid server_ip"),
@@ -742,6 +782,26 @@ class TerraformJsonVarsTests(unittest.TestCase):
                 utils, "get_state_namespace", return_value="20261231-abcd1234"
             ), mock.patch.object(utils, "run_terraform"):
                 vpc_mod.create_vpc(vpc)
+
+            managed_vpc = types.SimpleNamespace(
+                id=3,
+                cloud_id=None,
+                cloud_provider="GCP",
+                cloud_region="us-central1",
+                cloud_zone=None,
+                is_managed=True,
+                cloud_credential=vpc.cloud_credential,
+            )
+            with mock.patch.object(
+                utils, "load_config", return_value=cfg
+            ), mock.patch.object(
+                utils, "get_state_namespace", return_value="20261231-abcd1234"
+            ), mock.patch.object(utils, "run_terraform"):
+                vpc_mod.create_vpc(managed_vpc)
+            managed_dir = base / "vpcs" / "vpc_3"
+            self.assertTrue((managed_dir / "terraform.tfvars.json").exists())
+            self.assertTrue((managed_dir / "main.tf").exists())
+            self.assertFalse((managed_dir / "vpc.tf.json").exists())
 
             vpc_dir = base / "vpcs" / "vpc_4"
             tfvars = json.loads(
@@ -844,6 +904,8 @@ class TerraformJsonVarsTests(unittest.TestCase):
                 cloud_credential=types.SimpleNamespace(
                     detail=json.dumps({"project_id": "my-gcp-project"})
                 ),
+                status="n",
+                save=mock.Mock(),
             )
             with mock.patch.object(utils, "load_config", return_value=cfg):
                 wbi = workbenchinfo.WorkbenchInfo(wb)
@@ -869,6 +931,17 @@ class TerraformJsonVarsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, r"invalid trusted_user"):
                     wbi.prepare_terraform_vars()
             self.assertFalse((tf_dir / "terraform.tfvars.json").exists())
+
+            wb_bad = types.SimpleNamespace(
+                **{**wb.__dict__, "id": 4, "status": "n", "save": mock.Mock()}
+            )
+            with mock.patch.object(utils, "load_config", return_value=cfg):
+                wbi_bad = workbenchinfo.WorkbenchInfo(wb_bad)
+                with self.assertRaisesRegex(ValueError, r"invalid trusted_user"):
+                    wbi_bad.create_workbench_dir(wb_bad.cloud_credential.detail)
+            self.assertFalse(wbi_bad.workbench_dir.exists())
+            self.assertEqual(wb_bad.status, "e")
+            wb_bad.save.assert_called_once_with(update_fields=["status"])
 
 
 if __name__ == "__main__":

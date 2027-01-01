@@ -139,8 +139,8 @@ def validate_mount_path(path):
         or any(seg in (".", "..") for seg in path.split("/"))
     ):
         return (
-            "Mount path must be an absolute path containing only letters, "
-            "digits, '.', '_', '-', and '/', with no '.' or '..' components."
+            "Mount path must be a non-root absolute path containing only letters, "
+            "digits, '.', '_', '-', and '/', with no '//', '.', or '..' segments."
         )
     return None
 

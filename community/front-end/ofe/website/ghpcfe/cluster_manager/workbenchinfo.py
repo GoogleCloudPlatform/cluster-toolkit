@@ -44,12 +44,18 @@ class WorkbenchInfo:
         self.cloud_dir = "google"
 
     def create_workbench_dir(self, credentials):
-        self.workbench_dir.mkdir(parents=True)
+        try:
+            tfvars_data = self._build_terraform_vars()
+            self.workbench_dir.mkdir(parents=True)
 
-        self.set_credentials(credentials)
-        self.copy_terraform()
-        self.copy_startup_script()
-        self.prepare_terraform_vars()
+            self.set_credentials(credentials)
+            self.copy_terraform()
+            self.copy_startup_script()
+            self.prepare_terraform_vars(tfvars_data)
+        except Exception:
+            self.workbench.status = "e"
+            self.workbench.save(update_fields=["status"])
+            raise
 
     def _get_credentials_file(self):
         return self.workbench_dir / "cloud_credentials"
@@ -318,7 +324,7 @@ EOF
 
                 f.write("\n")
 
-    def prepare_terraform_vars(self):
+    def _build_terraform_vars(self):
         region = self.workbench.cloud_region
         zone = self.workbench.cloud_zone
         network_name = self.workbench.subnet.vpc.cloud_id
@@ -364,7 +370,7 @@ EOF
                     f"Workbench {self.workbench.id} invalid {field}: {error}"
                 )
 
-        tfvars_data = {
+        return {
             "region": region,
             "zone": zone,
             "project_name": project,
@@ -380,6 +386,10 @@ EOF
             ),
             "wb_startup_script_bucket": startup_bucket,
         }
+
+    def prepare_terraform_vars(self, tfvars_data=None):
+        if tfvars_data is None:
+            tfvars_data = self._build_terraform_vars()
         tfvars = (
             self.workbench_dir
             / "terraform"

@@ -533,7 +533,10 @@ class Filesystem(CloudResource):
 
     hostname_or_ip = models.CharField(
         max_length=128,
-        help_text="Hostname or IP address of Filesystem server",
+        help_text=(
+            "Hostname or IP address of Filesystem server "
+            "(or MGS NID for Lustre, e.g. 10.0.0.5@tcp)"
+        ),
         null=True,
         blank=True,
         validators=[HostnameOrIPValidator],

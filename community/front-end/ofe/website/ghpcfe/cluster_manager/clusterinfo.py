@@ -264,9 +264,10 @@ class ClusterInfo:
         artifact_registry_yaml = []
         template = self.env.get_template('blueprint/artifact_registry_config.yaml.j2')
 
-        registries = self.cluster.container_registry_relations.exclude(status="d")
-
-        has_registries = registries.exists()  # Check if any registries exist
+        registries = list(
+            self.cluster.container_registry_relations.exclude(status="d")
+        )
+        has_registries = bool(registries)
 
         for registry in registries:
             for field, value in (
@@ -279,8 +280,11 @@ class ClusterInfo:
                     raise ValueError(
                         f"Cluster {self.cluster.id} registry {registry.id}: {error}"
                     )
-            registry.status = "i"
-            registry.save(update_fields=["status"])
+
+        for registry in registries:
+            if registry.status != "r":
+                registry.status = "i"
+                registry.save(update_fields=["status"])
 
             context = {
                 "registry_id": f"registry_{registry.id}",
