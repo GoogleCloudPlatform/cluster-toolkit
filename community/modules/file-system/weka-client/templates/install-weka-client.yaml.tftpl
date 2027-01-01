@@ -82,14 +82,17 @@
     when: get_weka_version.status == 200
 
   - name: Get version of WEKA installation client
-    ansible.builtin.shell:
-      cmd: weka -v | sed -e 's/^[^0-9.]*\([0-9.]*\)[^0-9.]*$/\1/'
+    ansible.builtin.command:
+      argv:
+        - weka
+        - -v
     register: get_weka_client_version
-    changed_when: get_weka_client_version.rc == 0
+    changed_when: false
+    when: get_weka_version.status == 404
 
   - name: Set WEKA version from WEKA installation client
     ansible.builtin.set_fact:
-      weka_version: "{{ get_weka_client_version.stdout | trim }}"
+      weka_version: "{{ get_weka_client_version.stdout | trim | regex_replace('^[^0-9]*', '') }}"
     when: get_weka_version.status == 404
 
   - name: Validate WEKA version format

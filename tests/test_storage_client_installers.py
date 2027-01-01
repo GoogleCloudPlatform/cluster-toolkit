@@ -33,8 +33,32 @@ DDN_TEMPLATE = DDN_MODULE_DIR / "templates/ddn_exascaler_luster_client_install.t
 WEKA_MODULE_DIR = REPO_ROOT / "community/modules/file-system/weka-client"
 WEKA_TEMPLATE = WEKA_MODULE_DIR / "templates/install-weka-client.yaml.tftpl"
 WEKA_MOUNT_TEMPLATE = WEKA_MODULE_DIR / "templates/mount-weka.sh.tftpl"
-TERRAFORM_BIN = shutil.which("terraform")
+MIN_TERRAFORM_VERSION = (1, 12, 2)
+SUBPROCESS_TIMEOUT_S = 30
 SAMPLE_SHA256 = "a" * 64
+
+
+def _find_supported_terraform() -> str | None:
+    tf = shutil.which("terraform")
+    if not tf:
+        return None
+    try:
+        res = subprocess.run(
+            [tf, "version", "-json"],
+            env={**os.environ, "CHECKPOINT_DISABLE": "1"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        ver = json.loads(res.stdout).get("terraform_version", "") if res.returncode == 0 else ""
+        parts = tuple(int(p) for p in ver.split("+", 1)[0].split("-", 1)[0].split("."))
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+        return None
+    return tf if parts >= MIN_TERRAFORM_VERSION else None
+
+
+TERRAFORM_BIN = _find_supported_terraform()
 
 _COND_RE = re.compile(
     r"%\{\s*if\s+([^~]+?)\s*~\}\n?((?:(?!%\{\s*if\b).)*?)%\{\s*endif\s*~\}\n?",
@@ -54,7 +78,7 @@ def _write_executable(path: Path, content: str) -> None:
 
 def _read_argv_log(path: Path) -> list[list[str]]:
     return [
-        [a.decode("utf-8") for a in rec.split(b"\x00") if a]
+        [a.decode("utf-8") for a in rec.removesuffix(b"\x00").split(b"\x00")]
         for rec in path.read_bytes().split(b"\n")
         if rec
     ]
@@ -177,7 +201,14 @@ class DDNExascalerClientInstallScriptTests(unittest.TestCase):
             "MOCK_ESC_LOG": str(self.esc_log),
             "MOCK_PAYLOAD": str(self.payload_file),
         }
-        return subprocess.run(["/bin/sh", str(script)], env=env, capture_output=True, text=True, check=False)
+        return subprocess.run(
+            ["/bin/sh", str(script)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
 
     def test_install_variants(self) -> None:
         ca_path = "/etc/ssl/certs/org's $(id) ca.pem"
@@ -304,8 +335,18 @@ class WekaClientInstallTemplateTests(unittest.TestCase):
             "{{ get_weka_version.content | trim }}",
         )
 
+        self.assertEqual(
+            by_name["Set WEKA version from WEKA installation client"]["ansible.builtin.set_fact"]["weka_version"],
+            "{{ get_weka_client_version.stdout | trim | regex_replace('^[^0-9]*', '') }}",
+        )
+        self.assertEqual(
+            by_name["Get version of WEKA installation client"]["when"],
+            "get_weka_version.status == 404",
+        )
+
         expected_argv = {
             "Run WEKA installation script": ["{{ install_script.path }}"],
+            "Get version of WEKA installation client": ["weka", "-v"],
             "Download user-defined WEKA version": ["weka", "version", "get", "{{ weka_version }}"],
             "Set user-defined WEKA version": ["weka", "version", "set", "{{ weka_version }}"],
             "Prepare WEKA version": ["weka", "version", "prepare", "{{ weka_version }}"],
@@ -341,8 +382,11 @@ class WekaMountScriptTests(unittest.TestCase):
             'data = json.loads(open(os.environ["MOCK_METADATA_JSON"], encoding="utf-8").read())\n'
             "for suffix, value in data.items():\n"
             "    if url.endswith(suffix):\n"
-            "        if value is None: sys.exit(22)\n"
+            "        if value is None:\n"
+            '            if "-sS" in sys.argv[1:]: sys.stderr.write(f"curl: (22) {url}\\n")\n'
+            "            sys.exit(22)\n"
             "        sys.stdout.write(value); sys.exit(0)\n"
+            'if "-sS" in sys.argv[1:]: sys.stderr.write(f"curl: (22) {url}\\n")\n'
             "sys.exit(22)\n",
         )
         _write_executable(
@@ -403,15 +447,33 @@ class WekaMountScriptTests(unittest.TestCase):
             "MOCK_METADATA_JSON": str(self.metadata_map),
             "MOCK_ARGV_LOG": str(self.mount_log),
         }
-        return subprocess.run(["/bin/bash", str(script)], env=env, capture_output=True, text=True, check=False)
+        return subprocess.run(
+            ["/bin/bash", str(script)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
 
     def test_udp_mount_passes_options_as_single_argv_entry(self) -> None:
-        res = self._run_mount_script(self._meta("udp", opts="num_cores=4,tag=a *"))
-        self.assertEqual(res.returncode, 0, msg=res.stderr)
-        self.assertEqual(
-            _read_argv_log(self.mount_log)[0],
-            ["-t", "wekafs", "-o", "net=udp", "-o", "num_cores=4,tag=a *", "10.0.0.3/default", str(self.tmp / "mnt")],
-        )
+        cases = [
+            (
+                "with_options",
+                "num_cores=4,tag=a *",
+                ["-t", "wekafs", "-o", "net=udp", "-o", "num_cores=4,tag=a *", "10.0.0.3/default", str(self.tmp / "mnt")],
+            ),
+            (
+                "without_options",
+                None,
+                ["-t", "wekafs", "-o", "net=udp", "10.0.0.3/default", str(self.tmp / "mnt")],
+            ),
+        ]
+        for name, opts, expected_argv in cases:
+            with self.subTest(name=name):
+                res = self._run_mount_script(self._meta("udp", opts=opts))
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertEqual(_read_argv_log(self.mount_log)[0], expected_argv)
 
     def test_dpdk_mount_builds_net_options_array(self) -> None:
         nic_meta = {
@@ -428,41 +490,64 @@ class WekaMountScriptTests(unittest.TestCase):
             mount_options="ro,noatime",
         )
         self.assertEqual(res.returncode, 0, msg=res.stderr)
-        argv = _read_argv_log(self.mount_log)[0]
-        for expected in ("-o", "ro,noatime", "mgmt_ip=10.0.0.5", "net=eth1/10.1.0.5/24/10.1.0.1", "net=eth2/10.2.0.5/16/10.2.0.1", "num_cores=4"):
-            self.assertIn(expected, argv)
+        self.assertEqual(
+            _read_argv_log(self.mount_log)[0],
+            [
+                "-t",
+                "wekafs",
+                "-o",
+                "ro,noatime",
+                "-o",
+                "mgmt_ip=10.0.0.5",
+                "-o",
+                "net=eth1/10.1.0.5/24/10.1.0.1",
+                "-o",
+                "net=eth2/10.2.0.5/16/10.2.0.1",
+                "-o",
+                "num_cores=4",
+                "10.0.0.3/default",
+                str(self.tmp / "mnt"),
+            ],
+        )
 
     def test_rejects_invalid_interface_metadata(self) -> None:
         mgmt_marker, data_marker = self.tmp / "mgmt_marker", self.tmp / "data_marker"
         nic1 = {
+            "/network-interfaces/0/ip": "10.0.0.5",
             "/network-interfaces/1/ip": "10.1.0.5",
             "/network-interfaces/1/subnetmask": "255.255.255.0",
             "/network-interfaces/1/gateway": "10.1.0.1",
         }
         cases = [
-            ("non_numeric_mgmt", self._meta("udp", mgmt=f"a[$(touch {mgmt_marker})]"), mgmt_marker),
-            ("non_numeric_data", self._meta("dpdk", data=f"1,a[$(touch {data_marker})]", extra=nic1), data_marker),
-            ("empty_dpdk_data_interfaces", self._meta("dpdk", data=""), None),
+            ("non_numeric_mgmt", self._meta("udp", mgmt=f"a[$(touch {mgmt_marker})]"), mgmt_marker, "Invalid weka-mgmt_interface metadata value"),
+            ("non_numeric_data", self._meta("dpdk", data=f"1,a[$(touch {data_marker})]", extra=nic1), data_marker, "Invalid weka-data_interfaces entry"),
+            ("empty_dpdk_data_interfaces", self._meta("dpdk", data=""), None, "Empty weka-data_interfaces metadata value"),
             (
                 "missing_dpdk_subnetmask",
                 self._meta(
                     "dpdk",
                     data="1",
-                    extra={"/network-interfaces/1/ip": "10.1.0.5", "/network-interfaces/1/gateway": "10.1.0.1"},
+                    extra={
+                        "/network-interfaces/0/ip": "10.0.0.5",
+                        "/network-interfaces/1/ip": "10.1.0.5",
+                        "/network-interfaces/1/gateway": "10.1.0.1",
+                    },
                 ),
                 None,
+                "/network-interfaces/1/subnetmask",
             ),
         ]
-        for name, metadata, marker in cases:
+        for name, metadata, marker, expected_err in cases:
             with self.subTest(name=name):
                 res = self._run_mount_script(metadata)
                 self.assertNotEqual(res.returncode, 0)
+                self.assertIn(expected_err, res.stderr)
                 if marker is not None:
                     self.assertFalse(marker.exists())
                 self.assertFalse(self.mount_log.exists())
 
 
-@unittest.skipUnless(TERRAFORM_BIN, "terraform binary not found on PATH")
+@unittest.skipUnless(TERRAFORM_BIN, "terraform >= 1.12.2 not found on PATH")
 class TerraformModuleRenderingAndValidationTests(unittest.TestCase):
     """Real Terraform plan/apply validation for both storage modules."""
 
@@ -470,17 +555,33 @@ class TerraformModuleRenderingAndValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             (root / "main.tf").write_text(tf_config, encoding="utf-8")
+            empty_tfrc = root / "empty.tfrc"
+            empty_tfrc.write_text("", encoding="utf-8")
+            tf_env = {
+                **os.environ,
+                "HOME": str(root),
+                "TF_CLI_CONFIG_FILE": str(empty_tfrc),
+                "TF_IN_AUTOMATION": "1",
+                "CHECKPOINT_DISABLE": "1",
+            }
 
             def _tf(*args: str) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
-                    [TERRAFORM_BIN, *args], cwd=root, capture_output=True, text=True, check=False
+                    [TERRAFORM_BIN, *args],
+                    cwd=root,
+                    env=tf_env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=SUBPROCESS_TIMEOUT_S,
+                    check=False,
                 )
 
-            init_res = _tf("init", "-backend=false", "-no-color")
+            init_res = _tf("init", "-backend=false", "-input=false", "-no-color")
             self.assertEqual(init_res.returncode, 0, msg=init_res.stderr)
             if not apply:
-                return _tf("plan", "-no-color")
-            apply_res = _tf("apply", "-auto-approve", "-no-color")
+                return _tf("plan", "-input=false", "-no-color")
+            apply_res = _tf("apply", "-auto-approve", "-input=false", "-no-color")
             self.assertEqual(apply_res.returncode, 0, msg=apply_res.stderr)
             return _tf("output", "-json")
 
@@ -552,19 +653,21 @@ class TerraformModuleRenderingAndValidationTests(unittest.TestCase):
 
     def test_rejects_invalid_inputs(self) -> None:
         cases = [
-            ("ddn", 'installer_protocol = ""'),
-            ("ddn", 'installer_protocol = "ftp"'),
-            ("ddn", 'client_setup_tool_sha256 = "not-a-sha"'),
-            ("ddn", 'ca_cert_path = "/tmp/ca.pem\\nrm -rf /"'),
-            ("weka", 'installer_protocol = ""'),
-            ("weka", 'installer_protocol = "ftp"'),
-            ("weka", 'installer_sha256 = "short"'),
-            ("weka", 'ca_cert_path = "/tmp/ca.pem\\necho bad"'),
+            ("ddn", 'installer_protocol = ""', "lustre_options.installer_protocol must be either"),
+            ("ddn", 'installer_protocol = "ftp"', "lustre_options.installer_protocol must be either"),
+            ("ddn", 'client_setup_tool_sha256 = "not-a-sha"', "lustre_options.client_setup_tool_sha256 must be empty or a 64-character"),
+            ("ddn", 'ca_cert_path = "/tmp/ca.pem\\nrm -rf /"', "lustre_options.ca_cert_path must not contain newline"),
+            ("weka", 'installer_protocol = ""', "installer_protocol must be either"),
+            ("weka", 'installer_protocol = "ftp"', "installer_protocol must be either"),
+            ("weka", 'installer_sha256 = "short"', "installer_sha256 must be empty or a 64-character"),
+            ("weka", 'ca_cert_path = "/tmp/ca.pem\\necho bad"', "ca_cert_path must not contain newline"),
         ]
-        for module, field in cases:
+        for module, field, expected_err in cases:
             with self.subTest(module=module, field=field):
                 hcl = self._ddn_hcl(field) if module == "ddn" else self._weka_hcl(field)
-                self.assertNotEqual(self._run_tf(hcl, apply=False).returncode, 0)
+                res = self._run_tf(hcl, apply=False)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(expected_err, res.stderr)
 
 
 if __name__ == "__main__":
