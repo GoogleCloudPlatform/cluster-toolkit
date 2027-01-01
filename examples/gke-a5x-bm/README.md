@@ -32,12 +32,12 @@ The blueprint creates:
 
 ## Get Cluster Toolkit
 
-Download a Cluster Toolkit release bundle that includes this version of the blueprint (standard GKE image, RDMA, GPUDirect Storage): the first release after v1.111.0. Release v1.111.0 omits `enable_gds`, and releases v1.109.0 and v1.110.0 use the earlier custom-image version.
+Download a Cluster Toolkit release bundle that includes this version of the blueprint (standard GKE image, RDMA, GPUDirect Storage): v1.112.0 or later. Release v1.111.0 omits `enable_gds`, and releases v1.109.0 and v1.110.0 use the earlier custom-image version.
 
 ```bash
 OS=linux        # or mac
 ARCH=amd64      # or arm64
-VERSION=<release_version>   # a release after v1.111.0
+VERSION=v1.112.0   # a release after v1.111.0
 curl -LO https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/download/${VERSION}/gcluster_bundle_${OS}_${ARCH}.tgz
 mkdir -p cluster-toolkit
 tar -xzf gcluster_bundle_${OS}_${ARCH}.tgz -C cluster-toolkit
