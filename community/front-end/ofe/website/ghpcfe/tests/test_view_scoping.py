@@ -310,6 +310,8 @@ class JobViewsScopingTests(unittest.TestCase):
         self.job_update_return = 1
         self.job_update_calls = []
         self.job_update_side_effect = None
+        self.job_delete_calls = []
+        self.job_delete_side_effect = None
 
         @contextlib.contextmanager
         def _fake_atomic():
@@ -338,7 +340,13 @@ class JobViewsScopingTests(unittest.TestCase):
                     return self.job_update_side_effect(filter_kw, update_kw)
                 return self.job_update_return
 
-            return types.SimpleNamespace(update=_update)
+            def _delete():
+                self.job_delete_calls.append(filter_kw)
+                if self.job_delete_side_effect is not None:
+                    return self.job_delete_side_effect(filter_kw)
+                return (1, {})
+
+            return types.SimpleNamespace(update=_update, delete=_delete)
 
         def _user_select_for_update():
             self.assertGreater(self.atomic_depth, 0)
@@ -1153,6 +1161,40 @@ class JobViewsScopingTests(unittest.TestCase):
                 self.assertEqual(post_atomic_depths, [0])
                 form.add_error.assert_not_called()
                 run_post.assert_called_once_with(view.request, pk=99)
+
+                # Dispatch failure cleans up the newly created status="n" row
+                # so transient errors do not leak user quota.
+                self.job_delete_calls.clear()
+                self.job_delete_side_effect = None
+                with mock.patch.object(
+                    mod.BackendJobRun,
+                    "post",
+                    side_effect=RuntimeError("pubsub down"),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "pubsub down"):
+                        view.form_valid(form)
+                self.assertEqual(
+                    self.job_delete_calls,
+                    [{"pk": 99, "user": stale_request_user, "status": "n"}],
+                )
+
+                # Cleanup failure must not mask the original dispatch error.
+                self.job_delete_calls.clear()
+                self.job_delete_side_effect = mock.MagicMock(
+                    side_effect=OSError("db locked")
+                )
+                with mock.patch.object(
+                    mod.BackendJobRun,
+                    "post",
+                    side_effect=RuntimeError("pubsub down"),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "pubsub down"):
+                        view.form_valid(form)
+                self.assertEqual(
+                    self.job_delete_calls,
+                    [{"pk": 99, "user": stale_request_user, "status": "n"}],
+                )
+                self.job_delete_side_effect = None
                 locked_user.quota_amount = Decimal("10.00")
 
 

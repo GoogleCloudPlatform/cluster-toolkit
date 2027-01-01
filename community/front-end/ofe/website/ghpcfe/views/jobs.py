@@ -67,6 +67,40 @@ def _check_user_quota(user, job_cost, exclude_job_cost=Decimal(0)):
     return "Error: Cannot submit job. User quota disabled"
 
 
+def _save_and_submit_job(view, form):
+    """Quantize job_cost, check spend quota atomically, save, and dispatch."""
+    view.object.job_cost = (
+        view.object.node_price
+        * view.object.number_of_nodes
+        * view.object.wall_clock_time_limit
+        / Decimal(60)
+    ).quantize(_JOB_COST_QUANT)
+
+    with transaction.atomic():
+        locked_user = User.objects.select_for_update().get(
+            pk=view.request.user.pk
+        )
+        quota_error = _check_user_quota(locked_user, view.object.job_cost)
+        if not quota_error:
+            view.object.save()
+    if quota_error:
+        form.add_error(None, quota_error)
+        return view.form_invalid(form)
+    try:
+        return BackendJobRun().post(view.request, pk=view.object.pk)
+    except Exception:
+        try:
+            Job.objects.filter(
+                pk=view.object.pk, user=view.request.user, status="n"
+            ).delete()
+        except Exception:  # pylint: disable=broad-except
+            logger.exception(
+                "Failed to delete unsubmitted job %s after dispatch error",
+                view.object.pk,
+            )
+        raise
+
+
 def _clusters_for_app_and_user(app, user):
     """Return clusters where app is available and user is authorized."""
     if app.install_loc:
@@ -256,24 +290,7 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
             )
             return self.form_invalid(form)
 
-        self.object.job_cost = (
-            self.object.node_price
-            * self.object.number_of_nodes
-            * self.object.wall_clock_time_limit
-            / Decimal(60)
-        ).quantize(_JOB_COST_QUANT)
-
-        with transaction.atomic():
-            locked_user = User.objects.select_for_update().get(
-                pk=self.request.user.pk
-            )
-            quota_error = _check_user_quota(locked_user, self.object.job_cost)
-            if not quota_error:
-                self.object.save()
-        if quota_error:
-            form.add_error(None, quota_error)
-            return self.form_invalid(form)
-        return BackendJobRun().post(self.request, pk=self.object.pk)
+        return _save_and_submit_job(self, form)
 
     def get_initial(self):
         application, cluster = self._get_authorized_app_and_cluster()
@@ -400,24 +417,7 @@ class JobRerunView(LoginRequiredMixin, generic.CreateView):
             )
             return self.form_invalid(form)
 
-        self.object.job_cost = (
-            self.object.node_price
-            * self.object.number_of_nodes
-            * self.object.wall_clock_time_limit
-            / Decimal(60)
-        ).quantize(_JOB_COST_QUANT)
-
-        with transaction.atomic():
-            locked_user = User.objects.select_for_update().get(
-                pk=self.request.user.pk
-            )
-            quota_error = _check_user_quota(locked_user, self.object.job_cost)
-            if not quota_error:
-                self.object.save()
-        if quota_error:
-            form.add_error(None, quota_error)
-            return self.form_invalid(form)
-        return BackendJobRun().post(self.request, pk=self.object.pk)
+        return _save_and_submit_job(self, form)
 
     def get_initial(self):
         initial = super().get_initial().copy()
