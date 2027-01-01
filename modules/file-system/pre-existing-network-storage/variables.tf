@@ -119,4 +119,9 @@ variable "lustre_options" {
     condition     = !can(regex("[\r\n]", var.lustre_options.ca_cert_path))
     error_message = "lustre_options.ca_cert_path must not contain newline characters."
   }
+
+  validation {
+    condition     = var.lustre_options.ca_cert_path == "" || startswith(var.lustre_options.ca_cert_path, "/")
+    error_message = "lustre_options.ca_cert_path must be empty or an absolute path on the client VM starting with \"/\"."
+  }
 }

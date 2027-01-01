@@ -72,4 +72,9 @@ variable "ca_cert_path" {
     condition     = !can(regex("[\r\n]", var.ca_cert_path))
     error_message = "ca_cert_path must not contain newline characters."
   }
+
+  validation {
+    condition     = var.ca_cert_path == "" || startswith(var.ca_cert_path, "/")
+    error_message = "ca_cert_path must be empty or an absolute path on the client VM starting with \"/\"."
+  }
 }

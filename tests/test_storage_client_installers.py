@@ -196,6 +196,7 @@ class DDNExascalerClientInstallScriptTests(unittest.TestCase):
 
         env = {
             **os.environ,
+            "LC_ALL": "C",
             "PATH": f"{self.mock_bin}:{self.sbin_dir}:{os.environ.get('PATH', '')}",
             "MOCK_ARGV_LOG": str(self.curl_log),
             "MOCK_ESC_LOG": str(self.esc_log),
@@ -477,16 +478,16 @@ class WekaMountScriptTests(unittest.TestCase):
 
     def test_dpdk_mount_builds_net_options_array(self) -> None:
         nic_meta = {
-            "/network-interfaces/0/ip": "10.0.0.5",
+            "/network-interfaces/8/ip": "10.0.0.5",
             "/network-interfaces/1/ip": "10.1.0.5",
             "/network-interfaces/1/subnetmask": "255.255.255.0",
             "/network-interfaces/1/gateway": "10.1.0.1",
-            "/network-interfaces/2/ip": "10.2.0.5",
-            "/network-interfaces/2/subnetmask": "255.255.0.0",
-            "/network-interfaces/2/gateway": "10.2.0.1",
+            "/network-interfaces/9/ip": "10.2.0.5",
+            "/network-interfaces/9/subnetmask": "255.255.0.0",
+            "/network-interfaces/9/gateway": "10.2.0.1",
         }
         res = self._run_mount_script(
-            self._meta("dpdk", mgmt=" 00 ", data="01, 02", opts="num_cores=4", extra=nic_meta),
+            self._meta("dpdk", mgmt=" 08 ", data="01, 09", opts="num_cores=4", extra=nic_meta),
             mount_options="ro,noatime",
         )
         self.assertEqual(res.returncode, 0, msg=res.stderr)
@@ -502,7 +503,7 @@ class WekaMountScriptTests(unittest.TestCase):
                 "-o",
                 "net=eth1/10.1.0.5/24/10.1.0.1",
                 "-o",
-                "net=eth2/10.2.0.5/16/10.2.0.1",
+                "net=eth9/10.2.0.5/16/10.2.0.1",
                 "-o",
                 "num_cores=4",
                 "10.0.0.3/default",
@@ -631,7 +632,7 @@ class TerraformModuleRenderingAndValidationTests(unittest.TestCase):
 
     def test_weka_renders_valid_yaml_with_https_sha256_and_ca(self) -> None:
         tf = self._weka_hcl(
-            f'installer_sha256 = "{SAMPLE_SHA256.upper()}"\nca_cert_path = "/etc/ssl/weka.pem"',
+            f'mount_options = "ro,noatime"\ninstaller_sha256 = "{SAMPLE_SHA256.upper()}"\nca_cert_path = "/etc/ssl/weka.pem"',
             with_outputs=True,
         )
         res = self._run_tf(tf, apply=True)
@@ -648,6 +649,7 @@ class TerraformModuleRenderingAndValidationTests(unittest.TestCase):
         mount_plays = yaml.safe_load(outputs["mount_playbook"]["value"])
         self.assertIsInstance(mount_plays, list)
         mount_script = mount_plays[0]["tasks"][0]["ansible.builtin.copy"]["content"]
+        self.assertIn('MOUNT_OPTIONS="ro,noatime"', mount_script)
         self.assertIn('WEKA_MOUNT_ARGS=(-o "$WEKA_OPTIONS")', mount_script)
         self.assertIn("parse_interface_index () {", mount_script)
 
@@ -657,10 +659,12 @@ class TerraformModuleRenderingAndValidationTests(unittest.TestCase):
             ("ddn", 'installer_protocol = "ftp"', "lustre_options.installer_protocol must be either"),
             ("ddn", 'client_setup_tool_sha256 = "not-a-sha"', "lustre_options.client_setup_tool_sha256 must be empty or a 64-character"),
             ("ddn", 'ca_cert_path = "/tmp/ca.pem\\nrm -rf /"', "lustre_options.ca_cert_path must not contain newline"),
+            ("ddn", 'ca_cert_path = "./certs/ca.pem"', "lustre_options.ca_cert_path must be empty or an absolute path"),
             ("weka", 'installer_protocol = ""', "installer_protocol must be either"),
             ("weka", 'installer_protocol = "ftp"', "installer_protocol must be either"),
             ("weka", 'installer_sha256 = "short"', "installer_sha256 must be empty or a 64-character"),
             ("weka", 'ca_cert_path = "/tmp/ca.pem\\necho bad"', "ca_cert_path must not contain newline"),
+            ("weka", 'ca_cert_path = "gs://bucket/ca.pem"', "ca_cert_path must be empty or an absolute path"),
         ]
         for module, field, expected_err in cases:
             with self.subTest(module=module, field=field):
