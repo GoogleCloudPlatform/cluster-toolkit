@@ -36,6 +36,20 @@ resource "terraform_data" "input_validation" {
     }
 
     precondition {
+      condition     = !(var.create_repo_password_secret == true && var.repo_password_secret_version != null)
+      error_message = "create_repo_password_secret cannot be true when repo_password_secret_version is set."
+    }
+
+    precondition {
+      condition = (
+        !var.use_upstream_credentials ||
+        local.create_repo_password_secret ||
+        var.repo_password_secret_version != null
+      )
+      error_message = "repo_password_secret_version must be set when use_upstream_credentials is true and create_repo_password_secret is false."
+    }
+
+    precondition {
       condition = (
         var.grant_secret_accessor != true ||
         (var.use_upstream_credentials && var.repo_mode == "REMOTE_REPOSITORY")

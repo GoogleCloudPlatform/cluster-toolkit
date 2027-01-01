@@ -270,6 +270,12 @@ class ClusterInfo:
                         f"projects/{project_id}/secrets/"
                         f"{registry.secret_id}/versions/latest"
                     )
+                if not repo_password_secret_version:
+                    raise ValueError(
+                        f"Cluster {self.cluster.id}: registry {registry.id} "
+                        "has upstream credentials enabled without a managed "
+                        "Secret Manager secret."
+                    )
             elif registry.repo_password:
                 registry.repo_password = ""
                 update_fields.append("repo_password")

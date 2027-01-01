@@ -69,7 +69,22 @@ Mirror of public Docker Hub repository.
     repo_public_repository: DOCKER_HUB
 ```
 
-Mirror of NVIDIA's [NGC Catalog](https://catalog.ngc.nvidia.com/containers). [API key](https://org.ngc.nvidia.com/setup/api-key) used in blueprint is stored in Secret Manager.
+Mirror of NVIDIA's [NGC Catalog](https://catalog.ngc.nvidia.com/containers) referencing an existing Secret Manager secret version for the upstream [API key](https://org.ngc.nvidia.com/setup/api-key) (set `grant_secret_accessor: true` or pre-grant `roles/secretmanager.secretAccessor` to the Artifact Registry service agent):
+
+```yaml
+- id: ngc_registry
+  source: community/modules/container/artifact-registry
+  settings:
+    repo_mode: REMOTE_REPOSITORY
+    format: DOCKER
+    repo_mirror_url: "https://nvcr.io"
+    repo_username: $oauthtoken
+    repo_password_secret_version: projects/my-project/secrets/ngc-api-key/versions/latest
+    grant_secret_accessor: true
+    use_upstream_credentials: True
+```
+
+Alternatively, supply `repo_password` directly to have the module create and manage a new Secret Manager secret:
 
 ```yaml
 - id: ngc_registry
@@ -230,6 +245,7 @@ No modules.
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
+| <a name="input_create_repo_password_secret"></a> [create\_repo\_password\_secret](#input\_create\_repo\_password\_secret) | Whether this module creates a Secret Manager secret and version for upstream<br/>credentials. Defaults to true when repo\_password\_secret\_version is unset and<br/>false when it is set. Set explicitly to false when wiring<br/>repo\_password\_secret\_version from a computed output in the same deployment. | `bool` | `null` | no |
 | <a name="input_deployment_name"></a> [deployment\_name](#input\_deployment\_name) | The name of the current deployment. | `string` | n/a | yes |
 | <a name="input_format"></a> [format](#input\_format) | Artifact Registry format (e.g., DOCKER). | `string` | `"DOCKER"` | no |
 | <a name="input_grant_secret_accessor"></a> [grant\_secret\_accessor](#input\_grant\_secret\_accessor) | Whether to grant roles/secretmanager.secretAccessor to the Artifact Registry<br/>service agent on the upstream credentials secret. Defaults to true when this<br/>module creates the secret and false when repo\_password\_secret\_version is<br/>provided externally. | `bool` | `null` | no |
@@ -238,8 +254,8 @@ No modules.
 | <a name="input_region"></a> [region](#input\_region) | Region for the artifact registry. | `string` | n/a | yes |
 | <a name="input_repo_mirror_url"></a> [repo\_mirror\_url](#input\_repo\_mirror\_url) | For REMOTE\_REPOSITORY, URL for a custom or common mirror. | `string` | `null` | no |
 | <a name="input_repo_mode"></a> [repo\_mode](#input\_repo\_mode) | Artifact Registry mode (STANDARD\_REPOSITORY, REMOTE\_REPOSITORY, etc.). | `string` | `"STANDARD_REPOSITORY"` | no |
-| <a name="input_repo_password"></a> [repo\_password](#input\_repo\_password) | Optional password/API key. If null, one will be randomly generated. | `string` | `null` | no |
-| <a name="input_repo_password_secret_version"></a> [repo\_password\_secret\_version](#input\_repo\_password\_secret\_version) | Optional existing Secret Manager secret version resource name (projects/<project>/secrets/<secret>/versions/<version>) for upstream repository credentials. When set, Terraform references it directly instead of creating a new secret from repo\_password. | `string` | `null` | no |
+| <a name="input_repo_password"></a> [repo\_password](#input\_repo\_password) | Optional password/API key when use\_upstream\_credentials is true and repo\_password\_secret\_version is null. Must be null when repo\_password\_secret\_version is set. If null and create\_repo\_password\_secret is true, a random password is generated. | `string` | `null` | no |
+| <a name="input_repo_password_secret_version"></a> [repo\_password\_secret\_version](#input\_repo\_password\_secret\_version) | Optional existing Secret Manager secret version resource name<br/>(projects/<project>/secrets/<secret>/versions/<version>) for upstream<br/>repository credentials. When set, Terraform references it directly instead<br/>of creating a new secret from repo\_password. The Artifact Registry service<br/>agent must hold roles/secretmanager.secretAccessor on the secret, or<br/>grant\_secret\_accessor must be set to true. | `string` | `null` | no |
 | <a name="input_repo_public_repository"></a> [repo\_public\_repository](#input\_repo\_public\_repository) | For REMOTE\_REPOSITORY, name of a known public repo as per the Terraform module<br/>(e.g., DOCKER\_HUB) or null for custom repo. | `string` | `null` | no |
 | <a name="input_repo_username"></a> [repo\_username](#input\_repo\_username) | Username for external repository. | `string` | `null` | no |
 | <a name="input_repository_base"></a> [repository\_base](#input\_repository\_base) | For APT/YUM public repos, repository\_base (e.g., 'DEBIAN', 'UBUNTU'). | `string` | `null` | no |

@@ -1349,6 +1349,28 @@ class ContainerRegistryForm(forms.ModelForm):
         max_length=1024,
         widget=forms.PasswordInput(attrs={"class": "form-control"}),
     )
+    field_order = [
+        "format",
+        "repo_mode",
+        "repo_mirror_url",
+        "repo_username",
+        "repo_password",
+        "use_public_repository",
+        "use_upstream_credentials",
+    ]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        fields = getattr(self, "fields", None)
+        if fields and "repo_password" in fields and (
+            utils.is_ofe_managed_registry_secret(
+                getattr(self.instance, "secret_id", None)
+            )
+            or bool(getattr(self.instance, "repo_password", None))
+        ):
+            fields["repo_password"].widget.attrs["placeholder"] = (
+                "Leave blank to keep stored password"
+            )
 
     class Meta:
         model = ContainerRegistry
@@ -1399,7 +1421,8 @@ class ContainerRegistryForm(forms.ModelForm):
                 getattr(self.instance, "secret_id", None)
             ) or bool(getattr(self.instance, "repo_password", None))
             if (
-                cleaned_data.get("use_upstream_credentials")
+                getattr(self.instance, "status", None) != "d"
+                and cleaned_data.get("use_upstream_credentials")
                 and not cleaned_data.get("repo_password")
                 and not has_existing_secret
             ):

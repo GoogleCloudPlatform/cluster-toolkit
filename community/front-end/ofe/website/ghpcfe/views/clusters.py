@@ -338,7 +338,9 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         return self.region_info
 
     def get_container_registry_formset(self, **kwargs):
-        existing_registries = ContainerRegistry.objects.filter(cluster=self.object)
+        existing_registries = ContainerRegistry.objects.filter(
+            cluster=self.object
+        ).exclude(status="d")
 
         if not existing_registries.exists():
             # Create a default registry if needed
@@ -347,6 +349,9 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                 # Defaults?
             )
             default_registry.save()
+            existing_registries = ContainerRegistry.objects.filter(
+                cluster=self.object
+            ).exclude(status="d")
 
         ContainerRegistryFormSet = inlineformset_factory(
             Cluster,
@@ -358,6 +363,7 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
 
         if self.request.POST:
             kwargs["data"] = self.request.POST
+        kwargs.setdefault("queryset", existing_registries)
 
         return ContainerRegistryFormSet(instance=self.object, **kwargs)
 
@@ -608,7 +614,7 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         pending_registry_secrets = {}
         created_registry_secrets = []
         rotated_registry_versions = []
-        deleted_registry_secrets = []
+        deleted_registries = []
 
         def _rollback_pending_secrets():
             for orphan_id in created_registry_secrets:
@@ -716,7 +722,7 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                         if utils.is_ofe_managed_registry_secret(
                             getattr(obj, "secret_id", None)
                         ):
-                            deleted_registry_secrets.append(obj.secret_id)
+                            deleted_registries.append(obj)
                         obj.delete()
                     saved_instance_ids = {id(r) for r in regs}
                     for reg_form, secret_id in pending_registry_secrets.items():
@@ -807,10 +813,13 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
             _rollback_pending_secrets()
             raise
 
-        for deleted_secret_id in deleted_registry_secrets:
-            utils.delete_registry_password_secret(
-                self.object, deleted_secret_id
-            )
+        if self.object.cloud_state != "m":
+            for deleted_reg in deleted_registries:
+                utils.delete_registry_password_secret(
+                    self.object, deleted_reg.secret_id
+                )
+                deleted_reg.secret_id = ""
+                deleted_reg.save(update_fields=["secret_id"])
 
         msg = (
             "Provisioning a new cluster. This may take up to 15 minutes."

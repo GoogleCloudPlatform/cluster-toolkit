@@ -45,13 +45,20 @@ variable "labels" {
 }
 
 variable "repo_password" {
-  description = "Optional password/API key. If null, one will be randomly generated."
+  description = "Optional password/API key when use_upstream_credentials is true and repo_password_secret_version is null. Must be null when repo_password_secret_version is set. If null and create_repo_password_secret is true, a random password is generated."
   type        = string
   default     = null
 }
 
 variable "repo_password_secret_version" {
-  description = "Optional existing Secret Manager secret version resource name (projects/<project>/secrets/<secret>/versions/<version>) for upstream repository credentials. When set, Terraform references it directly instead of creating a new secret from repo_password."
+  description = <<-DOC
+    Optional existing Secret Manager secret version resource name
+    (projects/<project>/secrets/<secret>/versions/<version>) for upstream
+    repository credentials. When set, Terraform references it directly instead
+    of creating a new secret from repo_password. The Artifact Registry service
+    agent must hold roles/secretmanager.secretAccessor on the secret, or
+    grant_secret_accessor must be set to true.
+  DOC
   type        = string
   default     = null
 
@@ -59,6 +66,17 @@ variable "repo_password_secret_version" {
     condition     = var.repo_password_secret_version == null ? true : can(regex("^projects/[A-Za-z0-9._:-]+/secrets/[A-Za-z0-9_-]+/versions/([0-9]+|latest)$", var.repo_password_secret_version))
     error_message = "repo_password_secret_version must have the format projects/<project>/secrets/<secret>/versions/<version>."
   }
+}
+
+variable "create_repo_password_secret" {
+  description = <<-DOC
+    Whether this module creates a Secret Manager secret and version for upstream
+    credentials. Defaults to true when repo_password_secret_version is unset and
+    false when it is set. Set explicitly to false when wiring
+    repo_password_secret_version from a computed output in the same deployment.
+  DOC
+  type        = bool
+  default     = null
 }
 
 variable "grant_secret_accessor" {

@@ -61,9 +61,11 @@ class _DummyFormBase:
     class Meta:
         pass
 
-    def __init__(self, cleaned_data=None, instance=None):
+    def __init__(self, cleaned_data=None, instance=None, fields=None):
         self.cleaned_data = cleaned_data if cleaned_data is not None else {}
         self.instance = instance
+        if fields is not None:
+            self.fields = fields
 
     def clean(self):
         return self.cleaned_data
@@ -333,6 +335,18 @@ class RegistrySecretManagerTests(unittest.TestCase):
     def test_container_registry_form_validates_managed_or_legacy_credentials(self):
         forms_mod = _load_forms_module()
         self.assertNotIn("repo_password", forms_mod.ContainerRegistryForm.Meta.fields)
+        self.assertEqual(
+            forms_mod.ContainerRegistryForm.field_order,
+            [
+                "format",
+                "repo_mode",
+                "repo_mirror_url",
+                "repo_username",
+                "repo_password",
+                "use_public_repository",
+                "use_upstream_credentials",
+            ],
+        )
         base_cleaned = {
             "repo_mode": "REMOTE_REPOSITORY",
             "use_public_repository": True,
@@ -341,13 +355,19 @@ class RegistrySecretManagerTests(unittest.TestCase):
             "repo_password": "",
         }
 
-        # Existing OFE-managed secret allows blank password on update
+        # Existing OFE-managed secret allows blank password on update and sets placeholder
+        pw_field = types.SimpleNamespace(widget=types.SimpleNamespace(attrs={}))
         form_with_managed = forms_mod.ContainerRegistryForm(
             cleaned_data=dict(base_cleaned),
             instance=types.SimpleNamespace(secret_id="ofe-reg-existing", repo_password=""),
+            fields={"repo_password": pw_field},
         )
         form_with_managed.add_error = mock.MagicMock()
         self.assertEqual(form_with_managed.clean()["repo_username"], "alice")
+        self.assertEqual(
+            pw_field.widget.attrs.get("placeholder"),
+            "Leave blank to keep stored password",
+        )
 
         # Legacy secret_id with an unmigrated DB repo_password allows blank form input
         form_with_legacy_pw = forms_mod.ContainerRegistryForm(
@@ -357,18 +377,45 @@ class RegistrySecretManagerTests(unittest.TestCase):
         form_with_legacy_pw.add_error = mock.MagicMock()
         self.assertEqual(form_with_legacy_pw.clean()["repo_username"], "alice")
 
+        # Soft-deleted registry rows skip upstream password requirement
+        form_soft_deleted = forms_mod.ContainerRegistryForm(
+            cleaned_data=dict(base_cleaned),
+            instance=types.SimpleNamespace(status="d", secret_id="", repo_password=""),
+        )
+        form_soft_deleted.add_error = mock.MagicMock()
+        self.assertEqual(form_soft_deleted.clean()["repo_username"], "alice")
+        form_soft_deleted.add_error.assert_not_called()
+
         # Legacy secret_id with empty DB repo_password requires re-entering password
         for instance in (
             types.SimpleNamespace(secret_id="ar-repo-secret", repo_password=""),
             types.SimpleNamespace(secret_id=None, repo_password=""),
         ):
+            pw_field_empty = types.SimpleNamespace(widget=types.SimpleNamespace(attrs={}))
             form_missing_pw = forms_mod.ContainerRegistryForm(
                 cleaned_data=dict(base_cleaned),
                 instance=instance,
+                fields={"repo_password": pw_field_empty},
             )
             form_missing_pw.add_error = mock.MagicMock()
-            with self.assertRaises(_StubValidationError):
+            self.assertNotIn("placeholder", pw_field_empty.widget.attrs)
+            with self.assertRaisesRegex(
+                _StubValidationError, "repo_password is required"
+            ):
                 form_missing_pw.clean()
+            form_missing_pw.add_error.assert_called_once_with(
+                "repo_password",
+                "Password is required when using upstream credentials.",
+            )
+
+        # New registry with non-empty submitted password succeeds
+        form_new_pw = forms_mod.ContainerRegistryForm(
+            cleaned_data={**base_cleaned, "repo_password": "fresh-password"},
+            instance=types.SimpleNamespace(secret_id=None, repo_password=""),
+        )
+        form_new_pw.add_error = mock.MagicMock()
+        self.assertEqual(form_new_pw.clean()["repo_password"], "fresh-password")
+        form_new_pw.add_error.assert_not_called()
 
     def test_store_delete_and_destroy_version_helpers(self):
         sm_client = mock.MagicMock()
@@ -613,6 +660,15 @@ class RegistrySecretManagerTests(unittest.TestCase):
         )
         self.assertIsNone(rendered_contexts[2]["repo_password_secret_version"])
 
+        # Fails fast when upstream credentials are enabled without a managed secret
+        reg_unmanaged = _make_registry(5, secret_id="ar-legacy-only", repo_password="")
+        cluster.container_registry_relations.exclude.return_value = _RegistryQS(
+            [reg_unmanaged]
+        )
+        with self.assertRaisesRegex(ValueError, "without a managed Secret Manager secret"):
+            ci._prepare_ghpc_artifact_registry()
+        reg_unmanaged.save.assert_not_called()
+
         # extract_and_update_registry_info preserves ofe-reg-* and marks needs_secret=False ready
         by_id = {2: reg_managed, 4: reg_std}
         cluster.container_registry_relations.filter.side_effect = (
@@ -639,9 +695,11 @@ class RegistrySecretManagerTests(unittest.TestCase):
         self.assertEqual(reg_std.status, "r")
 
         # _cleanup_unused_registry_secrets deletes secrets for disabled registries only
-        models_mod.ContainerRegistry.objects.filter.return_value = [
-            reg_managed, reg_no_auth, reg_std
-        ]
+        models_mod.ContainerRegistry.objects.filter.side_effect = (
+            lambda **kw: [reg_managed, reg_no_auth, reg_std]
+            if kw == {"cluster": cluster}
+            else []
+        )
         with mock.patch.object(
             utils_mod, "delete_registry_password_secret"
         ) as mock_del:
@@ -650,6 +708,50 @@ class RegistrySecretManagerTests(unittest.TestCase):
         self.assertEqual(reg_no_auth.secret_id, "")
         self.assertEqual(reg_managed.secret_id, "ofe-reg-keep123")
 
+        # _apply_terraform with use_containers=False preserves secrets on apply
+        # failure and deletes them after a successful apply.
+        cluster.use_containers = False
+        cluster.num_login_nodes = 0
+        cluster.save = mock.MagicMock()
+        ci.get_terraform_dir = lambda: pathlib.Path("/tmp/tf")
+        ci._get_credentials_file = lambda: "/tmp/creds.json"
+        ci._get_service_accounts = lambda _state: []
+        ci._apply_service_account_permissions = mock.MagicMock()
+        ci._create_model_instances_from_tf_state = lambda _s, _f: []
+        ci._configure_spack_install_loc = mock.MagicMock()
+        reg_disabled_containers = _make_registry(
+            6, status="r", secret_id="ofe-reg-disabled"
+        )
+        models_mod.ContainerRegistry.objects.filter.side_effect = (
+            lambda **kw: [reg_disabled_containers]
+            if kw == {"cluster": cluster}
+            else []
+        )
+        with mock.patch.object(
+            utils_mod,
+            "run_terraform",
+            side_effect=ci_mod.subprocess.CalledProcessError(
+                1, ["terraform", "apply"]
+            ),
+        ), mock.patch.object(
+            utils_mod, "delete_registry_password_secret"
+        ) as mock_del_fail:
+            with self.assertRaises(ci_mod.subprocess.CalledProcessError):
+                ci._apply_terraform()
+        mock_del_fail.assert_not_called()
+
+        with mock.patch.object(utils_mod, "run_terraform"), mock.patch.object(
+            utils_mod, "get_terraform_state", return_value={"resources": []}
+        ), mock.patch.object(
+            utils_mod, "delete_registry_password_secret"
+        ) as mock_del_ok:
+            ci._apply_terraform()
+        mock_del_ok.assert_called_once_with(cluster, "ofe-reg-disabled")
+        self.assertEqual(reg_disabled_containers.secret_id, "")
+        reg_disabled_containers.save.assert_called_once_with(
+            update_fields=["secret_id"]
+        )
+
         # _destroy_terraform deletes remaining OFE-managed secrets and clears secret_id
         cluster.cloud_id = "demo-id"
         cluster.controller_node = None
@@ -657,10 +759,12 @@ class RegistrySecretManagerTests(unittest.TestCase):
         cluster.save = mock.MagicMock()
         models_mod.Cluster.objects.get.return_value = cluster
         ci.config = {"server": {"gcs_bucket": "b"}}
-        ci.get_terraform_dir = lambda: pathlib.Path("/tmp/tf")
-        ci._get_credentials_file = lambda: "/tmp/creds.json"
         ci._sweep_orphaned_compute_nodes = mock.MagicMock()
-        models_mod.ContainerRegistry.objects.filter.return_value = [reg_managed, reg_std]
+        models_mod.ContainerRegistry.objects.filter.side_effect = (
+            lambda **kw: [reg_managed, reg_std]
+            if kw == {"cluster": cluster}
+            else []
+        )
         with mock.patch.object(
             utils_mod, "run_terraform"
         ), mock.patch.object(
@@ -670,12 +774,41 @@ class RegistrySecretManagerTests(unittest.TestCase):
         mock_del.assert_called_once_with(cluster, "ofe-reg-keep123")
         self.assertEqual(reg_managed.secret_id, "")
         self.assertEqual(reg_managed.status, "d")
+        models_mod.ContainerRegistry.objects.filter.side_effect = None
 
         # Template and admin invariants
         tmpl = ARTIFACT_REGISTRY_TEMPLATE_PATH.read_text(encoding="utf-8")
-        self.assertIn("repo_password_secret_version", tmpl)
-        self.assertIn("grant_secret_accessor: true", tmpl)
+        self.assertEqual(tmpl.count("{% if "), tmpl.count("{% endif %}"))
+        secret_block_start = tmpl.index("{% if repo_password_secret_version %}")
+        secret_block_end = tmpl.index("{% endif %}", secret_block_start)
+        secret_block = tmpl[secret_block_start:secret_block_end]
+        self.assertIn("repo_password_secret_version:", secret_block)
+        self.assertIn("grant_secret_accessor: true", secret_block)
         self.assertNotIn("repo_password:", tmpl)
+        if importlib.util.find_spec("django") is not None:
+            from django.template import Context, Engine  # pylint: disable=import-outside-toplevel
+
+            django_tmpl = Engine().from_string(tmpl)
+            rendered_with_secret = ci.indent_text(
+                django_tmpl.render(Context(rendered_contexts[0])), 1
+            )
+            rendered_without_secret = ci.indent_text(
+                django_tmpl.render(Context(rendered_contexts[2])), 1
+            )
+            self.assertIn("grant_secret_accessor: true", rendered_with_secret)
+            self.assertNotIn("grant_secret_accessor", rendered_without_secret)
+            if importlib.util.find_spec("yaml") is not None:
+                import yaml  # pylint: disable=import-outside-toplevel
+
+                parsed = yaml.safe_load(
+                    f"{rendered_with_secret}\n\n{rendered_without_secret}"
+                )
+                self.assertEqual(
+                    parsed[0]["settings"]["repo_password_secret_version"],
+                    "projects/proj-1/secrets/ofe-reg-migrated1/versions/latest",
+                )
+                self.assertTrue(parsed[0]["settings"]["grant_secret_accessor"])
+                self.assertNotIn("grant_secret_accessor", parsed[1]["settings"])
         self.assertIn('exclude = ("repo_password",)', ADMIN_PATH.read_text(encoding="utf-8"))
 
     def test_artifact_registry_module_grants_service_agent_secret_accessor(self):
@@ -767,8 +900,8 @@ class RegistrySecretManagerTests(unittest.TestCase):
             return view, form, cluster
 
         # 1. Attaches secret_id + cluster FK even when formset.save(commit=False) returns [],
-        #    migrates legacy DB repo_password when form password is blank, and deletes
-        #    secrets for deleted_objects after commit.
+        #    migrates legacy DB repo_password when form password is blank, ignores DELETE=True
+        #    forms, and defers secret deletion on running clusters (cloud_state="m").
         legacy_inst = types.SimpleNamespace(
             secret_id="ar-old-secret",
             repo_password="legacy-db-password",
@@ -778,6 +911,7 @@ class RegistrySecretManagerTests(unittest.TestCase):
         deleted_inst = types.SimpleNamespace(
             secret_id="ofe-reg-removed",
             delete=mock.MagicMock(),
+            save=mock.MagicMock(),
         )
         reg_form = _DummyFormBase(
             cleaned_data={
@@ -788,8 +922,17 @@ class RegistrySecretManagerTests(unittest.TestCase):
             },
             instance=legacy_inst,
         )
+        deleted_reg_form = _DummyFormBase(
+            cleaned_data={
+                "repo_mode": "REMOTE_REPOSITORY",
+                "use_upstream_credentials": True,
+                "repo_password": "ignored-on-delete",
+                "DELETE": True,
+            },
+            instance=deleted_inst,
+        )
         reg_formset = types.SimpleNamespace(
-            forms=[reg_form],
+            forms=[reg_form, deleted_reg_form],
             deleted_objects=[deleted_inst],
             is_valid=lambda: True,
             save=lambda commit=True: [],
@@ -811,7 +954,59 @@ class RegistrySecretManagerTests(unittest.TestCase):
         self.assertEqual(legacy_inst.repo_password, "")
         legacy_inst.save.assert_called_once()
         deleted_inst.delete.assert_called_once()
-        mock_del.assert_called_once_with(cluster, "ofe-reg-removed")
+        deleted_inst.save.assert_not_called()
+        mock_del.assert_not_called()
+        self.assertEqual(deleted_inst.secret_id, "ofe-reg-removed")
+
+        # Unprovisioned cluster (cloud_state="nm") deletes secrets synchronously and clears secret_id
+        deleted_unprov = types.SimpleNamespace(
+            secret_id="ofe-reg-unprov",
+            delete=mock.MagicMock(),
+            save=mock.MagicMock(),
+        )
+        reg_formset_unprov = types.SimpleNamespace(
+            forms=[],
+            deleted_objects=[deleted_unprov],
+            is_valid=lambda: True,
+            save=lambda commit=True: [],
+        )
+        view_unprov, form_unprov, cluster_unprov = _make_view_and_form(reg_formset_unprov)
+        cluster_unprov.cloud_state = "nm"
+        with mock.patch.object(
+            utils_mod, "delete_registry_password_secret"
+        ) as mock_del_unprov:
+            resp_unprov = view_unprov.form_valid(form_unprov)
+        self.assertEqual(resp_unprov.status, "ok")
+        deleted_unprov.delete.assert_called_once()
+        mock_del_unprov.assert_called_once_with(cluster_unprov, "ofe-reg-unprov")
+        self.assertEqual(deleted_unprov.secret_id, "")
+        deleted_unprov.save.assert_called_once_with(update_fields=["secret_id"])
+
+        # get_container_registry_formset excludes soft-deleted status="d" rows
+        qs_active = mock.MagicMock()
+        qs_active.exists.return_value = True
+        qs_filtered = mock.MagicMock()
+        qs_filtered.exclude.return_value = qs_active
+        models_mod.ContainerRegistry.objects.filter.side_effect = (
+            lambda **kw: qs_filtered if kw == {"cluster": cluster} else mock.MagicMock()
+        )
+        captured_fs_kwargs = {}
+
+        def _fake_formset_cls(instance=None, **kw):
+            captured_fs_kwargs["instance"] = instance
+            captured_fs_kwargs.update(kw)
+            return "formset"
+
+        view_fs = views_mod.ClusterUpdateView()
+        view_fs.object = cluster
+        view_fs.request = types.SimpleNamespace(POST={})
+        with mock.patch.object(
+            views_mod, "inlineformset_factory", return_value=_fake_formset_cls
+        ):
+            self.assertEqual(view_fs.get_container_registry_formset(), "formset")
+        qs_filtered.exclude.assert_called_once_with(status="d")
+        self.assertIs(captured_fs_kwargs["queryset"], qs_active)
+        models_mod.ContainerRegistry.objects.filter.side_effect = None
 
         # 2. On in-transaction ValidationError: deletes newly created secrets,
         #    preserves rotated existing OFE secret, destroys newly added version,
@@ -879,6 +1074,29 @@ class RegistrySecretManagerTests(unittest.TestCase):
             cluster2, "projects/p/secrets/ofe-reg-live/versions/9"
         )
 
+        # Non-ValidationError inside transaction.atomic() rolls back secrets and re-raises
+        new_inst.secret_id = None
+        view_exc, form_exc, cluster_exc = _make_view_and_form(reg_formset_rb)
+        form_exc.save = mock.MagicMock(side_effect=RuntimeError("db write error"))
+        with mock.patch.object(
+            utils_mod,
+            "store_registry_password_secret",
+            side_effect=[
+                ("ofe-reg-live", "projects/p/secrets/ofe-reg-live/versions/10"),
+                ("ofe-reg-orphan2", "projects/p/secrets/ofe-reg-orphan2/versions/1"),
+            ],
+        ), mock.patch.object(
+            utils_mod, "delete_registry_password_secret"
+        ) as mock_del_exc, mock.patch.object(
+            utils_mod, "destroy_registry_password_secret_version"
+        ) as mock_destroy_exc:
+            with self.assertRaises(RuntimeError):
+                view_exc.form_valid(form_exc)
+        mock_del_exc.assert_called_once_with(cluster_exc, "ofe-reg-orphan2")
+        mock_destroy_exc.assert_called_once_with(
+            cluster_exc, "projects/p/secrets/ofe-reg-live/versions/10"
+        )
+
         # 3. Secret Manager failure rolls back earlier secrets and includes remediation text
         reg_formset_err = types.SimpleNamespace(
             forms=[
@@ -927,10 +1145,14 @@ class RegistrySecretManagerTests(unittest.TestCase):
         # 4. ClusterDeleteView cleans up OFE-managed secrets only after DB delete succeeds
         del_view = views_mod.ClusterDeleteView()
         del_view.object = cluster
-        models_mod.ContainerRegistry.objects.filter.return_value = [
-            types.SimpleNamespace(secret_id="ofe-reg-del1"),
-            types.SimpleNamespace(secret_id="ar-legacy-secret"),
-        ]
+        models_mod.ContainerRegistry.objects.filter.side_effect = (
+            lambda **kw: [
+                types.SimpleNamespace(secret_id="ofe-reg-del1"),
+                types.SimpleNamespace(secret_id="ar-legacy-secret"),
+            ]
+            if kw == {"cluster": cluster}
+            else []
+        )
         call_order = []
 
         def _fake_super_delete(self_view, form_arg):
