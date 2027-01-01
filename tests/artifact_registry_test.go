@@ -177,3 +177,15 @@ func TestArtifactRegistrySecretVersionValidationAndLocals(t *testing.T) {
 		t.Fatal("expected precondition to reject grant_secret_accessor=true without use_upstream_credentials")
 	}
 }
+
+func TestSensitiveCredentialAttributes(t *testing.T) {
+	varBlocks := flattenBlocks(parseHCLFile(t, artifactRegistryModuleDir+"/variables.tf"))
+	assertRawEquals(t, "repo_password sensitive",
+		evalExpr(t, findBlockAttribute(t, varBlocks, "variable", "sensitive", "repo_password"), nil),
+		cty.True)
+
+	saOutBlocks := flattenBlocks(parseHCLFile(t, "../modules/project/service-account/outputs.tf"))
+	assertRawEquals(t, "service-account key sensitive",
+		evalExpr(t, findBlockAttribute(t, saOutBlocks, "output", "sensitive", "key"), nil),
+		cty.True)
+}

@@ -48,6 +48,7 @@ variable "repo_password" {
   description = "Optional password/API key when use_upstream_credentials is true and repo_password_secret_version is null. Must be null when repo_password_secret_version is set. If null when creating a secret, a random password is generated."
   type        = string
   default     = null
+  sensitive   = true
 }
 
 variable "repo_password_secret_version" {
