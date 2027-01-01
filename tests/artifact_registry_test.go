@@ -171,6 +171,12 @@ func TestArtifactRegistrySecretVersionValidationAndLocals(t *testing.T) {
 		t.Fatal("expected mutual-exclusion precondition to reject repo_password + repo_password_secret_version")
 	}
 	if evalPreconditions(map[string]cty.Value{
+		"use_upstream_credentials":     cty.False,
+		"repo_password_secret_version": cty.StringVal("projects/p/secrets/s/versions/1"),
+	}) {
+		t.Fatal("expected precondition to reject repo_password_secret_version without use_upstream_credentials")
+	}
+	if evalPreconditions(map[string]cty.Value{
 		"use_upstream_credentials": cty.False,
 		"grant_secret_accessor":    cty.True,
 	}) {

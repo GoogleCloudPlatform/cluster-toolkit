@@ -342,23 +342,12 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
             cluster=self.object
         ).exclude(status="d")
 
-        if not existing_registries.exists():
-            # Create a default registry if needed
-            default_registry = ContainerRegistry(
-                cluster=self.object,
-                # Defaults?
-            )
-            default_registry.save()
-            existing_registries = ContainerRegistry.objects.filter(
-                cluster=self.object
-            ).exclude(status="d")
-
         ContainerRegistryFormSet = inlineformset_factory(
             Cluster,
             ContainerRegistry,
             form=ContainerRegistryForm,
-            extra=0,
-            can_delete=True
+            extra=0 if existing_registries.exists() else 1,
+            can_delete=True,
         )
 
         if self.request.POST:

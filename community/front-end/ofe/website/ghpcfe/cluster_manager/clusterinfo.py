@@ -750,9 +750,6 @@ class ClusterInfo:
                 attributes = instance.get("attributes", {})
                 repo_id = attributes.get("repository_id")
 
-                # Construct secret_id directly based on the repo_id pattern
-                secret_id = f"{repo_id}-secret" if repo_id else None
-
                 if repo_id:
                     # Extract the numeric ID from the module name in tfstate
                     # Example: "module.registry_5" should extract "5"
@@ -766,6 +763,9 @@ class ClusterInfo:
                         registry = self.cluster.container_registry_relations.filter(id=django_registry_id).first()
 
                         if registry:
+                            if registry.status == "d":
+                                continue
+
                             # Update repository_id if missing or different
                             if not registry.repository_id or registry.repository_id != repo_id:
                                 registry.repository_id = repo_id  # Full name with unique identifier
@@ -776,26 +776,23 @@ class ClusterInfo:
                                 and registry.use_upstream_credentials
                             )
 
-                            # Preserve an existing Secret Manager secret_id; only
-                            # fall back to the Terraform-derived name when
-                            # upstream credentials are enabled.
-                            if secret_id and not registry.secret_id and needs_secret:
-                                registry.secret_id = secret_id
-
                             if registry.repo_password:
                                 registry.repo_password = ""
 
-                            # Set status to ready when repository_id (and
-                            # secret_id if upstream credentials are enabled) is
-                            # available.
+                            # Set status to ready when repository_id (and an
+                            # OFE-managed secret_id if upstream credentials are
+                            # enabled) is available.
                             if registry.repository_id and (
-                                not needs_secret or registry.secret_id
+                                not needs_secret
+                                or utils.is_ofe_managed_registry_secret(
+                                    registry.secret_id
+                                )
                             ):
                                 registry.status = "r"
 
                             # Save updates
                             registry.save()
-                            logger.info(f"Updated registry '{registry.get_registry_url()}' with repository_id '{repo_id}' and secret_id '{secret_id}'.")
+                            logger.info(f"Updated registry '{registry.get_registry_url()}' with repository_id '{repo_id}' and secret_id '{registry.secret_id}'.")
                             updated_registry_ids.add(registry.id)
                         else:
                             logger.warning(f"No existing ContainerRegistry found for Django registry ID '{django_registry_id}' in cluster {self.cluster.id}")
