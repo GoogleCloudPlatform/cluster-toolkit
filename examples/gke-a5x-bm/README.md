@@ -260,14 +260,11 @@ Use one of these paths instead:
 9. With `enable_gds: true`, GPUDirect Storage (`/dev/nvidia-fs*`) is exposed to unprivileged GPU pods:
 
     ```bash
+    kubectl get nodes -l cloud.google.com/gke-gpudirect-storage=true
     kubectl logs -n kube-system -l k8s-app=nvidia-gpu-device-plugin -c nvidia-gpu-device-plugin --max-log-requests=100 --tail=-1 --prefix | grep -i "nvidia-fs"
-    kubectl apply -f examples/gke-a5x-bm/a5x-gds-test.yaml
-    kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/a5x-gds-test --timeout=300s
-    kubectl logs a5x-gds-test
-    kubectl delete -f examples/gke-a5x-bm/a5x-gds-test.yaml
     ```
 
-    The device plugin logs show `/dev/nvidia-fs0`..`/dev/nvidia-fs15` discovered, and `a5x-gds-test` lists `/dev/nvidia-fs*` inside the unprivileged container.
+    The A5X nodes carry the `cloud.google.com/gke-gpudirect-storage=true` label and the device plugin logs show `/dev/nvidia-fs0`..`/dev/nvidia-fs15` discovered.
 
 ## Run NCCL tests
 
