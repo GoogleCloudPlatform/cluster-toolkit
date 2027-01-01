@@ -117,7 +117,6 @@ deployment_groups:
       machine_type: {{ cluster.controller_instance_type | yaml_str }}
       disk_type: {{ cluster.controller_disk_type | yaml_str }}
       disk_size_gb: {{ cluster.controller_disk_size }}
-      {{ controller_image_yaml | safe }}
       service_account_email: $(hpc_service_account.service_account_email)
       service_account_scopes:
         - https://www.googleapis.com/auth/cloud-platform
@@ -170,7 +169,6 @@ deployment_groups:
       machine_type: {{ cluster.login_node_instance_type | yaml_str }}
       disk_type: {{ cluster.login_node_disk_type | yaml_str }}
       disk_size_gb: {{ cluster.login_node_disk_size }}
-      {{ login_image_yaml | safe }}
       service_account_email: $(hpc_login_service_account.service_account_email)
       service_account_scopes:
         - https://www.googleapis.com/auth/monitoring.write

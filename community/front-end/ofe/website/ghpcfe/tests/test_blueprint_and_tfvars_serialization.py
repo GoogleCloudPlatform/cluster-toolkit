@@ -313,6 +313,9 @@ class YamlScalarAndValidatorTests(unittest.TestCase):
 
     def test_validators_accept_valid_and_reject_invalid_values(self):
         self.assertIsNone(utils.validate_mount_path("/mnt/shared_data-1"))
+        self.assertIsNotNone(utils.validate_mount_path("/"))
+        self.assertIsNotNone(utils.validate_mount_path("//"))
+        self.assertIsNotNone(utils.validate_mount_path("/."))
         self.assertIsNotNone(utils.validate_mount_path("relative/path"))
         self.assertIsNotNone(utils.validate_mount_path("/mnt/../etc"))
         self.assertIsNotNone(utils.validate_mount_path("/mnt/a\nb: c"))

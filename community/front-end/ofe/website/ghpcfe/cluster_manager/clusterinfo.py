@@ -424,18 +424,6 @@ class ClusterInfo:
 
             # logger.debug("Generated YAML Output:\n" + rendered_yaml)
 
-            if self.cluster.controller_node_image is not None:
-                context["controller_image_yaml"] = f"""instance_image:
-            family: image-{self.cluster.controller_node_image.family}
-            project: {self.cluster.project_id}
-            """
-
-            if self.cluster.login_node_image is not None:
-                context["login_image_yaml"] = f"""instance_image:
-            family: image-{self.cluster.login_node_image.family}
-            project: {self.cluster.project_id}
-            """
-
             utils.write_private_file(yaml_file, rendered_yaml)
             
             self.use_containers = use_containers
