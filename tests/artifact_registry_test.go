@@ -97,7 +97,6 @@ func TestArtifactRegistrySecretVersionValidationAndLocals(t *testing.T) {
 	ctx := ocsEvalContext(map[string]cty.Value{
 		"use_upstream_credentials":     cty.True,
 		"repo_password_secret_version": cty.StringVal("projects/example.com:proj/secrets/ofe-reg-abc/versions/latest"),
-		"create_repo_password_secret":  cty.NullVal(cty.Bool),
 		"grant_secret_accessor":        cty.NullVal(cty.Bool),
 	})
 	ctx.Functions["replace"] = tfReplaceFunc
@@ -112,21 +111,19 @@ func TestArtifactRegistrySecretVersionValidationAndLocals(t *testing.T) {
 	assertRawEquals(t, "repo_password_secret_id", evalExpr(t, secretIDExpr, ctx),
 		cty.StringVal("projects/example.com:proj/secrets/ofe-reg-abc"))
 
-	// Explicit create_repo_password_secret=false stays plan-time known even when repo_password_secret_version is unknown.
-	ctxUnknown := ocsEvalContext(map[string]cty.Value{
+	// Explicit grant_secret_accessor=true overrides default for external secret versions.
+	ctxGrant := ocsEvalContext(map[string]cty.Value{
 		"use_upstream_credentials":     cty.True,
-		"repo_password_secret_version": cty.UnknownVal(cty.String),
-		"create_repo_password_secret":  cty.False,
+		"repo_password_secret_version": cty.StringVal("projects/example.com:proj/secrets/ofe-reg-abc/versions/latest"),
 		"grant_secret_accessor":        cty.True,
 	})
-	assertRawEquals(t, "create_repo_password_secret explicit false", evalExpr(t, createExpr, ctxUnknown), cty.False)
-	assertRawEquals(t, "grant_secret_accessor explicit true", evalExpr(t, grantExpr, ctxUnknown), cty.True)
+	ctxGrant.Variables["local"] = cty.ObjectVal(map[string]cty.Value{"create_repo_password_secret": cty.False})
+	assertRawEquals(t, "grant_secret_accessor explicit true", evalExpr(t, grantExpr, ctxGrant), cty.True)
 
 	// Module-created secret defaults grant_secret_accessor to true.
 	ctxManaged := ocsEvalContext(map[string]cty.Value{
 		"use_upstream_credentials":     cty.True,
 		"repo_password_secret_version": cty.NullVal(cty.String),
-		"create_repo_password_secret":  cty.NullVal(cty.Bool),
 		"grant_secret_accessor":        cty.NullVal(cty.Bool),
 	})
 	ctxManaged.Variables["local"] = cty.ObjectVal(map[string]cty.Value{"create_repo_password_secret": cty.True})
@@ -134,7 +131,7 @@ func TestArtifactRegistrySecretVersionValidationAndLocals(t *testing.T) {
 	assertRawEquals(t, "grant_secret_accessor default managed", evalExpr(t, grantExpr, ctxManaged), cty.True)
 
 	preconditions := collectValidationRules(parseHCLFile(t, artifactRegistryModuleDir+"/validation.tf"), "precondition")
-	evalPreconditions := func(overrides map[string]cty.Value, createSecret cty.Value) bool {
+	evalPreconditions := func(overrides map[string]cty.Value) bool {
 		vars := map[string]cty.Value{
 			"repo_mode":                    cty.StringVal("REMOTE_REPOSITORY"),
 			"format":                       cty.StringVal("DOCKER"),
@@ -143,7 +140,6 @@ func TestArtifactRegistrySecretVersionValidationAndLocals(t *testing.T) {
 			"repo_mirror_url":              cty.NullVal(cty.String),
 			"repo_password":                cty.NullVal(cty.String),
 			"repo_password_secret_version": cty.NullVal(cty.String),
-			"create_repo_password_secret":  cty.NullVal(cty.Bool),
 			"grant_secret_accessor":        cty.NullVal(cty.Bool),
 			"repository_base":              cty.NullVal(cty.String),
 			"repository_path":              cty.NullVal(cty.String),
@@ -153,8 +149,7 @@ func TestArtifactRegistrySecretVersionValidationAndLocals(t *testing.T) {
 		}
 		preCtx := ocsEvalContext(vars)
 		preCtx.Variables["local"] = cty.ObjectVal(map[string]cty.Value{
-			"repository_name":             cty.StringVal("ar-demo-1234"),
-			"create_repo_password_secret": createSecret,
+			"repository_name": cty.StringVal("ar-demo-1234"),
 		})
 		for _, rule := range preconditions {
 			if !evalExpr(t, rule.condition, preCtx).True() {
@@ -166,24 +161,19 @@ func TestArtifactRegistrySecretVersionValidationAndLocals(t *testing.T) {
 
 	if !evalPreconditions(map[string]cty.Value{
 		"repo_password_secret_version": cty.StringVal("projects/p/secrets/s/versions/1"),
-	}, cty.False) {
+	}) {
 		t.Fatal("expected valid external secret version inputs to pass preconditions")
 	}
 	if evalPreconditions(map[string]cty.Value{
 		"repo_password":                cty.StringVal("pw"),
 		"repo_password_secret_version": cty.StringVal("projects/p/secrets/s/versions/1"),
-	}, cty.False) {
+	}) {
 		t.Fatal("expected mutual-exclusion precondition to reject repo_password + repo_password_secret_version")
 	}
 	if evalPreconditions(map[string]cty.Value{
-		"create_repo_password_secret":  cty.True,
-		"repo_password_secret_version": cty.StringVal("projects/p/secrets/s/versions/1"),
-	}, cty.True) {
-		t.Fatal("expected precondition to reject create_repo_password_secret=true with repo_password_secret_version")
-	}
-	if evalPreconditions(map[string]cty.Value{
-		"create_repo_password_secret": cty.False,
-	}, cty.False) {
-		t.Fatal("expected precondition to reject create_repo_password_secret=false without repo_password_secret_version")
+		"use_upstream_credentials": cty.False,
+		"grant_secret_accessor":    cty.True,
+	}) {
+		t.Fatal("expected precondition to reject grant_secret_accessor=true without use_upstream_credentials")
 	}
 }

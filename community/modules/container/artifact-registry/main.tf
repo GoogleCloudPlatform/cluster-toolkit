@@ -47,11 +47,7 @@ locals {
   # with a suffix like "-secret".
   derived_secret_name = format("%s-secret", local.repository_name)
 
-  create_repo_password_secret = var.use_upstream_credentials && (
-    var.create_repo_password_secret != null
-    ? var.create_repo_password_secret
-    : var.repo_password_secret_version == null
-  )
+  create_repo_password_secret = var.use_upstream_credentials && var.repo_password_secret_version == null
 
   grant_secret_accessor = var.use_upstream_credentials && (
     var.grant_secret_accessor != null ? var.grant_secret_accessor : local.create_repo_password_secret
