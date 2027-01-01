@@ -154,11 +154,18 @@ def _patch_main_mft_env(staging_parent: str, output_base: str, mft_mode: str):
     )
     stack.enter_context(mock.patch.object(_APP, "RemoveMftKernelModulesBlock"))
     stack.enter_context(mock.patch.object(_APP, "IsCosHost", return_value=False))
+    def _stage_fake_installer(*, staging_dir: str, **_kwargs) -> str:
+      unpacked_dir = Path(staging_dir) / "mft-test"
+      unpacked_dir.mkdir()
+      installer = unpacked_dir / "install.sh"
+      installer.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+      return str(installer)
+
     mock_download = stack.enter_context(
         mock.patch.object(
             _APP,
             "DownloadAndUnpackMft",
-            return_value="/var/tmp/mft-test/install.sh",
+            side_effect=_stage_fake_installer,
         )
     )
     stack.enter_context(
@@ -369,11 +376,18 @@ class MftStagingAndInstallerTest(unittest.TestCase):
         tempfile.TemporaryDirectory() as output_parent,
     ):
       output_base = os.path.join(output_parent, "goog_gpu_bug_reports")
+      installer_present = []
       with (
           _patch_main_mft_env(staging_parent, output_base, "auto")
           as mock_download,
           mock.patch.object(_APP, "IsMftInstalled", return_value=False),
-          mock.patch.object(_APP, "InstallMftUserspaceSoftware") as mock_install,
+          mock.patch.object(
+              _APP,
+              "InstallMftUserspaceSoftware",
+              side_effect=lambda *, mft_installer_path: installer_present.append(
+                  os.path.isfile(mft_installer_path)
+              ),
+          ) as mock_install,
           mock.patch.object(_APP, "AreMftKernelModulesLoaded", return_value=False),
           mock.patch.object(_APP, "LinkUnversionedLibraryAliases"),
           mock.patch.object(_APP, "IsNvidiaDriverInstalled", return_value=True),
@@ -392,8 +406,9 @@ class MftStagingAndInstallerTest(unittest.TestCase):
       self.assertFalse(os.path.exists(staging_dir))
       self.assertEqual(os.listdir(staging_parent), [])
       mock_install.assert_called_once_with(
-          mft_installer_path="/var/tmp/mft-test/install.sh"
+          mft_installer_path=os.path.join(staging_dir, "mft-test", "install.sh")
       )
+      self.assertEqual(installer_present, [True])
       run_dir = mock_gen.call_args.kwargs["output_directory"]
       self.assertTrue(run_dir.startswith(output_base + os.sep))
       self.assertEqual(stat.S_IMODE(os.stat(run_dir).st_mode), 0o700)
@@ -404,12 +419,19 @@ class MftStagingAndInstallerTest(unittest.TestCase):
         tempfile.TemporaryDirectory() as output_parent,
     ):
       output_base = os.path.join(output_parent, "goog_gpu_bug_reports")
+      installer_present = []
       with (
           _patch_main_mft_env(staging_parent, output_base, "never")
           as mock_download,
           mock.patch.object(_APP, "DisableMftKernelModules"),
           mock.patch.object(_APP, "IsMftInstalled", return_value=False),
-          mock.patch.object(_APP, "InstallMftUserspaceSoftware") as mock_install,
+          mock.patch.object(
+              _APP,
+              "InstallMftUserspaceSoftware",
+              side_effect=lambda *, mft_installer_path: installer_present.append(
+                  os.path.isfile(mft_installer_path)
+              ),
+          ) as mock_install,
           mock.patch.object(_APP, "AreMftKernelModulesLoaded", return_value=False),
           mock.patch.object(_APP, "LinkUnversionedLibraryAliases"),
           mock.patch.object(_APP, "IsNvidiaDriverInstalled", return_value=True),
@@ -427,8 +449,9 @@ class MftStagingAndInstallerTest(unittest.TestCase):
       self.assertTrue(staging_dir.startswith(staging_parent + os.sep))
       self.assertFalse(os.path.exists(staging_dir))
       mock_install.assert_called_once_with(
-          mft_installer_path="/var/tmp/mft-test/install.sh"
+          mft_installer_path=os.path.join(staging_dir, "mft-test", "install.sh")
       )
+      self.assertEqual(installer_present, [True])
 
   def test_main_skips_userspace_mft_download_after_dkms_download_failure(self):
     with (
