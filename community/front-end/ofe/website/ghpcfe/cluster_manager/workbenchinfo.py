@@ -44,17 +44,30 @@ class WorkbenchInfo:
         self.cloud_dir = "google"
 
     def create_workbench_dir(self, credentials):
+        if getattr(self.workbench, "cloud_state", "nm") != "nm":
+            raise RuntimeError(
+                f"Cannot initialize directory for workbench {self.workbench.id} "
+                f"in cloud_state {self.workbench.cloud_state!r}."
+            )
+        created_dir = False
         try:
             tfvars_data = self._build_terraform_vars()
             self.workbench_dir.mkdir(parents=True)
+            created_dir = True
 
             self.set_credentials(credentials)
             self.copy_terraform()
             self.copy_startup_script()
             self.prepare_terraform_vars(tfvars_data)
+            if self.workbench.status == "e":
+                self.workbench.status = "n"
+                self.workbench.save(update_fields=["status"])
         except Exception:
-            self.workbench.status = "e"
-            self.workbench.save(update_fields=["status"])
+            if created_dir:
+                shutil.rmtree(self.workbench_dir, ignore_errors=True)
+            if created_dir or not self.workbench_dir.exists():
+                self.workbench.status = "e"
+                self.workbench.save(update_fields=["status"])
             raise
 
     def _get_credentials_file(self):

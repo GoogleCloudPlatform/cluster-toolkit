@@ -333,7 +333,13 @@ class YamlScalarAndValidatorTests(unittest.TestCase):
             "10.0.0.5@tcp:10.0.0.6@tcp",
         ):
             self.assertIsNone(utils.validate_hostname_or_ip(valid_host))
-        for bad_host in ("10.0.0.5\nextra: 1", "bad host", "10.0.0.5@"):
+        for bad_host in (
+            "10.0.0.5\nextra: 1",
+            "bad host",
+            "10.0.0.5@",
+            "fe80::1%eth0",
+            "fe80::1%1",
+        ):
             self.assertIsNotNone(utils.validate_hostname_or_ip(bad_host))
 
         self.assertIsNone(utils.validate_export_name("/vol1/share"))
@@ -891,7 +897,21 @@ class TerraformJsonVarsTests(unittest.TestCase):
     def test_workbench_tfvars_emits_json_and_validates(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            cfg = {"baseDir": base, "server": {"gcs_bucket": "ofe-bucket-1"}}
+            (base / "infrastructure_files" / "workbench_tf" / "google").mkdir(
+                parents=True
+            )
+            wb_tmpl_dir = base / "infrastructure_files" / "gcs_bucket" / "workbench"
+            wb_tmpl_dir.mkdir(parents=True)
+            (wb_tmpl_dir / "startup_script_template.sh").write_text(
+                "# template\n", encoding="utf-8"
+            )
+            cfg = {
+                "baseDir": base,
+                "server": {
+                    "gcs_bucket": "ofe-bucket-1",
+                    "terraform_state_bucket": "ofe-state-1",
+                },
+            }
             wb = types.SimpleNamespace(
                 id=3,
                 cloud_region="us-central1",
@@ -903,32 +923,75 @@ class TerraformJsonVarsTests(unittest.TestCase):
                 machine_type="n1-standard-4",
                 boot_disk_type="PD_SSD",
                 boot_disk_capacity="150",
-                trusted_user=types.SimpleNamespace(email="alice@example.com"),
+                trusted_user=types.SimpleNamespace(
+                    email="alice@example.com",
+                    socialaccount_set=types.SimpleNamespace(first=lambda: None),
+                ),
+                attached_cluster=None,
+                mount_points=types.SimpleNamespace(order_by=lambda _f: []),
                 cloud_credential=types.SimpleNamespace(
                     detail=json.dumps({"project_id": "my-gcp-project"})
                 ),
+                cloud_state="nm",
                 status="n",
                 save=mock.Mock(),
             )
-            with mock.patch.object(utils, "load_config", return_value=cfg):
+            with mock.patch.object(
+                utils, "load_config", return_value=cfg
+            ), mock.patch.object(
+                utils, "get_state_namespace", return_value="20261231-abcd1234"
+            ):
                 wbi = workbenchinfo.WorkbenchInfo(wb)
+                wbi.create_workbench_dir(wb.cloud_credential.detail)
                 tf_dir = wbi.workbench_dir / "terraform" / wbi.cloud_dir
-                tf_dir.mkdir(parents=True)
-                wbi.prepare_terraform_vars()
 
             tfvars = json.loads(
                 (tf_dir / "terraform.tfvars.json").read_text(encoding="utf-8")
             )
-            self.assertEqual(tfvars["project_name"], "my-gcp-project")
-            self.assertEqual(tfvars["boot_disk_size_gb"], 150)
-            self.assertEqual(tfvars["owner_id"], ["alice@example.com"])
             self.assertEqual(
-                tfvars["wb_startup_script_name"],
-                "workbench/workbench_3_startup_script",
+                tfvars,
+                {
+                    "region": "us-central1",
+                    "zone": "us-central1-a",
+                    "project_name": "my-gcp-project",
+                    "network_name": "wb-vpc",
+                    "subnet_name": "wb-subnet",
+                    "machine_type": "n1-standard-4",
+                    "boot_disk_type": "PD_SSD",
+                    "boot_disk_size_gb": 150,
+                    "trusted_user": "alice@example.com",
+                    "owner_id": ["alice@example.com"],
+                    "wb_startup_script_name": "workbench/workbench_3_startup_script",
+                    "wb_startup_script_bucket": "ofe-bucket-1",
+                },
             )
 
+            # Duplicate create on existing directory must not overwrite status.
+            with mock.patch.object(utils, "load_config", return_value=cfg):
+                with self.assertRaises(FileExistsError):
+                    workbenchinfo.WorkbenchInfo(wb).create_workbench_dir(
+                        wb.cloud_credential.detail
+                    )
+            self.assertEqual(wb.status, "n")
+            wb.save.assert_not_called()
+
+            # Already-materialized workbench must be rejected before touching disk/status.
+            wb_live = types.SimpleNamespace(
+                **{**wb.__dict__, "cloud_state": "m", "status": "r", "save": mock.Mock()}
+            )
+            with mock.patch.object(utils, "load_config", return_value=cfg):
+                with self.assertRaises(RuntimeError):
+                    workbenchinfo.WorkbenchInfo(wb_live).create_workbench_dir(
+                        wb_live.cloud_credential.detail
+                    )
+            self.assertEqual(wb_live.status, "r")
+            wb_live.save.assert_not_called()
+
             (tf_dir / "terraform.tfvars.json").unlink()
-            wb.trusted_user = types.SimpleNamespace(email='bad"\n@x')
+            wb.trusted_user = types.SimpleNamespace(
+                email='bad"\n@x',
+                socialaccount_set=types.SimpleNamespace(first=lambda: None),
+            )
             with mock.patch.object(utils, "load_config", return_value=cfg):
                 wbi = workbenchinfo.WorkbenchInfo(wb)
                 with self.assertRaisesRegex(ValueError, r"invalid trusted_user"):
@@ -943,8 +1006,44 @@ class TerraformJsonVarsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, r"invalid trusted_user"):
                     wbi_bad.create_workbench_dir(wb_bad.cloud_credential.detail)
             self.assertFalse(wbi_bad.workbench_dir.exists())
+            self.assertEqual(wb_bad.cloud_state, "nm")
             self.assertEqual(wb_bad.status, "e")
             wb_bad.save.assert_called_once_with(update_fields=["status"])
+
+            # Post-mkdir failure cleans up partial directory and a later retry recovers status.
+            wb_retry = types.SimpleNamespace(
+                **{
+                    **wb.__dict__,
+                    "id": 5,
+                    "trusted_user": types.SimpleNamespace(
+                        email="alice@example.com",
+                        socialaccount_set=types.SimpleNamespace(first=lambda: None),
+                    ),
+                    "status": "n",
+                    "save": mock.Mock(),
+                }
+            )
+            bad_cfg = {"baseDir": base, "server": {"gcs_bucket": "ofe-bucket-1"}}
+            with mock.patch.object(
+                utils, "load_config", return_value=bad_cfg
+            ), mock.patch.object(
+                utils, "get_state_namespace", return_value="20261231-abcd1234"
+            ):
+                wbi_retry = workbenchinfo.WorkbenchInfo(wb_retry)
+                with self.assertRaises(RuntimeError):
+                    wbi_retry.create_workbench_dir(wb_retry.cloud_credential.detail)
+            self.assertFalse(wbi_retry.workbench_dir.exists())
+            self.assertEqual(wb_retry.status, "e")
+
+            with mock.patch.object(
+                utils, "load_config", return_value=cfg
+            ), mock.patch.object(
+                utils, "get_state_namespace", return_value="20261231-abcd1234"
+            ):
+                workbenchinfo.WorkbenchInfo(wb_retry).create_workbench_dir(
+                    wb_retry.cloud_credential.detail
+                )
+            self.assertEqual(wb_retry.status, "n")
 
 
 if __name__ == "__main__":

@@ -164,8 +164,9 @@ def validate_hostname_or_ip(value):
     if not isinstance(value, str) or _has_control_chars(value):
         return "Must be a valid hostname, IP address, or Lustre MGS NID."
     try:
-        ipaddress.ip_address(value)
-        return None
+        addr = ipaddress.ip_address(value)
+        if getattr(addr, "scope_id", None) is None:
+            return None
     except ValueError:
         pass
     if _is_valid_hostname(value):
