@@ -57,7 +57,7 @@ def _check_user_quota(user, job_cost, exclude_job_cost=Decimal(0)):
         quota_remaining = user.quota_amount - current_spend
         # Fudge to nearest cent to avoid "apparently equal" issues in user
         # display
-        if job_cost > (quota_remaining - _QUOTA_ROUNDING_TOLERANCE):
+        if job_cost > (quota_remaining + _QUOTA_ROUNDING_TOLERANCE):
             return (
                 "Error: Insufficient quota remaining (have "
                 f"${quota_remaining:0.2f}, job would require "

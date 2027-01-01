@@ -903,22 +903,26 @@ class JobViewsScopingTests(unittest.TestCase):
         sent_data = mod.c2.send_command.call_args.kwargs["data"]
         self.assertEqual(sent_data["container_image"], "gcr.io/proj/img:latest")
 
-        # Rounding tolerance boundary: job_cost == quota_remaining - 0.005 passes;
-        # job_cost == quota_remaining is rejected.
-        mod.c2.send_command.reset_mock()
+        # Rounding tolerance boundary: job_cost up to quota_remaining + 0.005
+        # passes; job_cost > quota_remaining + 0.005 is rejected.
         mod.c2.send_command.side_effect = None
-        u_edge_ok = _make_user("l", quota_amount="10.00", total_spend="9.995")
-        job_edge_ok = _make_job(status="n", job_cost=Decimal("9.995"))
-        _bind_job(job_edge_ok, u_edge_ok)
-        view.post(types.SimpleNamespace(user=u_edge_ok), pk=88)
-        self.assertEqual(job_edge_ok.status, "p")
-        mod.c2.send_command.assert_called_once()
+        for edge_cost in ("10.000", "10.004", "10.005"):
+            with self.subTest(edge_cost=edge_cost):
+                mod.c2.send_command.reset_mock()
+                u_edge_ok = _make_user(
+                    "l", quota_amount="10.00", total_spend=edge_cost
+                )
+                job_edge_ok = _make_job(status="n", job_cost=Decimal(edge_cost))
+                _bind_job(job_edge_ok, u_edge_ok)
+                view.post(types.SimpleNamespace(user=u_edge_ok), pk=88)
+                self.assertEqual(job_edge_ok.status, "p")
+                mod.c2.send_command.assert_called_once()
 
         mod.c2.send_command.reset_mock()
         mod.messages.error.reset_mock()
         self.job_update_calls.clear()
-        _make_user("l", quota_amount="10.00", total_spend="10.000")
-        job_edge_over = _make_job(status="n", job_cost=Decimal("10.000"))
+        _make_user("l", quota_amount="10.00", total_spend="10.006")
+        job_edge_over = _make_job(status="n", job_cost=Decimal("10.006"))
         _bind_job(job_edge_over, stale_request_user)
         view.post(types.SimpleNamespace(user=stale_request_user), pk=88)
         self.assertEqual(job_edge_over.status, "n")
@@ -926,7 +930,7 @@ class JobViewsScopingTests(unittest.TestCase):
         mod.c2.send_command.assert_not_called()
         mod.messages.error.assert_called_once()
         self.assertIn(
-            "Insufficient quota remaining",
+            "have $10.00, job would require $10.01",
             mod.messages.error.call_args[0][1],
         )
 
