@@ -1099,14 +1099,14 @@ class JobViewsScopingTests(unittest.TestCase):
                     save=lambda commit=False, obj=new_job: obj,
                     add_error=mock.MagicMock(),
                 )
-                with mock.patch.object(mod.BackendJobRun, "post") as run_post:
+                with mock.patch.object(mod.BackendJobRun, "run_job") as run_job:
                     res = view.form_valid(form)
                 self.assertEqual(res, "INVALID")
                 self.assertEqual(self.lock_order, ["User"])
                 # form_invalid must run after transaction.atomic() exits.
                 self.assertEqual(invalid_atomic_depths, [0])
                 new_job.save.assert_not_called()
-                run_post.assert_not_called()
+                run_job.assert_not_called()
                 form.add_error.assert_called_once()
                 self.assertIn(
                     "Insufficient quota remaining",
@@ -1123,18 +1123,20 @@ class JobViewsScopingTests(unittest.TestCase):
                     self.lock_order.clear()
                     new_job.save.reset_mock()
                     form.add_error.reset_mock()
-                    with mock.patch.object(mod.BackendJobRun, "post") as run_post:
+                    with mock.patch.object(
+                        mod.BackendJobRun, "run_job"
+                    ) as run_job:
                         res = view.form_valid(form)
                     self.assertEqual(res, "INVALID")
                     self.assertEqual(self.lock_order, ["User"])
                     new_job.save.assert_not_called()
-                    run_post.assert_not_called()
+                    run_job.assert_not_called()
                     self.assertIn(
                         "quota disabled", form.add_error.call_args[0][1].lower()
                     )
 
                 # Allowed path: save() runs inside transaction.atomic(), while
-                # BackendJobRun.post runs after transaction.atomic() exits.
+                # BackendJobRun.run_job runs after transaction.atomic() exits.
                 locked_user.quota_type = "l"
                 locked_user.quota_amount = Decimal("20.00")
                 self.lock_order.clear()
@@ -1148,19 +1150,19 @@ class JobViewsScopingTests(unittest.TestCase):
                 form.add_error.reset_mock()
                 with mock.patch.object(
                     mod.BackendJobRun,
-                    "post",
+                    "run_job",
                     side_effect=lambda *a, **kw: (
                         post_atomic_depths.append(self.atomic_depth),
                         "POSTED",
                     )[1],
-                ) as run_post:
+                ) as run_job:
                     res = view.form_valid(form)
                 self.assertEqual(res, "POSTED")
                 self.assertEqual(self.lock_order, ["User"])
                 self.assertEqual(save_atomic_depths, [1])
                 self.assertEqual(post_atomic_depths, [0])
                 form.add_error.assert_not_called()
-                run_post.assert_called_once_with(view.request, pk=99)
+                run_job.assert_called_once_with(view.request, pk=99)
 
                 # Dispatch failure cleans up the newly created status="n" row
                 # so transient errors do not leak user quota.
@@ -1168,7 +1170,7 @@ class JobViewsScopingTests(unittest.TestCase):
                 self.job_delete_side_effect = None
                 with mock.patch.object(
                     mod.BackendJobRun,
-                    "post",
+                    "run_job",
                     side_effect=RuntimeError("pubsub down"),
                 ):
                     with self.assertRaisesRegex(RuntimeError, "pubsub down"):
@@ -1185,7 +1187,7 @@ class JobViewsScopingTests(unittest.TestCase):
                 )
                 with mock.patch.object(
                     mod.BackendJobRun,
-                    "post",
+                    "run_job",
                     side_effect=RuntimeError("pubsub down"),
                 ):
                     with self.assertRaisesRegex(RuntimeError, "pubsub down"):

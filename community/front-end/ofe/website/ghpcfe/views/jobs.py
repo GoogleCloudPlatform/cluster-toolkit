@@ -87,7 +87,7 @@ def _save_and_submit_job(view, form):
         form.add_error(None, quota_error)
         return view.form_invalid(form)
     try:
-        return BackendJobRun().post(view.request, pk=view.object.pk)
+        return BackendJobRun.run_job(view.request, pk=view.object.pk)
     except Exception:
         try:
             Job.objects.filter(
@@ -573,6 +573,10 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
         return super().handle_no_permission()
 
     def post(self, request, pk):
+        return self.run_job(request, pk=pk)
+
+    @staticmethod
+    def run_job(request, pk):
         error_message = None
         user_uid = None
         with transaction.atomic():

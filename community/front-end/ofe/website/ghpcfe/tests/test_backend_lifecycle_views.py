@@ -2019,9 +2019,9 @@ class RemainingBackendPostViewTests(unittest.TestCase):
 
         with mock.patch.object(
             job_mod.BackendJobRun,
-            "post",
+            "run_job",
             return_value=types.SimpleNamespace(url="/job-detail/21"),
-        ) as run_post:
+        ) as run_job:
             jc = job_mod.JobCreateView2()
             jc.request = types.SimpleNamespace(user=job_user)
             jc.kwargs = {"app": 5, "cluster": 7}
@@ -2036,9 +2036,9 @@ class RemainingBackendPostViewTests(unittest.TestCase):
                 types.SimpleNamespace(save=lambda commit=False: created_job)
             )
             self.assertEqual(jc_resp.url, "/job-detail/21")
-            run_post.assert_called_once_with(jc.request, pk=21)
+            run_job.assert_called_once_with(jc.request, pk=21)
 
-            run_post.reset_mock()
+            run_job.reset_mock()
             jr = job_mod.JobRerunView()
             jr.request = types.SimpleNamespace(user=job_user)
             jr.kwargs = {"job": 20}
@@ -2050,7 +2050,7 @@ class RemainingBackendPostViewTests(unittest.TestCase):
                 types.SimpleNamespace(save=lambda commit=False: created_job)
             )
             self.assertEqual(jr_resp.url, "/job-detail/21")
-            run_post.assert_called_once_with(jr.request, pk=21)
+            run_job.assert_called_once_with(jr.request, pk=21)
 
 
 if __name__ == "__main__":
