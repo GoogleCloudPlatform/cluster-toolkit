@@ -413,7 +413,10 @@ class SetupGrafanaCommandTests(unittest.TestCase):
         api_instance = mock.MagicMock()
         api_instance.admin.create_user.return_value = {"id": 2}
         grafana_face_mock = mock.MagicMock(return_value=api_instance)
-        users = [types.SimpleNamespace(pk=1, username="admin", email="Admin@Example.com")]
+        users = [
+            types.SimpleNamespace(pk=5, username="dup", email="admin@example.com"),
+            types.SimpleNamespace(pk=1, username="admin", email="Admin@Example.com"),
+        ]
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cmd_mod = _load_setup_grafana_module(
@@ -445,14 +448,22 @@ class SetupGrafanaCommandTests(unittest.TestCase):
             )
 
     def test_setup_grafana_fails_fast_when_email_empty_or_user_missing(self):
-        users = [types.SimpleNamespace(pk=1, username="admin", email="admin@example.com")]
-        for email in ("", "   ", "missing@example.com"):
+        users = [
+            types.SimpleNamespace(pk=1, username="admin", email="admin@example.com"),
+            types.SimpleNamespace(pk=2, username="service", email=""),
+        ]
+        cases = (
+            ("", "Email address is required"),
+            ("   ", "Email address is required"),
+            ("missing@example.com", "No Django user found"),
+        )
+        for email, expected_msg in cases:
             with self.subTest(email=email), tempfile.TemporaryDirectory() as tmpdir:
                 grafana_face_mock = mock.MagicMock()
                 cmd_mod = _load_setup_grafana_module(
                     users, grafana_face_mock, base_dir=pathlib.Path(tmpdir)
                 )
-                with self.assertRaises(_StubCommandError):
+                with self.assertRaisesRegex(_StubCommandError, expected_msg):
                     cmd_mod.Command().handle(email=email)
                 grafana_face_mock.assert_not_called()
 
