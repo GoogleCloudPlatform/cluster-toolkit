@@ -15,6 +15,7 @@
 """Unit tests for user email uniqueness and Grafana proxy setup."""
 
 import ast
+import errno
 import importlib.util
 import json
 import os
@@ -297,6 +298,8 @@ class UserModelEmailConstraintTests(unittest.TestCase):
 
     def test_user_admin_uses_admin_change_form_and_add_fieldsets_email(self):
         _, assigns = _find_class_assigns(ADMIN_PATH, "UserAdmin")
+        self.assertIn("add_form", assigns)
+        self.assertEqual(ast.unparse(assigns["add_form"]), "UserCreationForm")
         self.assertIn("form", assigns)
         self.assertEqual(ast.unparse(assigns["form"]), "UserAdminChangeForm")
         self.assertIn("add_fieldsets", assigns)
@@ -358,6 +361,13 @@ class UserFormUniqueEmailTests(unittest.TestCase):
                     form = form_cls(cleaned_data={"email": bad_email}, instance=instance)
                     with self.assertRaises(_StubValidationError):
                         form.clean_email()
+
+    def test_user_forms_expose_required_meta_fields(self):
+        self.assertEqual(
+            self.forms_mod.UserCreationForm.Meta.fields, ("username", "email")
+        )
+        self.assertIn("email", self.forms_mod.UserUpdateForm.Meta.fields)
+        self.assertIn("email", self.forms_mod.UserAdminUpdateForm.Meta.fields)
 
 
 class GrafanaProxyUserTests(unittest.TestCase):
@@ -489,13 +499,106 @@ class GrafanaAdminPasswordTests(unittest.TestCase):
 
             link_path = base / ".symlink_pw"
             os.symlink(pw_file, link_path)
-            with self.assertRaises(OSError):
+            with self.assertRaises(OSError) as link_ctx:
                 g_mod.get_grafana_admin_password(link_path)
+            if hasattr(os, "O_NOFOLLOW"):
+                self.assertEqual(link_ctx.exception.errno, errno.ELOOP)
+
+            dangling_link = base / ".dangling_pw"
+            os.symlink(base / ".missing_target", dangling_link)
+            with self.assertRaises(OSError) as dangling_ctx:
+                g_mod.get_grafana_admin_password(dangling_link)
+            if hasattr(os, "O_NOFOLLOW"):
+                self.assertEqual(dangling_ctx.exception.errno, errno.ELOOP)
+            self.assertFalse((base / ".missing_target").exists())
+
+            dir_path = base / ".dir_pw"
+            dir_path.mkdir()
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                g_mod.get_grafana_admin_password(dir_path)
 
             empty_path = base / ".empty_pw"
             empty_path.write_text("  \n", encoding="utf-8")
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "Secret file is empty"):
                 g_mod.get_grafana_admin_password(empty_path)
+
+            race_path = base / ".race_pw"
+
+            def _racy_link(_src, dst):
+                pathlib.Path(dst).write_text("winner-pw\n", encoding="utf-8")
+                raise FileExistsError(str(dst))
+
+            with mock.patch.object(os, "link", side_effect=_racy_link):
+                self.assertEqual(
+                    g_mod.get_grafana_admin_password(race_path), "winner-pw"
+                )
+            self.assertEqual(list(base.glob(".race_pw.*.tmp")), [])
+
+    def test_grafana_admin_call_rotates_legacy_secret_on_401(self):
+        class _GrafanaHTTPStatusError(Exception):
+            def __init__(self, status_code):
+                super().__init__(f"HTTP {status_code}")
+                self.status_code = status_code
+
+        creds_json = json.dumps({
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "client_email": "sa@proj.iam.gserviceaccount.com",
+            "project_id": "proj-1",
+            "private_key": "fake-key",
+        })
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = pathlib.Path(tmpdir)
+            primary_api = mock.MagicMock()
+            primary_api.datasource.create_datasource.side_effect = [
+                _GrafanaHTTPStatusError(401),
+                None,
+            ]
+            legacy_api = mock.MagicMock()
+            face_mock = mock.MagicMock(side_effect=[primary_api, legacy_api])
+            g_mod, _ = _load_grafana_modules(base_dir=base, grafana_face_mock=face_mock)
+
+            g_mod.add_gcp_datasource("ds-1", creds_json)
+            dedicated_pw = (base / ".grafana_admin_password").read_text(
+                encoding="utf-8"
+            ).strip()
+            self.assertEqual(
+                [c.kwargs["auth"] for c in face_mock.call_args_list],
+                [("admin", dedicated_pw), ("admin", "test-secret")],
+            )
+            legacy_api.admin.change_user_password.assert_called_once_with(
+                1, dedicated_pw
+            )
+            self.assertEqual(primary_api.datasource.create_datasource.call_count, 2)
+
+            # Non-401 errors propagate without attempting legacy rotation.
+            err_api = mock.MagicMock()
+            err_api.datasource.create_datasource.side_effect = _GrafanaHTTPStatusError(500)
+            face_mock.reset_mock(side_effect=True)
+            face_mock.side_effect = [err_api]
+            with self.assertRaises(_GrafanaHTTPStatusError) as ctx:
+                g_mod.add_gcp_datasource("ds-2", creds_json)
+            self.assertEqual(ctx.exception.status_code, 500)
+            self.assertEqual(face_mock.call_count, 1)
+
+            # Failed legacy rotation re-raises the original 401 error.
+            orig_401 = _GrafanaHTTPStatusError(401)
+            fail_primary = mock.MagicMock()
+            fail_primary.dashboard.update_dashboard.side_effect = orig_401
+            fail_legacy = mock.MagicMock()
+            fail_legacy.admin.change_user_password.side_effect = RuntimeError("denied")
+            face_mock.reset_mock(side_effect=True)
+            face_mock.side_effect = [fail_primary, fail_legacy]
+            cluster = types.SimpleNamespace(
+                name="c1",
+                cloud_id="cid-1",
+                cloud_credential=types.SimpleNamespace(
+                    name="ds-1", detail=creds_json
+                ),
+            )
+            with self.assertRaises(_GrafanaHTTPStatusError) as ctx_401:
+                g_mod.create_cluster_dashboard(cluster)
+            self.assertIs(ctx_401.exception, orig_401)
 
     def test_grafana_admin_password_skips_fchmod_when_not_owner(self):
         with tempfile.TemporaryDirectory() as tmpdir:

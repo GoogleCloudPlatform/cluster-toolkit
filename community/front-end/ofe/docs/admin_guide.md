@@ -899,6 +899,41 @@ Any pre-existing `C2Callback` rows left in the database are migrated with empty
 callback metadata; delayed replies matching those rows are logged and skipped
 without interrupting the service.
 
+### Updating Grafana proxy authentication and user email constraints on an existing deployment
+
+Because `startup.sh` does not re-run once `/opt/gcluster/.setup_complete`
+exists, upgrading an existing TKFE deployment in place requires a few manual
+steps so Django migrations and Grafana proxy logins continue to work cleanly:
+
+1. **Deduplicate case-colliding user emails before running `migrate`.** The
+   `ghpcfe_user_email_ci_unique` constraint enforces case-insensitive
+   uniqueness for non-empty `User.email` values. Before running
+   `python manage.py migrate`, inspect existing rows in Django Admin (or via
+   `manage.py shell`) and resolve any duplicate emails that differ only by
+   case.
+2. **Switch Grafana proxy auth to `username` and restart Grafana.** In
+   `/etc/grafana/grafana.ini` under `[auth.proxy]`, change
+   `header_property = email` to `header_property = username`, then restart
+   Grafana:
+
+   ```shell
+   sudo sed -i 's/^header_property = email$/header_property = username/' /etc/grafana/grafana.ini
+   sudo systemctl restart grafana-server.service
+   ```
+
+3. **Update existing Grafana admin login(s) to `ofe-user-<pk>`.**
+   `GrafanaProxyView` sends `X-WEBAUTH-USER: ofe-user-<pk>` (where `<pk>` is
+   the user's Django primary key). For each existing Grafana `Admin` user
+   created by an earlier `setup_grafana` run (whose `login` is still their
+   email address), update their Grafana `login` to `ofe-user-<pk>` via
+   Grafana's Server Admin UI or API (`PUT /api/users/<grafana_user_id>`).
+
+The local Grafana `admin` API password is stored in
+`website/.grafana_admin_password` (mode `0600`). On upgraded deployments where
+Grafana's `admin` user still uses Django's `SECRET_KEY`, TKFE automatically
+rotates Grafana's `admin` password to the dedicated password on the first
+Grafana admin API call.
+
 ### Reverting to an older TKFE release
 
 A TKFE release from before state was held in Cloud Storage expects state on

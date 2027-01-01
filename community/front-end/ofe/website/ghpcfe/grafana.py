@@ -112,26 +112,45 @@ def grafana_proxy_user(user):
     return f"ofe-user-{user.pk}"
 
 
+def _call_grafana_admin(action, host="localhost:3000"):
+    """Run action(api) as Grafana admin, rotating legacy SECRET_KEY on 401."""
+    password = get_grafana_admin_password()
+    api = GrafanaFace(auth=("admin", password), host=host)
+    try:
+        return action(api)
+    except Exception as exc:  # pylint: disable=broad-except
+        legacy_secret = getattr(settings, "SECRET_KEY", None)
+        if (
+            getattr(exc, "status_code", None) != 401
+            or not legacy_secret
+            or legacy_secret == password
+        ):
+            raise
+        try:
+            legacy_api = GrafanaFace(auth=("admin", legacy_secret), host=host)
+            legacy_api.admin.change_user_password(1, password)
+        except Exception:  # pylint: disable=broad-except
+            raise exc from None
+        return action(api)
+
+
 def add_gcp_datasource(name, creds):
-    auth = ("admin", get_grafana_admin_password())
-    api = GrafanaFace(auth=auth, host="localhost:3000")
     creds = json.loads(creds)
-    api.datasource.create_datasource(
-        {
-            "name": name,
-            "type": "stackdriver",
-            "access": "proxy",
-            "jsonData": {
-                "authenticationType": "jwt",
-                "tokenUri": creds["token_uri"],
-                "clientEmail": creds["client_email"],
-                "defaultProject": creds["project_id"],
-            },
-            "secureJsonData": {
-                "privateKey": creds["private_key"],
-            }
-        }
-    )
+    payload = {
+        "name": name,
+        "type": "stackdriver",
+        "access": "proxy",
+        "jsonData": {
+            "authenticationType": "jwt",
+            "tokenUri": creds["token_uri"],
+            "clientEmail": creds["client_email"],
+            "defaultProject": creds["project_id"],
+        },
+        "secureJsonData": {
+            "privateKey": creds["private_key"],
+        },
+    }
+    _call_grafana_admin(lambda api: api.datasource.create_datasource(payload))
 
 
 def create_cluster_dashboard(cluster):
@@ -421,9 +440,9 @@ def create_cluster_dashboard(cluster):
         "filderId": 0,
         "overwrite": True,
     }
-    auth = ("admin", get_grafana_admin_password())
-    api = GrafanaFace(auth=auth, host="localhost:3000")
-    dash = api.dashboard.update_dashboard(dashboard)
+    dash = _call_grafana_admin(
+        lambda api: api.dashboard.update_dashboard(dashboard)
+    )
     # {id, slug, status: success, uid, url, version}
     if dash["status"] != "success":
         logger.error("Grafana Dashboard creation failed! Ret: %s", dash)
