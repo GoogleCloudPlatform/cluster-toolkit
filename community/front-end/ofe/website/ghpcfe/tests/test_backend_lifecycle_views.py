@@ -1346,7 +1346,6 @@ class BackendActionTemplateTests(unittest.TestCase):
             "backend-user-gcp-auth",
             "backend-spack-install",
             "backend-custom-app-install",
-            "backend-job-run",
         )
         pattern = re.compile(
             rf'<a\b[^>]*href=[\'"]{{%\s*url\s+[\'"](?:{"|".join(re.escape(u) for u in post_only_urls)})[\'"]',
@@ -1823,7 +1822,7 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             self.assertIn("application-detail", resp.url)
             self.assertEqual(c2_mod.send_command.call_args.args[:2], (3, expected_cmd))
 
-        # Jobs: BackendJobRun.handle_no_permission + JobCreateView2 / JobRerunView
+        # Jobs: JobCreateView2 / JobRerunView
         from decimal import Decimal
 
         part = types.SimpleNamespace(
@@ -1995,12 +1994,6 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             ),
         }
         job_mod = _load_file(f"{job_pkg}.views.jobs", VIEWS_DIR / "jobs.py", job_stubs)
-        run_view = job_mod.BackendJobRun()
-        run_view.kwargs = {"pk": 21}
-        run_view.request = types.SimpleNamespace(user=anon)
-        self.assertTrue(
-            run_view.handle_no_permission().login_next.startswith("/job-detail/")
-        )
 
         with mock.patch.object(
             job_mod.BackendJobRun,
@@ -2036,6 +2029,27 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             )
             self.assertEqual(jr_resp.url, "/job-detail/21")
             run_post.assert_called_once_with(jr.request, pk=21)
+
+            # The job costs $1.50 and the user has already spent $25.00.
+            for quota_type, amount, error in (
+                ("d", "100.00", "quota disabled"),
+                ("l", "26.00", "Insufficient quota"),
+            ):
+                job_user.quota_type = quota_type
+                job_user.quota_amount = Decimal(amount)
+                for view in (jc, jr):
+                    with self.subTest(view=type(view).__name__, quota=quota_type):
+                        run_post.reset_mock()
+                        created_job.save.reset_mock()
+                        view.form_invalid = lambda form: "invalid"
+                        form = types.SimpleNamespace(
+                            save=lambda commit=False: created_job,
+                            add_error=mock.MagicMock(),
+                        )
+                        self.assertEqual(view.form_valid(form), "invalid")
+                        self.assertIn(error, form.add_error.call_args.args[1])
+                        created_job.save.assert_not_called()
+                        run_post.assert_not_called()
 
 
 if __name__ == "__main__":

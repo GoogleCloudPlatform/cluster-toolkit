@@ -606,6 +606,11 @@ class JobViewsScopingTests(unittest.TestCase):
                 )
             tampered.save.assert_not_called()
 
+    def test_backend_job_run_has_no_url_route(self):
+        src = (GHPCFE_DIR / "urls.py").read_text(encoding="utf-8")
+        self.assertNotIn("BackendJobRun", src)
+        self.assertNotIn("backend/job-run", src)
+
     def test_backend_job_run_enforces_owner_and_checks_cluster_before_save(self):
         mod = self._load_jobs()
         normal = _StubUser(pk=2, is_authenticated=True)

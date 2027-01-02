@@ -18,7 +18,6 @@ from decimal import Decimal
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.contrib.auth.views import redirect_to_login
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpResponseRedirect
@@ -558,15 +557,12 @@ class JobViewSet(viewsets.ReadOnlyModelViewSet):
 # Other supporting views
 
 
-class BackendJobRun(LoginRequiredMixin, generic.View):
-    """Backend handler to push job info to c2daemon on the cluster"""
+class BackendJobRun:
+    """Push job info to c2daemon on the cluster.
 
-    def handle_no_permission(self):
-        if not self.request.user.is_authenticated:
-            return redirect_to_login(
-                reverse("job-detail", kwargs={"pk": self.kwargs["pk"]})
-            )
-        return super().handle_no_permission()
+    Has no URL route: JobCreateView2 and JobRerunView check the user's quota,
+    save a new job, and then call post() directly.
+    """
 
     def post(self, request, pk):
         job = get_object_or_404(
