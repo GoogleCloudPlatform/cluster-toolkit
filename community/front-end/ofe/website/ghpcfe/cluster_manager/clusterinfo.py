@@ -38,7 +38,13 @@ from . import cloud_info
 from . import utils
 
 from .. import grafana
-from ..models import Cluster, ApplicationInstallationLocation, ComputeInstance, ContainerRegistry
+from ..models import (
+    ApplicationInstallationLocation,
+    Cluster,
+    ComputeInstance,
+    ContainerRegistry,
+    no_line_breaks_validator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +233,9 @@ class ClusterInfo:
                 'mount_options': mp.mount_options,
                 'fs_type': mp.fstype_name
             }
+            # Rows saved before the model validators existed are not rechecked.
+            for key in ("server_ip", "remote_mount", "local_mount", "mount_options"):
+                no_line_breaks_validator(context[key])
             rendered_yaml = template.render(context)
             indented_yaml = self.indent_text(rendered_yaml, 1) # Indent as necessary...
             filesystems_yaml.append(indented_yaml)

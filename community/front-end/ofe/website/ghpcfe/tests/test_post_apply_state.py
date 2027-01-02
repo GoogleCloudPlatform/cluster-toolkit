@@ -103,6 +103,7 @@ def _load_clusterinfo():
         ApplicationInstallationLocation=mock.MagicMock(),
         ComputeInstance=mock.MagicMock(),
         ContainerRegistry=mock.MagicMock(),
+        no_line_breaks_validator=mock.MagicMock(),
     )
     for name in ("c2", "cloud_info"):
         stubs[f"ofe_stub.cluster_manager.{name}"] = mock.MagicMock()

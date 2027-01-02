@@ -446,6 +446,7 @@ class ModelAndWriterValidatorTests(unittest.TestCase):
                 Cluster=object,
                 ComputeInstance=object,
                 ContainerRegistry=object,
+                no_line_breaks_validator=mock.MagicMock(),
             ),
             f"{pkg}.cluster_manager": _package(
                 f"{pkg}.cluster_manager",

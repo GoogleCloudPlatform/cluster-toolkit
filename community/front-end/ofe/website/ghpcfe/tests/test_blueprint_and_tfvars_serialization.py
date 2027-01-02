@@ -14,6 +14,7 @@
 
 """Tests for values written to cluster blueprints and network Terraform files."""
 
+import ast
 import importlib.util
 import json
 import re
@@ -138,6 +139,105 @@ def _load_vpc():
             ),
         },
     )
+
+
+def _load_clusterinfo(validator):
+    names = (
+        "django",
+        "django.core",
+        "django.core.exceptions",
+        "django.template",
+        "django.utils",
+        "google",
+        "google.api_core",
+        "google.api_core.exceptions",
+        "website",
+        "website.settings",
+        "ofe_bp",
+        "ofe_bp.cluster_manager",
+    )
+    return _load(
+        "ofe_bp.cluster_manager.clusterinfo",
+        CLUSTER_MANAGER / "clusterinfo.py",
+        {
+            **{name: mock.MagicMock() for name in names},
+            "ofe_bp.models": mock.MagicMock(no_line_breaks_validator=validator),
+        },
+    )
+
+
+class MountFieldTests(unittest.TestCase):
+    """Mount fields may not hold line breaks."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tree = ast.parse((GHPCFE / "models.py").read_text(encoding="utf-8"))
+        (call,) = (
+            node.value
+            for node in cls.tree.body
+            if isinstance(node, ast.Assign)
+            and node.targets[0].id == "no_line_breaks_validator"
+        )
+        cls.options = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
+
+    def _validate(self, value):
+        """Apply the model validator's options as RegexValidator does."""
+        found = bool(re.search(self.options["regex"], str(value)))
+        if found == self.options["inverse_match"]:
+            raise ValueError(self.options["message"])
+
+    def test_model_fields_use_validator(self):
+        fields = {
+            (cls.name, node.targets[0].id)
+            for cls in self.tree.body
+            if isinstance(cls, ast.ClassDef)
+            for node in cls.body
+            if isinstance(node, ast.Assign)
+            and "no_line_breaks_validator" in ast.unparse(node.value)
+        }
+        self.assertEqual(
+            fields,
+            {
+                ("Filesystem", "hostname_or_ip"),
+                ("FilesystemExport", "export_name"),
+                ("MountPoint", "mount_options"),
+                ("MountPoint", "mount_path"),
+                ("WorkbenchMountPoint", "mount_path"),
+            },
+        )
+
+    def test_saved_rows_are_checked(self):
+        module = _load_clusterinfo(self._validate)
+        good = {
+            "server_name": "10.0.0.2",
+            "export_name": "/share",
+            "mount_path": "/data",
+            "mount_options": "",
+        }
+        for changes, accepted in (
+            ({}, True),
+            ({"server_name": None}, True),
+            *(({key: "a\nb"}, False) for key in good),
+            *(({key: "a\r"}, False) for key in good),
+        ):
+            with self.subTest(changes=changes):
+                row = {**good, **changes}
+                mount = mock.Mock(id=1, fstype_name="nfs", **row)
+                mount.export = mock.Mock(**row)
+                info = module.ClusterInfo.__new__(module.ClusterInfo)
+                info.env = mock.Mock()
+                render = info.env.get_template.return_value.render
+                render.return_value = ""
+                info.cluster = mock.MagicMock()
+                info.cluster.mount_points.order_by.return_value = [mount]
+                info.cluster.shared_fs.exports.all.return_value = []
+                if accepted:
+                    info._prepare_ghpc_filesystems()
+                    render.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(ValueError, "line breaks"):
+                        info._prepare_ghpc_filesystems()
+                    render.assert_not_called()
 
 
 class BlueprintTemplateTests(unittest.TestCase):
