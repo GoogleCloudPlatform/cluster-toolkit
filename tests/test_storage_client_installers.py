@@ -19,10 +19,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+from typing import Any
 import unittest
 
 import yaml
@@ -35,12 +37,39 @@ WEKA_TEMPLATES = WEKA_MODULE / "templates"
 
 TOOL = '#!/bin/sh\necho "$@" >>"$TEST_DIR/tool.log"\n'
 TOOL_SHA256 = hashlib.sha256(TOOL.encode()).hexdigest()
+MIN_TERRAFORM_VERSION = (1, 12, 2)
+_STRIPPED_SHELL_ENV = frozenset({
+    "BASH_ENV",
+    "ENV",
+    "CDPATH",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "GREP_OPTIONS",
+    "POSIXLY_CORRECT",
+})
 
 
 def render(template: Path, **values: str) -> str:
     """Renders a template that only uses ${name} and the $${ escape."""
     text = re.sub(r"(?<!\$)\$\{(\w+)\}", lambda m: values[m[1]], template.read_text())
     return text.replace("$${", "${")
+
+
+def _python_shim(code: str) -> str:
+    """Wraps inline Python in a /bin/sh shim to avoid raw shebang path limits."""
+    return f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(code)} "$@"\n'
+
+
+def _flatten_tasks(tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Flattens Ansible tasks including block/rescue/always, preserving order."""
+    flat: dict[str, dict[str, Any]] = {}
+    for task in tasks:
+        if "name" in task:
+            flat[task["name"]] = task
+        for section in ("block", "rescue", "always"):
+            if section in task:
+                flat.update(_flatten_tasks(task[section]))
+    return flat
 
 
 def _terraform_version() -> tuple[int, ...] | None:
@@ -50,24 +79,25 @@ def _terraform_version() -> tuple[int, ...] | None:
         return None
     env = {k: v for k, v in os.environ.items() if not k.startswith("TF_")}
     env["CHECKPOINT_DISABLE"] = "1"
-    res = subprocess.run(
-        [terraform, "version", "-json"],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    if res.returncode != 0:
-        return None
     try:
-        version = json.loads(res.stdout)["terraform_version"].split("-", 1)[0]
+        res = subprocess.run(
+            [terraform, "version", "-json"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if res.returncode != 0:
+            return None
+        version = json.loads(res.stdout)["terraform_version"].split("+", 1)[0].split("-", 1)[0]
         return tuple(int(part) for part in version.split("."))
-    except (KeyError, ValueError, TypeError):
+    except (OSError, subprocess.TimeoutExpired, KeyError, ValueError, TypeError, AttributeError):
         return None
 
 
+@unittest.skipIf(os.name == "nt", "requires a POSIX shell for rendered Linux VM scripts")
 class ScriptTestCase(unittest.TestCase):
     """Runs a rendered script with stub commands first on PATH."""
 
@@ -88,46 +118,64 @@ class ScriptTestCase(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         for real, fake in paths.items():
             script = script.replace(real, str(self.dir / fake))
-        env = {
-            **os.environ,
+        env = {k: v for k, v in os.environ.items() if k not in _STRIPPED_SHELL_ENV}
+        env.update({
             "LC_ALL": "C",
             "TMPDIR": str(self.dir / "tmp"),
             "PATH": f"{self.dir}/bin:{os.environ.get('PATH', '')}",
             "TEST_DIR": str(self.dir),
-        }
+        })
         return subprocess.run(
-            [shell, "-c", script], env=env, capture_output=True, text=True, timeout=30, check=False
+            [shell, "-c", script],
+            cwd=self.dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
         )
 
 
 class DdnInstallTest(ScriptTestCase):
 
     def install(
-        self, protocol: str = "http", sha256: str = "", curl_exit: int = 0
+        self,
+        protocol: str = "http",
+        sha256: str = "",
+        curl_exit: int = 0,
+        curl_signal: str = "",
     ) -> subprocess.CompletedProcess[str]:
         self.reset_dir()
         (self.dir / "filesystems").write_text("ext4\n")
         (self.dir / "fstab.last").touch()
         (self.dir / "tool").write_text(TOOL)
         self.stub("sleep", "#!/bin/sh\n")
+        signal_cmd = f'kill -{curl_signal} "$PPID"\n' if curl_signal else ""
         # Writes the tool even when it fails, like an interrupted download.
         self.stub("curl", f"""#!/bin/sh
-echo "$@" >>"$TEST_DIR/curl.log"
-while [ "$1" != -o ]; do shift; done
+printf '%s\\0' "$@" >>"$TEST_DIR/curl.log"
+printf '\\n' >>"$TEST_DIR/curl.log"
+while [ "$#" -gt 0 ] && [ "$1" != -o ]; do shift; done
+if [ "$#" -lt 2 ]; then
+  echo "curl stub: missing -o <path>" >&2
+  exit 2
+fi
 cat "$TEST_DIR/tool" >"$2"
-exit {curl_exit}
+{signal_cmd}exit {curl_exit}
 """)
         if shutil.which("sha256sum") is None:
             self.stub(
                 "sha256sum",
-                f"#!{sys.executable}\n"
-                "import hashlib, pathlib, sys\n"
-                "for line in sys.stdin:\n"
-                "    expected, path = line.rstrip('\\r\\n').split('  ', 1)\n"
-                "    actual = hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()\n"
-                "    if actual != expected.lower():\n"
-                "        sys.stderr.write('sha256sum: WARNING: 1 computed checksum did NOT match\\n')\n"
-                "        sys.exit(1)\n",
+                _python_shim(
+                    "import hashlib, pathlib, sys\n"
+                    "for line in sys.stdin:\n"
+                    "    expected, path = line.rstrip('\\r\\n').split('  ', 1)\n"
+                    "    actual = hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()\n"
+                    "    if actual != expected.lower():\n"
+                    "        sys.stderr.write('sha256sum: WARNING: 1 computed checksum did NOT match\\n')\n"
+                    "        sys.exit(1)\n"
+                ),
             )
         script = render(
             DDN_INSTALL, server_ip="10.0.0.2", remote_mount="/fs", local_mount="/mnt",
@@ -146,23 +194,35 @@ exit {curl_exit}
                 self.assertEqual(res.returncode, 0, res.stderr)
                 curl_lines = (self.dir / "curl.log").read_text().splitlines()
                 self.assertEqual(len(curl_lines), 1)
-                self.assertIn(
-                    f"-fsSL --connect-timeout 10 --max-time 30 --proto ={protocol},https"
-                    f" {protocol}://10.0.0.2/client-setup-tool",
-                    curl_lines[0],
+                argv = curl_lines[0].removesuffix("\0").split("\0")
+                self.assertEqual(
+                    argv[:-1],
+                    [
+                        "-fsSL",
+                        "--connect-timeout",
+                        "10",
+                        "--max-time",
+                        "30",
+                        "--proto",
+                        f"={protocol},https",
+                        f"{protocol}://10.0.0.2/client-setup-tool",
+                        "-o",
+                    ],
                 )
+                self.assertEqual(Path(argv[-1]).parent.resolve(), (self.dir / "tmp").resolve())
                 conf = json.loads((self.dir / "esc-client.conf").read_text())
                 self.assertEqual(conf["MountConfig"]["PackageSource"], f"{protocol}://10.0.0.2/client-packages")
                 self.assertIn("auto setup", (self.dir / "tool.log").read_text())
                 self.assertEqual(list((self.dir / "tmp").iterdir()), [])
 
     def test_does_not_run_unverified_tool(self) -> None:
-        for name, sha256, curl_exit, attempts, expected_err, expected_rc in (
-            ("digest mismatch", "0" * 64, 0, 1, "did NOT match", None),
-            ("failed download", "", 18, 10, "", 1),
+        for name, sha256, curl_exit, curl_signal, attempts, expected_err, expected_rc in (
+            ("digest mismatch", "0" * 64, 0, "", 1, "did NOT match", None),
+            ("failed download", "", 18, "", 10, "", 1),
+            ("terminated download", "", 18, "TERM", 1, "", 1),
         ):
             with self.subTest(name):
-                res = self.install(sha256=sha256, curl_exit=curl_exit)
+                res = self.install(sha256=sha256, curl_exit=curl_exit, curl_signal=curl_signal)
                 if expected_rc is not None:
                     self.assertEqual(res.returncode, expected_rc, res.stderr)
                 else:
@@ -177,18 +237,37 @@ exit {curl_exit}
 
 class WekaInstallTest(unittest.TestCase):
 
-    def tasks(self, protocol: str = "http", sha256: str = "") -> dict[str, dict]:
+    def tasks(self, protocol: str = "http", sha256: str = "") -> dict[str, dict[str, Any]]:
         playbook = yaml.safe_load(render(
             WEKA_TEMPLATES / "install-weka-client.yaml.tftpl",
             server_ip="10.0.0.3", installer_protocol=protocol, installer_sha256=sha256,
         ))
-        return {t["name"]: t for t in playbook[0]["tasks"]}
+        return _flatten_tasks(playbook[0]["tasks"])
 
     def test_download(self) -> None:
         for protocol, sha256 in (("http", ""), ("https", TOOL_SHA256)):
             with self.subTest(protocol=protocol, sha256=sha256):
                 tasks = self.tasks(protocol, sha256)
-                names = list(tasks)
+                block = tasks["Install WEKA client"]
+                self.assertEqual(block["when"], "not weka_binary.stat.exists")
+                self.assertEqual(
+                    [t["name"] for t in block["block"]],
+                    [
+                        "Create temporary location for installation script",
+                        "Download WEKA client",
+                        "Compute WEKA client installer checksum",
+                        "Verify WEKA client installer checksum",
+                        "Make WEKA installation script executable",
+                        "Run WEKA installation script",
+                    ],
+                )
+                always_tasks = {t["name"]: t for t in block["always"]}
+                cleanup_task = always_tasks["Remove temporary WEKA installation script"]
+                self.assertEqual(
+                    cleanup_task["ansible.builtin.file"],
+                    {"path": "{{ install_script.path }}", "state": "absent"},
+                )
+                self.assertEqual(cleanup_task["when"], "install_script is defined and install_script.path is defined")
                 download = tasks["Download WEKA client"]["ansible.builtin.command"]["argv"]
                 self.assertEqual(
                     download,
@@ -207,51 +286,45 @@ class WekaInstallTest(unittest.TestCase):
                     ],
                 )
                 stat_task = tasks["Compute WEKA client installer checksum"]
+                self.assertEqual(stat_task["ansible.builtin.stat"]["path"], "{{ install_script.path }}")
                 self.assertEqual(stat_task["ansible.builtin.stat"]["checksum_algorithm"], "sha256")
-                self.assertIn(f"'{sha256}' != ''", stat_task["when"])
+                self.assertEqual(stat_task["register"], "install_script_stat")
+                self.assertEqual(stat_task["when"], f"'{sha256}' != ''")
                 verify_task = tasks["Verify WEKA client installer checksum"]
                 self.assertEqual(
                     verify_task["ansible.builtin.assert"]["that"],
                     f"install_script_stat.stat.checksum == '{sha256}'",
                 )
-                self.assertIn(f"'{sha256}' != ''", verify_task["when"])
+                self.assertIn(f"expected '{sha256}'", verify_task["ansible.builtin.assert"]["fail_msg"])
+                self.assertIn("install_script_stat.stat.checksum", verify_task["ansible.builtin.assert"]["fail_msg"])
+                self.assertEqual(verify_task["when"], f"'{sha256}' != ''")
                 chmod_task = tasks["Make WEKA installation script executable"]
+                self.assertEqual(chmod_task["ansible.builtin.file"]["path"], "{{ install_script.path }}")
                 self.assertEqual(chmod_task["ansible.builtin.file"]["mode"], "0700")
-                self.assertLess(
-                    names.index("Download WEKA client"),
-                    names.index("Compute WEKA client installer checksum"),
-                )
-                self.assertLess(
-                    names.index("Compute WEKA client installer checksum"),
-                    names.index("Verify WEKA client installer checksum"),
-                )
-                self.assertLess(
-                    names.index("Verify WEKA client installer checksum"),
-                    names.index("Make WEKA installation script executable"),
-                )
-                self.assertLess(
-                    names.index("Make WEKA installation script executable"),
-                    names.index("Run WEKA installation script"),
-                )
 
     def test_version_handling(self) -> None:
         tasks = self.tasks()
         uri = tasks["Read metadata network_storage information"]["ansible.builtin.uri"]
         self.assertIs(uri.get("return_content"), True)
+        meta_ver = tasks["Set WEKA version from metadata server"]
         self.assertEqual(
-            tasks["Set WEKA version from metadata server"]["ansible.builtin.set_fact"]["weka_version"],
+            meta_ver["ansible.builtin.set_fact"]["weka_version"],
             "{{ get_weka_version.content | trim }}",
         )
+        self.assertEqual(meta_ver["when"], "get_weka_version.status == 200")
         client_ver = tasks["Get version of WEKA installation client"]
         self.assertEqual(client_ver["ansible.builtin.command"]["argv"], ["weka", "-v"])
         self.assertEqual(client_ver["when"], "get_weka_version.status == 404")
+        set_client_ver = tasks["Set WEKA version from WEKA installation client"]
         self.assertEqual(
-            tasks["Set WEKA version from WEKA installation client"]["ansible.builtin.set_fact"]["weka_version"],
+            set_client_ver["ansible.builtin.set_fact"]["weka_version"],
             "{{ get_weka_client_version.stdout | trim | regex_replace('^[^0-9]*', '') }}",
         )
+        self.assertEqual(set_client_ver["when"], "get_weka_version.status == 404")
 
         condition = tasks["Validate WEKA version"]["ansible.builtin.assert"]["that"]
         pattern = condition.split("'")[1]
+        self.assertEqual(condition, f"weka_version is match('{pattern}')")
         for version, valid in (
             ("4.4.1", True),
             ("4", True),
@@ -279,7 +352,7 @@ class WekaInstallTest(unittest.TestCase):
 
 class WekaMountTest(ScriptTestCase):
 
-    def mount(self, **metadata: str) -> subprocess.CompletedProcess[str]:
+    def mount(self, *, mount_options: str = "-o ro", **metadata: str) -> subprocess.CompletedProcess[str]:
         self.reset_dir()
         values = {f"attributes/weka-{k}": v for k, v in metadata.items()}
         for nic in "01289":
@@ -293,28 +366,30 @@ class WekaMountTest(ScriptTestCase):
         (self.dir / "net/eth0").mkdir(parents=True)
         (self.dir / "hosts").touch()
         self.stub("curl", '#!/bin/bash\ncat "${!#}" 2>/dev/null\n')
+        self.stub("hostname", "#!/bin/sh\necho test-host\n")
         self.stub("ip", "#!/bin/sh\necho 'inet 10.0.0.5/24'\n")
         self.stub("service", "#!/bin/sh\n")
         self.stub("mount", '#!/bin/sh\nprintf "%s\\n" "$@" >"$TEST_DIR/mount.log"\n')
         if sys.platform != "linux":
             self.stub(
                 "sed",
-                f"#!{sys.executable}\n"
-                "import pathlib, re, sys\n"
-                "if '-i' in sys.argv:\n"
-                "    _, host, _, _, repl, _ = sys.argv[-2].split('/')\n"
-                "    path = pathlib.Path(sys.argv[-1])\n"
-                "    path.write_text(\n"
-                "        re.sub(rf'^[0-9.]+ {re.escape(host)}', repl, path.read_text(encoding='utf-8'), flags=re.M),\n"
-                "        encoding='utf-8',\n"
-                "    )\n"
-                "else:\n"
-                "    m = re.search(r'inet ([0-9.]+)/', sys.stdin.read())\n"
-                "    sys.stdout.write((m.group(1) + '\\n') if m else '')\n",
+                _python_shim(
+                    "import pathlib, re, sys\n"
+                    "if '-i' in sys.argv:\n"
+                    "    _, host, _, _, repl, _ = sys.argv[-2].split('/')\n"
+                    "    path = pathlib.Path(sys.argv[-1])\n"
+                    "    path.write_text(\n"
+                    "        re.sub(rf'^[0-9.]+ {re.escape(host)}', repl, path.read_text(encoding='utf-8'), flags=re.M),\n"
+                    "        encoding='utf-8',\n"
+                    "    )\n"
+                    "else:\n"
+                    "    m = re.search(r'inet ([0-9.]+)/', sys.stdin.read())\n"
+                    "    sys.stdout.write((m.group(1) + '\\n') if m else '')\n"
+                ),
             )
         script = render(
             WEKA_TEMPLATES / "mount-weka.sh.tftpl", server_ip="10.0.0.3", remote_mount="default",
-            local_mount=str(self.dir / "mnt"), mount_options="-o ro",
+            local_mount=str(self.dir / "mnt"), mount_options=mount_options,
         )
         return self.run_script("bash", script, {
             "http://metadata.google.internal/computeMetadata/v1/instance": "instance",
@@ -345,6 +420,13 @@ class WekaMountTest(ScriptTestCase):
                     (self.dir / "mount.log").read_text().splitlines(),
                     ["-t", "wekafs", "-o", "ro", *expected, "10.0.0.3/default", str(self.dir / "mnt")],
                 )
+        with self.subTest(mount_options=""):
+            res = self.mount(mount_options="")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(
+                (self.dir / "mount.log").read_text().splitlines(),
+                ["-t", "wekafs", "-o", "net=udp", "10.0.0.3/default", str(self.dir / "mnt")],
+            )
 
     def test_rejects_non_numeric_interfaces(self) -> None:
         value = "a[$(touch $TEST_DIR/evaluated)]"
@@ -357,7 +439,10 @@ class WekaMountTest(ScriptTestCase):
                 self.assertFalse((self.dir / "mount.log").exists())
 
 
-@unittest.skipUnless((_terraform_version() or ()) >= (1, 12, 2), "requires terraform >= 1.12.2")
+@unittest.skipUnless(
+    (_terraform_version() or ()) >= MIN_TERRAFORM_VERSION,
+    "requires terraform >= 1.12.2",
+)
 class TerraformModuleTest(unittest.TestCase):
     """Verifies Terraform variable validation, null defaults, and outputs.tf wiring offline."""
 
@@ -421,7 +506,10 @@ class TerraformModuleTest(unittest.TestCase):
         }
         config = {
             "module": modules,
-            "output": {name: {"value": f"${{module.{name}.client_install_runner.content}}"} for name in modules},
+            "output": {
+                **{name: {"value": f"${{module.{name}.client_install_runner.content}}"} for name in modules},
+                "weka_mount": {"value": "${module.weka_default.mount_runner.content}"},
+            },
         }
         with tempfile.TemporaryDirectory() as tmp:
             workdir = Path(tmp)
@@ -445,14 +533,14 @@ class TerraformModuleTest(unittest.TestCase):
         self.assertIn(TOOL_SHA256.upper(), rendered["ddn_https"])
 
         self.assertEqual(rendered["weka_null"], rendered["weka_default"])
-        weka_default_tasks = {t["name"]: t for t in yaml.safe_load(rendered["weka_default"])[0]["tasks"]}
-        weka_https_tasks = {t["name"]: t for t in yaml.safe_load(rendered["weka_https"])[0]["tasks"]}
+        weka_default_tasks = _flatten_tasks(yaml.safe_load(rendered["weka_default"])[0]["tasks"])
+        weka_https_tasks = _flatten_tasks(yaml.safe_load(rendered["weka_https"])[0]["tasks"])
         self.assertIn("=http,https", weka_default_tasks["Download WEKA client"]["ansible.builtin.command"]["argv"])
         self.assertIn(
             "http://10.0.0.3:14000/dist/v1/install",
             weka_default_tasks["Download WEKA client"]["ansible.builtin.command"]["argv"],
         )
-        self.assertIn("'' != ''", weka_default_tasks["Verify WEKA client installer checksum"]["when"])
+        self.assertEqual(weka_default_tasks["Verify WEKA client installer checksum"]["when"], "'' != ''")
         self.assertIn("=https,https", weka_https_tasks["Download WEKA client"]["ansible.builtin.command"]["argv"])
         self.assertIn(
             "https://10.0.0.3:14000/dist/v1/install",
@@ -462,6 +550,11 @@ class TerraformModuleTest(unittest.TestCase):
             weka_https_tasks["Verify WEKA client installer checksum"]["ansible.builtin.assert"]["that"],
             f"install_script_stat.stat.checksum == '{TOOL_SHA256}'",
         )
+        weka_mount_tasks = _flatten_tasks(yaml.safe_load(rendered["weka_mount"])[0]["tasks"])
+        mount_script = weka_mount_tasks["Create mount script"]["ansible.builtin.copy"]["content"]
+        self.assertIn('WEKA_MOUNT_ARGS=(${WEKA_OPTIONS:+-o "$WEKA_OPTIONS"})', mount_script)
+        self.assertIn("parse_interface_index", mount_script)
+        self.assertNotIn("$${", mount_script)
 
     def test_rejects_invalid_inputs(self) -> None:
         cases: tuple[tuple[str, dict[str, object], tuple[tuple[dict[str, object], str], ...]], ...] = (

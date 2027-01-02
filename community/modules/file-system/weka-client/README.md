@@ -26,9 +26,11 @@ For deploying Weka cluster please consult [WEKA installation on GCP].
     with each other
 * to download the client installer over HTTPS instead of the default HTTP, set
   `installer_protocol: https`. Client VMs must then trust the TLS certificate of
-  the WEKA backend: if it is self-signed or signed by a private CA, add it to
-  the trust store of the VM image. Set `installer_sha256` to verify the
-  downloaded script with either protocol.
+  the WEKA backend and the certificate must match `server_ip` (including an IP
+  SAN when `server_ip` is an IP address, or use a hostname matching the
+  certificate): if it is self-signed or signed by a private CA, add it to the
+  trust store of the VM image. Set `installer_sha256` to verify the downloaded
+  script with either protocol.
 
 ## Mounting
 This example creates mount scripts that will mount `default` filesystem from

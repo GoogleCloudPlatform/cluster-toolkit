@@ -26,16 +26,17 @@
       path: /usr/bin/weka
     register: weka_binary
 
-  - name: Create temporary location for installation script
-    ansible.builtin.tempfile:
-      state: file
-    register:
-      install_script
+  - name: Install WEKA client
     when: not weka_binary.stat.exists
+    block:
+    - name: Create temporary location for installation script
+      ansible.builtin.tempfile:
+        state: file
+      register: install_script
 
-  - name: Download WEKA client
-    ansible.builtin.command:
-      argv:
+    - name: Download WEKA client
+      ansible.builtin.command:
+        argv:
         - curl
         - -fsSL
         - --connect-timeout
@@ -47,38 +48,37 @@
         - "${installer_protocol}://${server_ip}:14000/dist/v1/install"
         - -o
         - "{{ install_script.path }}"
-    when: not weka_binary.stat.exists
-    changed_when: true
+      changed_when: true
 
-  - name: Compute WEKA client installer checksum
-    ansible.builtin.stat:
-      path: "{{ install_script.path }}"
-      checksum_algorithm: sha256
-    register: install_script_stat
-    when:
-      - not weka_binary.stat.exists
-      - "'${installer_sha256}' != ''"
+    - name: Compute WEKA client installer checksum
+      ansible.builtin.stat:
+        path: "{{ install_script.path }}"
+        checksum_algorithm: sha256
+      register: install_script_stat
+      when: "'${installer_sha256}' != ''"
 
-  - name: Verify WEKA client installer checksum
-    ansible.builtin.assert:
-      that: install_script_stat.stat.checksum == '${installer_sha256}'
-      fail_msg: "WEKA client installer SHA-256 checksum mismatch"
-    when:
-      - not weka_binary.stat.exists
-      - "'${installer_sha256}' != ''"
+    - name: Verify WEKA client installer checksum
+      ansible.builtin.assert:
+        that: install_script_stat.stat.checksum == '${installer_sha256}'
+        fail_msg: "WEKA client installer SHA-256 checksum mismatch: expected '${installer_sha256}', got '{{ install_script_stat.stat.checksum }}'"
+      when: "'${installer_sha256}' != ''"
 
-  - name: Make WEKA installation script executable
-    ansible.builtin.file:
-      path: "{{ install_script.path }}"
-      mode: "0700"
-    when: not weka_binary.stat.exists
+    - name: Make WEKA installation script executable
+      ansible.builtin.file:
+        path: "{{ install_script.path }}"
+        mode: "0700"
 
-  - name: Run WEKA installation script
-    ansible.builtin.shell:
-      cmd: "{{ install_script.path }}"
-    when: not weka_binary.stat.exists
-    register: weka_install_result
-    changed_when: weka_install_result.rc == 0
+    - name: Run WEKA installation script
+      ansible.builtin.shell:
+        cmd: "{{ install_script.path }}"
+      register: weka_install_result
+      changed_when: weka_install_result.rc == 0
+    always:
+    - name: Remove temporary WEKA installation script
+      ansible.builtin.file:
+        path: "{{ install_script.path }}"
+        state: absent
+      when: install_script is defined and install_script.path is defined
 
   - name: Read metadata network_storage information
     ansible.builtin.uri:
