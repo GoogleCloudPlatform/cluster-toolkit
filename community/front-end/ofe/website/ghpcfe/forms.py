@@ -16,10 +16,7 @@ import logging
 import re
 
 from django import forms
-from django.contrib.auth.forms import (
-    UserChangeForm as BaseUserChangeForm,
-    UserCreationForm as BaseUserCreationForm,
-)
+from django.contrib.auth.forms import UserChangeForm as BaseUserChangeForm
 from django.db.models import Q
 from django.forms import ValidationError
 from django.utils.html import format_html
@@ -37,14 +34,6 @@ from .views.view_utils import RegistryDataHelper
 from .models import *  # pylint: disable=wildcard-import,unused-wildcard-import
 
 logger = logging.getLogger(__name__)
-
-
-class UserCreationForm(BaseUserCreationForm):
-    """Custom UserCreationForm"""
-
-    class Meta(BaseUserCreationForm):
-        model = User
-        fields = ("email",)
 
 
 class UserUpdateForm(BaseUserChangeForm):

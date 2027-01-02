@@ -922,10 +922,14 @@ deployments, so when upgrading an existing one:
    ```
 
 4. While the web application is still stopped, set the new password of
-   Grafana's built-in `admin` user, rename the existing Grafana administrator,
-   and rotate its unused password. Replace `<admin_username>` with the TKFE
-   user name given at deployment. If that user's email changed in Step 1 or
-   earlier, pass the previous email stored in Grafana to `find_user(...)`:
+   Grafana's built-in `admin` user, rename existing Grafana users to
+   `ofe-user-<id>` (preserving their existing `name` and `theme`), and rotate
+   their unused passwords. The lookup checks `grafana_proxy_user(user)` before
+   the URL-encoded email (so re-runs and `+` addresses work) and skips built-in
+   user `1`. If an account's email changed in Step 1 or earlier (or is now
+   blank), look up its previous Grafana email with
+   `find_grafana_user(api, "<previous_email>")` and run the same `update_user`
+   and `change_user_password` calls for that account:
 
    ```shell
    sudo -u gcluster bash -c '
@@ -934,12 +938,23 @@ deployments, so when upgrading an existing one:
      /opt/gcluster/django-env/bin/python3 manage.py shell
    ' <<'EOF'
    import secrets
+   from urllib.parse import quote
    from django.conf import settings
    from grafana_api.grafana_api import GrafanaClientError
    from grafana_api.grafana_face import GrafanaFace
    from ghpcfe.grafana import grafana_proxy_user
    from ghpcfe.models import User
-   user = User.objects.get(username="<admin_username>")
+
+
+   def find_grafana_user(api, key):
+       try:
+           return api.users.find_user(quote(key, safe=""))
+       except GrafanaClientError as exc:
+           if exc.status_code == 404:
+               return None
+           raise
+
+
    try:
        GrafanaFace(auth=("admin", settings.SECRET_KEY), host="localhost:3000").admin.change_user_password(
            1, settings.GRAFANA_ADMIN_PASSWORD
@@ -948,9 +963,21 @@ deployments, so when upgrading an existing one:
        if exc.status_code != 401:
            raise
    api = GrafanaFace(auth=("admin", settings.GRAFANA_ADMIN_PASSWORD), host="localhost:3000")
-   grafana_id = api.users.find_user(user.email)["id"]
-   api.users.update_user(grafana_id, {"login": grafana_proxy_user(user), "email": user.email})
-   api.admin.change_user_password(grafana_id, secrets.token_urlsafe(32))
+   for user in User.objects.exclude(email="").order_by("pk"):
+       login = grafana_proxy_user(user)
+       grafana_user = find_grafana_user(api, login) or find_grafana_user(api, user.email)
+       if not grafana_user or grafana_user["id"] == 1:
+           continue
+       api.users.update_user(
+           grafana_user["id"],
+           {
+               "login": login,
+               "email": user.email,
+               "name": grafana_user.get("name") or "",
+               "theme": grafana_user.get("theme") or "",
+           },
+       )
+       api.admin.change_user_password(grafana_user["id"], secrets.token_urlsafe(32))
    EOF
    ```
 
