@@ -105,27 +105,30 @@ class GrafanaTests(unittest.TestCase):
             user=types.SimpleNamespace(pk=42, email="alice@example.com"),
             get_host=lambda: "ofe.example.com",
         )
+        expected = {
+            "Accept": "text/html",
+            "Host": "ofe.example.com",
+            "X-Webauth-User": "ofe-user-42",
+        }
         # django-revproxy title-cases the names of incoming headers.
         self.incoming = {
             "Accept": "text/html",
             "Authorization": "Basic abc",
             "X-Webauth-User": "other",
         }
-        self.assertEqual(
-            view.get_proxy_request_headers(request),
-            {
-                "Accept": "text/html",
-                "Host": "ofe.example.com",
-                "X-Webauth-User": "ofe-user-42",
-            },
-        )
+        self.assertEqual(view.get_proxy_request_headers(request), expected)
+
+        self.incoming = {"Accept": "text/html"}
+        self.assertEqual(view.get_proxy_request_headers(request), expected)
 
     def test_setup_grafana_creates_admin_for_django_user(self):
         command = self._load(
             "setup_grafana", "management/commands/setup_grafana.py"
         ).Command()
+        initial_api, admin_api = mock.MagicMock(), mock.MagicMock()
+        admin_api.admin.create_user.return_value = {"id": 2}
+        self.face.side_effect = [initial_api, admin_api]
         self.users.get.return_value = types.SimpleNamespace(pk=1)
-        self.api.admin.create_user.return_value = {"id": 2}
 
         command.handle(email="admin@example.com")
 
@@ -134,12 +137,17 @@ class GrafanaTests(unittest.TestCase):
             [call.kwargs["auth"] for call in self.face.call_args_list],
             [("admin", "admin"), ("admin", "grafana-pw")],
         )
-        self.api.admin.change_user_password.assert_called_once_with(1, "grafana-pw")
-        created_user = self.api.admin.create_user.call_args.args[0]
+        initial_api.admin.change_user_password.assert_called_once_with(1, "grafana-pw")
+        initial_api.admin.create_user.assert_not_called()
+        created_user = admin_api.admin.create_user.call_args.args[0]
         self.assertEqual(created_user["login"], "ofe-user-1")
         self.assertTrue(created_user["password"])
         self.assertNotEqual(created_user["password"], "NotUsed1234")
-        self.api.admin.change_user_permissions.assert_called_once_with(2, True)
+        admin_api.admin.change_user_permissions.assert_called_once_with(2, True)
+        admin_api.organization.update_user_current_organization.assert_called_once_with(
+            user_id=2,
+            user={"role": "Admin"},
+        )
 
     def test_admin_calls_use_grafana_password(self):
         creds = json.dumps(
