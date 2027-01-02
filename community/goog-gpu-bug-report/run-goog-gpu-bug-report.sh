@@ -130,11 +130,17 @@ main() {
 		exit 1
 	fi
 
+	local -r output_dir="/tmp/goog_gpu_bug_reports"
+	if [[ -L "${output_dir}" ]] || { [[ -e "${output_dir}" ]] && [[ ! -d "${output_dir}" ]]; }; then
+		echo "Output path must be a regular directory: ${output_dir}" >&2
+		exit 1
+	fi
+
 	local -a common_args=(
 		--rm --name "${CONTAINER_NAME}"
 		--privileged --network=host --uts=host --pid=host
 		-e SYSTEMD_IGNORE_CHROOT=1
-		-v /tmp/goog_gpu_bug_reports:/tmp/goog_gpu_bug_reports
+		-v "${output_dir}:${output_dir}"
 		-v /dev:/dev -v /run:/run
 	)
 	# Host paths that are mounted at the same path if they exist. A ":ro" suffix
