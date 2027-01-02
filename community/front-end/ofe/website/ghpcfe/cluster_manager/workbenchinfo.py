@@ -44,32 +44,12 @@ class WorkbenchInfo:
         self.cloud_dir = "google"
 
     def create_workbench_dir(self, credentials):
-        if getattr(self.workbench, "cloud_state", "nm") != "nm":
-            raise RuntimeError(
-                f"Cannot initialize directory for workbench {self.workbench.id} "
-                f"in cloud_state {self.workbench.cloud_state!r}."
-            )
-        created_dir = False
-        try:
-            tfvars_data = self._build_terraform_vars()
-            self._validate_mount_points()
-            self.workbench_dir.mkdir(parents=True)
-            created_dir = True
+        self.workbench_dir.mkdir(parents=True)
 
-            self.set_credentials(credentials)
-            self.copy_terraform()
-            self.copy_startup_script()
-            self.prepare_terraform_vars(tfvars_data)
-            if self.workbench.status == "e":
-                self.workbench.status = "n"
-                self.workbench.save(update_fields=["status"])
-        except Exception:
-            if created_dir:
-                shutil.rmtree(self.workbench_dir, ignore_errors=True)
-            if created_dir or not self.workbench_dir.exists():
-                self.workbench.status = "e"
-                self.workbench.save(update_fields=["status"])
-            raise
+        self.set_credentials(credentials)
+        self.copy_terraform()
+        self.copy_startup_script()
+        self.prepare_terraform_vars()
 
     def _get_credentials_file(self):
         return self.workbench_dir / "cloud_credentials"
@@ -338,101 +318,38 @@ EOF
 
                 f.write("\n")
 
-    def _validate_mount_points(self):
-        for mp in self.workbench.mount_points.order_by("mount_order"):
-            for field, error in (
-                ("mount_path", utils.validate_mount_path(mp.mount_path)),
-                ("export_name", utils.validate_export_name(mp.export.export_name)),
-                (
-                    "hostname_or_ip",
-                    utils.validate_hostname_or_ip(
-                        mp.export.filesystem.hostname_or_ip
-                    ),
-                ),
-            ):
-                if error:
-                    raise ValueError(
-                        f"Workbench {self.workbench.id} mount {mp.id} invalid {field}: {error}"
-                    )
-
-    def _build_terraform_vars(self):
-        if self.workbench.subnet is None or self.workbench.subnet.vpc is None:
-            raise ValueError(
-                f"Workbench {self.workbench.id} has no subnet or VPC configured."
-            )
+    def prepare_terraform_vars(self):
         region = self.workbench.cloud_region
         zone = self.workbench.cloud_zone
-        network_name = self.workbench.subnet.vpc.cloud_id
         subnet = self.workbench.subnet.cloud_id
-        email = self.workbench.trusted_user.email
-        startup_bucket = self.config["server"]["gcs_bucket"]
 
         # Cloud-specific Terraform changes
         project = json.loads(self.workbench.cloud_credential.detail)[
             "project_id"
         ]
-        checks = [
-            ("region", utils.validate_gcp_resource_name(region, "region")),
-            ("zone", utils.validate_gcp_resource_name(zone, "zone")),
-            ("project_name", utils.validate_gcp_project_id(project)),
-            (
-                "network_name",
-                utils.validate_gcp_resource_name(network_name, "network_name"),
-            ),
-            (
-                "subnet_name",
-                utils.validate_gcp_resource_name(subnet, "subnet_name"),
-            ),
-            (
-                "machine_type",
-                utils.validate_gcp_resource_name(
-                    self.workbench.machine_type, "machine_type"
-                ),
-            ),
-            (
-                "boot_disk_type",
-                utils.validate_disk_type(self.workbench.boot_disk_type),
-            ),
-            ("trusted_user", utils.validate_email(email)),
-            (
-                "wb_startup_script_bucket",
-                utils.validate_gcp_bucket_name(startup_bucket),
-            ),
-        ]
-        for field, error in checks:
-            if error:
-                raise ValueError(
-                    f"Workbench {self.workbench.id} invalid {field}: {error}"
-                )
-
-        return {
+        email = self.workbench.trusted_user.email
+        tfvars = {
             "region": region,
             "zone": zone,
             "project_name": project,
-            "network_name": network_name,
+            "network_name": self.workbench.subnet.vpc.cloud_id,
             "subnet_name": subnet,
             "machine_type": self.workbench.machine_type,
             "boot_disk_type": self.workbench.boot_disk_type,
-            "boot_disk_size_gb": int(self.workbench.boot_disk_capacity),
+            "boot_disk_size_gb": self.workbench.boot_disk_capacity,
             "trusted_user": email,
             "owner_id": [email],
-            "wb_startup_script_name": (
-                f"workbench/workbench_{int(self.workbench.id)}_startup_script"
-            ),
-            "wb_startup_script_bucket": startup_bucket,
+            "wb_startup_script_name": f"workbench/workbench_{self.workbench.id}_startup_script",
+            "wb_startup_script_bucket": self.config["server"]["gcs_bucket"],
         }
-
-    def prepare_terraform_vars(self, tfvars_data=None):
-        if tfvars_data is None:
-            tfvars_data = self._build_terraform_vars()
-        tfvars = (
+        tfvars_file = (
             self.workbench_dir
             / "terraform"
             / self.cloud_dir
             / "terraform.tfvars.json"
         )
-        with tfvars.open("w", encoding="utf-8") as f:
-            json.dump(tfvars_data, f, indent=2)
+        with tfvars_file.open("w", encoding="utf-8") as f:
+            json.dump(tfvars, f)
 
     def get_workbench_access_key(self):
         return self.workbench.get_access_key()

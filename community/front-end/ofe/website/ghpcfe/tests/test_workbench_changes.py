@@ -24,6 +24,7 @@ stand-in objects, so they need neither Django nor Terraform.
 """
 
 import importlib.util
+import json
 import pathlib
 import re
 import sys
@@ -194,3 +195,42 @@ def test_startup_script_logs_to_var_log_ofe_startup(tmp_path):
     assert script.count("/var/log/ofe-startup.log") == 4
     assert "OFE workbench post-startup script finished at" in script
     assert "/tmp/startup.log" not in script
+
+
+def test_terraform_vars_are_json(tmp_path):
+    wbinfo = _load_workbenchinfo()
+    (tmp_path / "terraform" / "google").mkdir(parents=True)
+    email = 'a"b\n${c}@example.com'
+    info = wbinfo.WorkbenchInfo.__new__(wbinfo.WorkbenchInfo)
+    info.config = {"server": {"gcs_bucket": "bucket"}}
+    info.workbench_dir = tmp_path
+    info.cloud_dir = "google"
+    info.workbench = types.SimpleNamespace(
+        id=1,
+        cloud_region="us-central1",
+        cloud_zone="us-central1-a",
+        cloud_credential=types.SimpleNamespace(detail='{"project_id": "my-project"}'),
+        subnet=types.SimpleNamespace(
+            cloud_id="my-subnet", vpc=types.SimpleNamespace(cloud_id="my-vpc")
+        ),
+        machine_type="n1-standard-1",
+        boot_disk_type="PD_SSD",
+        boot_disk_capacity=100,
+        trusted_user=types.SimpleNamespace(email=email),
+    )
+    info.prepare_terraform_vars()
+    tfvars = tmp_path / "terraform" / "google" / "terraform.tfvars.json"
+    assert json.loads(tfvars.read_text()) == {
+        "region": "us-central1",
+        "zone": "us-central1-a",
+        "project_name": "my-project",
+        "network_name": "my-vpc",
+        "subnet_name": "my-subnet",
+        "machine_type": "n1-standard-1",
+        "boot_disk_type": "PD_SSD",
+        "boot_disk_size_gb": 100,
+        "trusted_user": email,
+        "owner_id": [email],
+        "wb_startup_script_name": "workbench/workbench_1_startup_script",
+        "wb_startup_script_bucket": "bucket",
+    }

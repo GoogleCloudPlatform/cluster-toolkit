@@ -218,30 +218,7 @@ class ClusterInfo:
 
         for (count, mp) in enumerate(self.cluster.mount_points.order_by("mount_order")):
             storage_id = f"mount_num_{mp.id}"
-            is_shared = (
-                self.cluster.shared_fs is not None
-                and mp.export in self.cluster.shared_fs.exports.all()
-            )
-            checks = [
-                ("mount_path", utils.validate_mount_path(mp.mount_path)),
-                ("mount_options", utils.validate_mount_options(mp.mount_options)),
-                ("export_name", utils.validate_export_name(mp.export.export_name)),
-            ]
-            if not is_shared:
-                checks.append(
-                    (
-                        "server_ip",
-                        utils.validate_hostname_or_ip(mp.export.server_name)
-                        if mp.export.server_name
-                        else "Must be a valid hostname, IP address, or Lustre MGS NID.",
-                    )
-                )
-            for field, error in checks:
-                if error:
-                    raise ValueError(
-                        f"Cluster {self.cluster.id} mount {mp.id} invalid {field}: {error}"
-                    )
-            server_ip = "$controller" if is_shared else mp.export.server_name
+            server_ip = "$controller" if mp.export in self.cluster.shared_fs.exports.all() else mp.export.server_name
             context = {
                 'storage_id': storage_id,
                 'server_ip': server_ip,
@@ -264,27 +241,14 @@ class ClusterInfo:
         artifact_registry_yaml = []
         template = self.env.get_template('blueprint/artifact_registry_config.yaml.j2')
 
-        registries = list(
-            self.cluster.container_registry_relations.exclude(status="d")
-        )
-        has_registries = bool(registries)
+        registries = self.cluster.container_registry_relations.exclude(status="d")
+
+        has_registries = registries.exists()  # Check if any registries exist
 
         for registry in registries:
-            for field, value in (
-                ("repo_mirror_url", registry.repo_mirror_url),
-                ("repo_username", registry.repo_username),
-                ("repo_password", registry.repo_password),
-            ):
-                error = utils.validate_no_control_chars(value, field)
-                if error:
-                    raise ValueError(
-                        f"Cluster {self.cluster.id} registry {registry.id}: {error}"
-                    )
-
-        for registry in registries:
-            if registry.status not in ("r", "i"):
-                registry.status = "i"
-                registry.save(update_fields=["status"])
+            registry.status = "i"
+            registry.cloud_state = "nm"
+            registry.save(update_fields=["status"])
 
             context = {
                 "registry_id": f"registry_{registry.id}",
@@ -325,18 +289,6 @@ class ClusterInfo:
             use_migrate_maintenance = (
                 machine_family == "e2" and part.GPU_per_node == 0
             )
-            reservation_link = (
-                f"projects/{self.cluster.project_id}/reservations/{part.reservation_name}"
-                if part.reservation_name
-                else ""
-            )
-            part_image_family = ""
-            if part.image:
-                part_image_family = (
-                    part.image.family
-                    if part.image.source_image_family == "Imported"
-                    else f"image-{part.image.family}"
-                )
             context = {
                 'part': part,
                 'part_id': f"partition_{part.id}",
@@ -345,8 +297,6 @@ class ClusterInfo:
                 'disk_range': disk_range,
                 'exclusive': exclusive,
                 'use_migrate_maintenance': use_migrate_maintenance,
-                'reservation_link': reservation_link,
-                'part_image_family': part_image_family,
                 "startup_bucket": self.config["server"]["gcs_bucket"],
             }
             rendered_yaml = template.render(context)
@@ -361,8 +311,7 @@ class ClusterInfo:
             return "", []
         template = self.env.get_template('blueprint/cloudsql_config.yaml.j2')
         context = {
-            'cluster_id': self.cluster.cloud_id,
-            'sql_instance_name': f"sql-{self.cluster.cloud_id}",
+            'cluster_id': self.cluster.cloud_id
         }
         rendered_yaml = template.render(context)
         indented_yaml = self.indent_text(rendered_yaml, 1)  # Adjust indent as necessary
@@ -376,24 +325,8 @@ class ClusterInfo:
 
     def _prepare_ghpc_yaml(self):
         try:
-            if self.cluster.subnet is None or self.cluster.subnet.vpc is None:
-                raise ValueError(
-                    f"Cluster {self.cluster.id} has no subnet or VPC configured."
-                )
             yaml_file = self.cluster_dir / "cluster.yaml"
             project_id = json.loads(self.cluster.cloud_credential.detail)["project_id"]
-            for field, error in (
-                ("project_id", utils.validate_gcp_project_id(project_id)),
-                ("cloud_id", utils.validate_gcp_resource_name(self.cluster.cloud_id, "cloud_id")),
-                ("cloud_region", utils.validate_gcp_resource_name(self.cluster.cloud_region, "cloud_region")),
-                ("cloud_zone", utils.validate_gcp_resource_name(self.cluster.cloud_zone, "cloud_zone")),
-                ("vpc.cloud_id", utils.validate_gcp_resource_name(self.cluster.subnet.vpc.cloud_id, "vpc.cloud_id")),
-                ("subnet.cloud_id", utils.validate_gcp_resource_name(self.cluster.subnet.cloud_id, "subnet.cloud_id")),
-            ):
-                if error:
-                    raise ValueError(
-                        f"Cluster {self.cluster.id} invalid {field}: {error}"
-                    )
             filesystems_yaml, filesystems_refs = self._prepare_ghpc_filesystems()
             partitions_yaml, partitions_refs = self._prepare_ghpc_partitions(filesystems_refs)
             artifact_registry_yaml, use_containers = self._prepare_ghpc_artifact_registry()
@@ -423,6 +356,18 @@ class ClusterInfo:
             rendered_yaml = template.render(context)
 
             # logger.debug("Generated YAML Output:\n" + rendered_yaml)
+
+            if self.cluster.controller_node_image is not None:
+                context["controller_image_yaml"] = f"""instance_image:
+            family: image-{self.cluster.controller_node_image.family}
+            project: {self.cluster.project_id}
+            """
+
+            if self.cluster.login_node_image is not None:
+                context["login_image_yaml"] = f"""instance_image:
+            family: image-{self.cluster.login_node_image.family}
+            project: {self.cluster.project_id}
+            """
 
             utils.write_private_file(yaml_file, rendered_yaml)
             

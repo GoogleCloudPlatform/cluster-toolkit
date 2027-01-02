@@ -13,6 +13,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 {% endcomment %}
+{% load yaml_extras %}
 
 blueprint_name: {{ cluster.cloud_id | yaml_str }}
 
@@ -117,6 +118,7 @@ deployment_groups:
       machine_type: {{ cluster.controller_instance_type | yaml_str }}
       disk_type: {{ cluster.controller_disk_type | yaml_str }}
       disk_size_gb: {{ cluster.controller_disk_size }}
+      {{ controller_image_yaml | safe }}
       service_account_email: $(hpc_service_account.service_account_email)
       service_account_scopes:
         - https://www.googleapis.com/auth/cloud-platform
@@ -165,10 +167,11 @@ deployment_groups:
         family: aci-cpu-rocky-linux-9-slurm-2605-amd64
         project: advanced-compute-images
       num_instances: {{ cluster.num_login_nodes }}
-      subnetwork_self_link: "projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}"
+      subnetwork_self_link: {% filter yaml_str %}projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}{% endfilter %}
       machine_type: {{ cluster.login_node_instance_type | yaml_str }}
       disk_type: {{ cluster.login_node_disk_type | yaml_str }}
       disk_size_gb: {{ cluster.login_node_disk_size }}
+      {{ login_image_yaml | safe }}
       service_account_email: $(hpc_login_service_account.service_account_email)
       service_account_scopes:
         - https://www.googleapis.com/auth/monitoring.write

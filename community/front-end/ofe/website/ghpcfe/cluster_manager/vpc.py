@@ -22,27 +22,12 @@ import subprocess
 from pathlib import Path
 
 from . import utils
-from ..models import VirtualNetwork, VirtualSubnet
+from ..models import RFC1035Validator, VirtualNetwork, VirtualSubnet
 
 logger = logging.getLogger(__name__)
 
 
 def create_vpc(vpc: VirtualNetwork) -> None:
-    project_id = json.loads(vpc.cloud_credential.detail)["project_id"]
-    checks = [
-        ("project", utils.validate_gcp_project_id(project_id)),
-        ("region", utils.validate_gcp_resource_name(vpc.cloud_region, "region")),
-    ]
-    if not vpc.is_managed:
-        checks.append(
-            (
-                "cloud_id",
-                utils.validate_gcp_resource_name(vpc.cloud_id, "vpc.cloud_id"),
-            )
-        )
-    for field, error in checks:
-        if error:
-            raise ValueError(f"VPC {vpc.id} invalid {field}: {error}")
 
     # create working directory and copy in TerraForm templates
     target_dir = _tf_dir_for_vpc(vpc.id)
@@ -61,13 +46,16 @@ def create_vpc(vpc: VirtualNetwork) -> None:
         target_dir / "cloud_credentials", f"{vpc.cloud_credential.detail}\n"
     )
 
+    project_id = json.loads(vpc.cloud_credential.detail)["project_id"]
+
     # create Terraform variable definition file
-    tfvars_data = {
+    tfvars = {
         "region": vpc.cloud_region,
+        "zone": vpc.cloud_zone,
         "project": project_id,
     }
     with open(target_dir / "terraform.tfvars.json", "w", encoding="utf-8") as fp:
-        json.dump(tfvars_data, fp, indent=2)
+        json.dump(tfvars, fp)
 
     extra_env = {
         "GOOGLE_APPLICATION_CREDENTIALS": Path(
@@ -176,14 +164,13 @@ def create_subnet(subnet: VirtualSubnet) -> None:
 def delete_subnet(subnet: VirtualSubnet) -> None:
     """Removes the subnet from the VPC"""
     target_dir = _tf_dir_for_vpc(subnet.vpc.id)
-    for suffix in (".tf", ".tf.json"):
-        fname = target_dir / f"subnet-{subnet.id}{suffix}"
-        if fname.exists():
-            fname.unlink()
+    fname = target_dir / f"subnet-{subnet.id}.tf"
+    if fname.exists():
+        fname.unlink()
 
 
 def generate_vpc_tf_datablock(vpc: VirtualNetwork, target_dir: Path) -> Path:
-    output_file = target_dir / "vpc.tf.json"
+    output_file = target_dir / "vpc.tf"
     if "GCP" in vpc.cloud_provider:
         dstype = "google_compute_network"
         key = "name"
@@ -191,37 +178,16 @@ def generate_vpc_tf_datablock(vpc: VirtualNetwork, target_dir: Path) -> Path:
         raise NotImplementedError(
             f"Cloud Provider {vpc.cloud_provider} not yet implemented"
         )
-    error = utils.validate_gcp_resource_name(vpc.cloud_id, "vpc.cloud_id")
-    if error:
-        raise ValueError(f"VPC {vpc.id} invalid cloud_id: {error}")
-    with output_file.open("w", encoding="utf-8") as fp:
-        json.dump(
-            {"data": {dstype: {"the_vpc": {key: vpc.cloud_id}}}},
-            fp,
-            indent=2,
-        )
-    return output_file
+    # HCL expands "${...}" inside quotes, so accept only a plain network name.
+    RFC1035Validator(63, "Invalid VPC network name")(vpc.cloud_id)
+    with output_file.open("w") as fp:
+        fp.write(
+            f"""
+data {dstype} "the_vpc" {{
+    {key} = "{vpc.cloud_id}"
+}}
 
-
-def generate_subnet_tf_datablock(
-    subnet: VirtualSubnet, target_dir: Path
-) -> Path:
-    output_file = target_dir / f"subnet-{subnet.id}.tf.json"
-    if "GCP" in subnet.cloud_provider:
-        dstype = "google_compute_subnetwork"
-        key = "name"
-    else:
-        raise NotImplementedError(
-            f"Cloud Provider {subnet.cloud_provider} not yet implemented"
-        )
-    error = utils.validate_gcp_resource_name(subnet.cloud_id, "subnet.cloud_id")
-    if error:
-        raise ValueError(f"Subnet {subnet.id} invalid cloud_id: {error}")
-    with output_file.open("w", encoding="utf-8") as fp:
-        json.dump(
-            {"data": {dstype: {f"subnet_{subnet.id}": {key: subnet.cloud_id}}}},
-            fp,
-            indent=2,
+"""
         )
     return output_file
 

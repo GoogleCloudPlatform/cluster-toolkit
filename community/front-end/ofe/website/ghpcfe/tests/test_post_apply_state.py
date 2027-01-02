@@ -90,7 +90,9 @@ def _load_vpc():
     return _load(
         "vpc",
         _common_stubs(
-            VirtualNetwork=mock.MagicMock(), VirtualSubnet=mock.MagicMock()
+            RFC1035Validator=mock.MagicMock(),
+            VirtualNetwork=mock.MagicMock(),
+            VirtualSubnet=mock.MagicMock(),
         ),
     )
 

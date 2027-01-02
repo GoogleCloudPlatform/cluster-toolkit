@@ -388,19 +388,18 @@ The process of creating the workbench files is mostly contained within the file
 `cluster-toolkit/frontend/website/ghpcfe/cluster_manager/workbenchinfo.py`. The
 `copy_terraform()` routine copies files from the `infrastructure_files`
 directory while the `prepare_terraform_vars()` routine creates a
-`terraform/google/terraform.tfvars.json` file within the
+`terraform.tfvars.json` file within the
 `cluster-toolkit/frontend/workbenches/workbench_##` directory to provide the
 following info gathered by the FrontEnd during the workbench creation process:
 
 - region
 - zone
 - project_name
-- network_name
 - subnet_name
 - machine_type
 - boot_disk_type
 - boot_disk_size_gb
-- trusted_user
+- trusted_users
 - owner_id
 - wb_startup_script_name
 - wb_startup_script_bucket

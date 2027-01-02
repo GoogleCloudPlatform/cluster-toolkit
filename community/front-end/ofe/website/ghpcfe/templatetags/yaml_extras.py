@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import yaml
 from django import template
 from django.utils.safestring import mark_safe
 
@@ -20,7 +21,12 @@ from ..cluster_manager import utils
 register = template.Library()
 
 
-@register.filter(name="yaml_str")
+@register.filter
 def yaml_str(value):
-    """Serialize a template value as a single-line YAML string."""
-    return mark_safe(utils.yaml_scalar(value))
+    """Render value as a one-line quoted YAML string, or null if it is blank."""
+    text = utils.escape_bp_expr(value)
+    if not text:
+        return "null"
+    return mark_safe(
+        yaml.safe_dump(text, default_style='"', width=float("inf")).rstrip()
+    )

@@ -13,6 +13,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 {% endcomment %}
+{% load yaml_extras %}
 
 - source: community/modules/compute/schedmd-slurm-gcp-v6-partition
   kind: terraform
@@ -30,7 +31,7 @@ limitations under the License.
 {{ uses_str }}
   settings:
     bandwidth_tier: {% if part.enable_tier1_networking %}tier_1_enabled{% else %}platform_default{% endif %}
-    subnetwork_self_link: "projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}"
+    subnetwork_self_link: {% filter yaml_str %}projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}{% endfilter %}
     {% if not part.enable_hyperthreads %}
     advanced_machine_features:
       threads_per_core: 1
@@ -41,7 +42,7 @@ limitations under the License.
     on_host_maintenance: MIGRATE
     {% endif %}
     {% if part.reservation_name %}
-    reservation_name: {{ reservation_link | yaml_str }}
+    reservation_name: {% filter yaml_str %}projects/{{ cluster.project_id }}/reservations/{{ part.reservation_name }}{% endfilter %}
     {% endif %}
     node_count_dynamic_max: {{ part.dynamic_node_count }}
     node_count_static: {{ part.static_node_count }}
@@ -49,7 +50,7 @@ limitations under the License.
     disk_type: {{ part.boot_disk_type | yaml_str }}
     instance_image:
     {% if part.image %}
-      family: {{ part_image_family | yaml_str }}
+      family: {% filter yaml_str %}{% if part.image.source_image_family != "Imported" %}image-{% endif %}{{ part.image.family }}{% endfilter %}
       project: {{ cluster.project_id | yaml_str }}
     {% else %}
       family: aci-cpu-rocky-linux-9-slurm-2605-amd64
