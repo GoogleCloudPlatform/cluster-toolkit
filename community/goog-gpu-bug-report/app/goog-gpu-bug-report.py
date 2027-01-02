@@ -822,7 +822,7 @@ def DownloadAndUnpackMft(
   DownloadFileFromUrl(mft_download_url, mft_filename_path)
   expected_sha256 = constants.MFT_ARCHIVE_SHA256.get(mft_filename)
   if expected_sha256 is None:
-    # COS can resolve a version newer than the pinned one.
+    # The COS tools bucket can have a newer version than the ones listed.
     logging.warning("No pinned SHA-256 for %s; not verified.", mft_filename)
   else:
     with open(mft_filename_path, "rb") as file_handle:
