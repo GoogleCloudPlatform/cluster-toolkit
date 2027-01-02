@@ -89,6 +89,22 @@ MFT_DEFAULT_BUILD_VERSION = "169"
 MFT_DOWNLOAD_URL_PREFIX = "https://www.mellanox.com/downloads/MFT/"
 MFT_FILENAME_PREFIX = "mft"
 MFT_FILENAME_SUFFIX = "deb.tgz"
+# SHA-256 of the archives for the pinned version above and for the other version
+# that the COS tools bucket has. Archives that are not listed are not installed.
+MFT_ARCHIVE_SHA256 = immutabledict.immutabledict({
+    "mft-4.32.0-120-x86_64-deb.tgz": (
+        "0962f7ce0352493dc5eb2cd2f929cf985996d5fa311f979c041490aed34d2b58"
+    ),
+    "mft-4.32.0-120-arm64-deb.tgz": (
+        "a5b724f22aa36e0a19cbcd43c333b296d0e3d2e53c0040cd5cfe226d0b9bf785"
+    ),
+    "mft-4.33.0-169-x86_64-deb.tgz": (
+        "f4f451cca39b17d176591e39edfa34c16af90b51e613d5e2fbffa356687fd7c6"
+    ),
+    "mft-4.33.0-169-arm64-deb.tgz": (
+        "cc5da785d8b25a0d3a2e062b3c6c18c1ef702c3149ada934823f102980cd76b9"
+    ),
+})
 MELLANOX_VENDOR_ID = "15b3"
 MFT_KERNEL_MODULES_NAME = "mft_kernel_modules"
 MFT_KERNEL_MODULES_GCS_NAMING_PATTERN = "mft-kernel-modules-*.tgz"

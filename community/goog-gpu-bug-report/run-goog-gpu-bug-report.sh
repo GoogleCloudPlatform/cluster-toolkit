@@ -52,6 +52,7 @@ set -euo pipefail
 
 readonly DEFAULT_IMAGE="us-central1-docker.pkg.dev/gce-ai-infra/goog-gpu-bug-report-repo/goog-gpu-bug-report:latest"
 readonly CONTAINER_NAME="goog-gpu-bug-report"
+readonly OUTPUT_DIR="/tmp/goog_gpu_bug_reports"
 # NVIDIA Container Toolkit 1.18.0 made JIT-CDI the runtime's default ("auto")
 # mode. Older releases default to legacy mode, which leaves out nvidia-imex and
 # nvidia-imex-ctl.
@@ -101,8 +102,31 @@ version_at_least() {
 	[[ -n "$1" ]] && printf '%s\n' "$2" "$1" | sort -C -V
 }
 
+verify_output_dir() {
+	local -r dir="$1"
+	if ((EUID == 0)) && [[ ! -e "${dir}" && ! -L "${dir}" ]]; then
+		mkdir -m 0755 -- "${dir}" 2>/dev/null || true
+	fi
+	local stat_out uid mode ftype
+	if stat_out="$(LC_ALL=C stat -c '%u %a %F' -- "${dir}" 2>/dev/null)"; then
+		read -r uid mode ftype <<<"${stat_out}"
+		if [[ "${ftype}" != "directory" ]]; then
+			echo "Output path must be a regular directory: ${dir}" >&2
+			exit 1
+		fi
+		if ((uid != 0 || (8#${mode} & 8#022) != 0)); then
+			echo "Output directory ${dir} must be owned by uid 0 and not group/world-writable (uid=${uid}, mode=0${mode}). Fix by removing it (sudo rm -rf -- ${dir}) and rerunning." >&2
+			exit 1
+		fi
+	elif [[ -e "${dir}" || -L "${dir}" ]]; then
+		echo "Unable to inspect output path: ${dir}" >&2
+		exit 1
+	fi
+}
+
 run_collector() {
 	docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+	verify_output_dir "${OUTPUT_DIR}"
 	docker run "$@"
 }
 
@@ -130,11 +154,14 @@ main() {
 		exit 1
 	fi
 
+	verify_output_dir "${OUTPUT_DIR}"
+
 	local -a common_args=(
 		--rm --name "${CONTAINER_NAME}"
 		--privileged --network=host --uts=host --pid=host
 		-e SYSTEMD_IGNORE_CHROOT=1
-		-v /tmp:/tmp -v /dev:/dev -v /run:/run
+		-v "${OUTPUT_DIR}:${OUTPUT_DIR}"
+		-v /dev:/dev -v /run:/run
 	)
 	# Host paths that are mounted at the same path if they exist. A ":ro" suffix
 	# mounts the path read-only.

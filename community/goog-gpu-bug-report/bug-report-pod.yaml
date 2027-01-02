@@ -41,8 +41,8 @@ spec:
     securityContext:
       privileged: true
     volumeMounts:
-    - name: host-tmp
-      mountPath: /tmp
+    - name: host-bug-reports
+      mountPath: /tmp/goog_gpu_bug_reports
       readOnly: false
     - name: nvidia
       mountPath: /home/kubernetes/bin/nvidia
@@ -82,10 +82,10 @@ spec:
   hostNetwork: true
   hostPID: true
   volumes:
-  - name: host-tmp
+  - name: host-bug-reports
     hostPath:
-      path: /tmp
-      type: Directory
+      path: /tmp/goog_gpu_bug_reports
+      type: DirectoryOrCreate
   - name: nvidia
     hostPath:
       path: /home/kubernetes/bin/nvidia
