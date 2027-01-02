@@ -386,7 +386,7 @@ own entries are appended after them.
 passed only through `multinic.extra_cloud_config` are then dropped. If your
 cloud-config must apply with Multi-NIC both on and off, use both: the `merge`
 above (it applies when Multi-NIC is off) and `multinic.extra_cloud_config`
-(when it is on). The A4X Max Slurm blueprint does this for its LNet `bootcmd`.
+(when it is on).
 
 The module's own runcmd starts the unit from `cloud-final` on first boot.
 Because `cloud-final` runs concurrently with `google-startup-scripts.service`,
