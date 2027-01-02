@@ -90,7 +90,7 @@ MFT_DOWNLOAD_URL_PREFIX = "https://www.mellanox.com/downloads/MFT/"
 MFT_FILENAME_PREFIX = "mft"
 MFT_FILENAME_SUFFIX = "deb.tgz"
 # SHA-256 of the archives for the pinned version above and for the other version
-# that the COS tools bucket has.
+# that the COS tools bucket has. Archives that are not listed are not installed.
 MFT_ARCHIVE_SHA256 = immutabledict.immutabledict({
     "mft-4.32.0-120-x86_64-deb.tgz": (
         "0962f7ce0352493dc5eb2cd2f929cf985996d5fa311f979c041490aed34d2b58"

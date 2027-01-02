@@ -87,21 +87,19 @@ class DownloadAndUnpackMftTest(unittest.TestCase):
     self._serve(archive)
     digest = hashlib.sha256(archive).hexdigest()
 
-    for pins in ({"mft-1.2.3-4-x86_64-deb.tgz": digest}, {}):
-      with self.subTest(pins=pins):
-        bug_report.DownloadAndUnpackMft.cache_clear()
-        self.mkdtemp.reset_mock()
-        with mock.patch.object(constants, "MFT_ARCHIVE_SHA256", pins):
-          paths = [
-              bug_report.DownloadAndUnpackMft(
-                  bug_report.Architecture.X86, "1.2.3", "4"
-              )
-              for _ in range(2)
-          ]
-        installer = self.staging_dir / "mft-1.2.3-4-x86_64-deb/install.sh"
-        self.assertEqual(paths, [str(installer)] * 2)
-        self.assertTrue(installer.is_file())
-        self.mkdtemp.assert_called_once_with(dir="/var/tmp")
+    with mock.patch.object(
+        constants, "MFT_ARCHIVE_SHA256", {"mft-1.2.3-4-x86_64-deb.tgz": digest}
+    ):
+      paths = [
+          bug_report.DownloadAndUnpackMft(
+              bug_report.Architecture.X86, "1.2.3", "4"
+          )
+          for _ in range(2)
+      ]
+    installer = self.staging_dir / "mft-1.2.3-4-x86_64-deb/install.sh"
+    self.assertEqual(paths, [str(installer)] * 2)
+    self.assertTrue(installer.is_file())
+    self.mkdtemp.assert_called_once_with(dir="/var/tmp")
 
   def test_default_version_rejects_checksum_mismatch(self):
     self._serve(b"unexpected content")
@@ -115,6 +113,44 @@ class DownloadAndUnpackMftTest(unittest.TestCase):
               constants.MFT_DEFAULT_BUILD_VERSION,
           )
     run_command.assert_not_called()
+
+  def test_main_reports_without_mft_when_checksum_is_not_listed(self):
+    self._patch(
+        bug_report,
+        "GetGceInstanceInformationOrDie",
+        return_value=bug_report.GceInstanceInfo(
+            machine_type="a4-highgpu-8g",
+            architecture=bug_report.Architecture.X86,
+        ),
+    )
+    self._patch(bug_report, "IsCosHost", return_value=True)
+    self._patch(
+        bug_report,
+        "IdentifyMftKernelModules",
+        return_value=(mock.Mock(), "99.0.0", "1"),
+    )
+    for name in (
+        "CreateMasterBugReportArchive",
+        "DownloadMftKernelModulesFromCosTools",
+        "InsertMftKernelModulesIfNotLoaded",
+        "LinkUnversionedLibraryAliases",
+        "UploadArtifactsToGcs",
+    ):
+      self._patch(bug_report, name)
+    self._patch(bug_report, "RunCommand", return_value=(1, "", ""))
+    generate = self._patch(bug_report, "GenerateBugReport")
+    warning = self._patch(bug_report.logging, "warning")
+
+    bug_report.main(["goog-gpu-bug-report.py"])
+
+    self.download.assert_not_called()
+    generate.assert_called_once()
+    messages = [call.args[0] % call.args[1:] for call in warning.call_args_list]
+    self.assertIn(
+        "Failed to install MFT userspace software: No SHA-256 listed in"
+        " MFT_ARCHIVE_SHA256 for mft-99.0.0-1-x86_64-deb.tgz",
+        messages,
+    )
 
 
 if __name__ == "__main__":

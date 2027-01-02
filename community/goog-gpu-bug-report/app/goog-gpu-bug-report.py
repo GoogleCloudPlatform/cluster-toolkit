@@ -792,8 +792,8 @@ def DownloadAndUnpackMft(
     The absolute file path to install.sh.
 
   Raises:
-    ValueError: If architecture is unsupported, the archive checksum does not
-      match, or unpacked installer is missing.
+    ValueError: If architecture is unsupported, the archive checksum is not
+      listed or does not match, or unpacked installer is missing.
   """
   if architecture != Architecture.X86 and architecture != Architecture.ARM:
     raise ValueError(f"Unsupported architecture: {architecture}")
@@ -809,6 +809,13 @@ def DownloadAndUnpackMft(
       constants.MFT_FILENAME_SUFFIX,
   ])
 
+  # The COS tools bucket can have a newer version than the ones listed.
+  expected_sha256 = constants.MFT_ARCHIVE_SHA256.get(mft_filename)
+  if expected_sha256 is None:
+    raise ValueError(
+        f"No SHA-256 listed in MFT_ARCHIVE_SHA256 for {mft_filename}"
+    )
+
   mft_download_url = constants.MFT_DOWNLOAD_URL_PREFIX + mft_filename
   # /tmp may be mounted from the host; /var/tmp is always the container's own.
   staging_dir = tempfile.mkdtemp(dir="/var/tmp")
@@ -820,18 +827,13 @@ def DownloadAndUnpackMft(
       mft_filename_path,
   )
   DownloadFileFromUrl(mft_download_url, mft_filename_path)
-  expected_sha256 = constants.MFT_ARCHIVE_SHA256.get(mft_filename)
-  if expected_sha256 is None:
-    # The COS tools bucket can have a newer version than the ones listed.
-    logging.warning("No pinned SHA-256 for %s; not verified.", mft_filename)
-  else:
-    with open(mft_filename_path, "rb") as file_handle:
-      actual_sha256 = hashlib.sha256(file_handle.read()).hexdigest()
-    if actual_sha256 != expected_sha256:
-      raise ValueError(
-          f"SHA-256 mismatch for {mft_filename}: expected {expected_sha256},"
-          f" got {actual_sha256}"
-      )
+  with open(mft_filename_path, "rb") as file_handle:
+    actual_sha256 = hashlib.sha256(file_handle.read()).hexdigest()
+  if actual_sha256 != expected_sha256:
+    raise ValueError(
+        f"SHA-256 mismatch for {mft_filename}: expected {expected_sha256},"
+        f" got {actual_sha256}"
+    )
   logging.info("Unpacking MFT: %s", mft_filename_path)
   unpacked_mft_directory_path = mft_filename_path.removesuffix(".tgz")
   RunCommand(command=["tar", "-xzvf", mft_filename_path, "-C", staging_dir])
