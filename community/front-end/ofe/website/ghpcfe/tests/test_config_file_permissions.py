@@ -120,6 +120,7 @@ class SecretKeyFilePermissionsTests(unittest.TestCase):
 
             mod, _ = _load_settings_in_tempdir(tmpdir, "unused-generated-key")
             self.assertEqual(mod.SECRET_KEY, "existing-key-456")
+            self.assertEqual(mod.GRAFANA_ADMIN_PASSWORD, "unused-generated-key")
             self.assertEqual(stat.S_IMODE(key_path.stat().st_mode), 0o600)
 
     def test_rejects_regular_and_dangling_symlinks(self):

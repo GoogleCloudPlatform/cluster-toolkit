@@ -155,18 +155,7 @@ class Role(models.Model):
 class User(AbstractUser):
     """A custom User model extending the base Django one"""
 
-    email = models.EmailField("email address")
     roles = models.ManyToManyField(Role)
-
-    class Meta(AbstractUser.Meta):
-        abstract = False
-        constraints = [
-            models.UniqueConstraint(
-                Lower("email"),
-                name="ghpcfe_user_email_ci_unique",
-                condition=~models.Q(email=""),
-            ),
-        ]
     QUOTA_TYPE = (
         ("u", "Unlimited compute spend"),
         ("l", "Limited compute spend"),
@@ -184,6 +173,16 @@ class User(AbstractUser):
         help_text="Maximum allowed spend ($)",
         default=0,
     )
+
+    class Meta(AbstractUser.Meta):
+        constraints = [
+            models.UniqueConstraint(
+                Lower("email"),
+                condition=~models.Q(email=""),
+                name="ghpcfe_user_email_ci_unique",
+                violation_error_message="This email address is already in use.",
+            ),
+        ]
 
     def total_spend(self, date_range=None, cluster_id=None):
         filters = {"user": self.id}

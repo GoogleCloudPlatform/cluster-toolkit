@@ -17,8 +17,8 @@ import re
 
 from django import forms
 from django.contrib.auth.forms import (
-    AdminUserCreationForm as BaseAdminUserCreationForm,
     UserChangeForm as BaseUserChangeForm,
+    UserCreationForm as BaseUserCreationForm,
 )
 from django.db.models import Q
 from django.forms import ValidationError
@@ -39,60 +39,27 @@ from .models import *  # pylint: disable=wildcard-import,unused-wildcard-import
 logger = logging.getLogger(__name__)
 
 
-def _validate_unique_email(email, instance=None):
-    """Normalize and enforce case-insensitive uniqueness for user emails."""
-    normalized = (email or "").strip().lower()
-    if not normalized:
-        raise ValidationError("Email address is required.")
-    qs = User.objects.filter(email__iexact=normalized)
-    if instance is not None and getattr(instance, "pk", None) is not None:
-        qs = qs.exclude(pk=instance.pk)
-    if qs.exists():
-        raise ValidationError("A user with this email address already exists.")
-    return normalized
-
-
-class UserCreationForm(BaseAdminUserCreationForm):
+class UserCreationForm(BaseUserCreationForm):
     """Custom UserCreationForm"""
 
-    class Meta(BaseAdminUserCreationForm.Meta):
+    class Meta(BaseUserCreationForm):
         model = User
-        fields = ("username", "email")
-
-    def clean_email(self):
-        return _validate_unique_email(
-            self.cleaned_data.get("email"), instance=self.instance
-        )
-
-
-class UserAdminChangeForm(BaseUserChangeForm):
-    """Custom form for Django admin user updates"""
-
-    class Meta(BaseUserChangeForm.Meta):
-        model = User
-
-    def clean_email(self):
-        return _validate_unique_email(
-            self.cleaned_data.get("email"), instance=self.instance
-        )
+        fields = ("email",)
 
 
 class UserUpdateForm(BaseUserChangeForm):
     """Custom form for updating user account"""
 
     password = None
+    email = forms.EmailField(
+        disabled=True,
+        required=False,
+        widget=forms.TextInput(attrs={"class": "form-control"}),
+    )
 
     class Meta:
         model = User
         fields = ("email",)
-        widgets = {
-            "email": forms.TextInput(attrs={"class": "form-control"}),
-        }
-
-    def clean_email(self):
-        return _validate_unique_email(
-            self.cleaned_data.get("email"), instance=self.instance
-        )
 
 
 class UserAdminUpdateForm(forms.ModelForm):
@@ -116,11 +83,6 @@ class UserAdminUpdateForm(forms.ModelForm):
             ),
             "quota_amount": forms.NumberInput(attrs={"class": "form-control"}),
         }
-
-    def clean_email(self):
-        return _validate_unique_email(
-            self.cleaned_data.get("email"), instance=self.instance
-        )
 
 
 class CredentialForm(forms.ModelForm):

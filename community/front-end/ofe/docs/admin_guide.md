@@ -899,68 +899,46 @@ Any pre-existing `C2Callback` rows left in the database are migrated with empty
 callback metadata; delayed replies matching those rows are logged and skipped
 without interrupting the service.
 
-### Updating Grafana proxy authentication and user email constraints on an existing deployment
+### Updating user accounts and Grafana on an existing deployment
 
-Because `startup.sh` does not re-run once `/opt/gcluster/.setup_complete`
-exists, upgrading an existing TKFE deployment in place requires a few manual
-steps so Django migrations and Grafana proxy logins continue to work cleanly:
+Account emails are now unique, and Grafana identifies a user by account ID
+(`ofe-user-<id>`) instead of by email. `startup.sh` only configures new
+deployments, so after updating the code on an existing one:
 
-1. **Deduplicate non-empty user emails, then generate and apply migrations.**
-   The `ghpcfe_user_email_ci_unique` constraint enforces case-insensitive
-   uniqueness for non-empty `User.email` values. Resolve any duplicate non-empty
-   emails (both exact matches and values differing only by case) in Django Admin
-   or via `manage.py shell`, then generate and apply the `ghpcfe` migration as
-   `gcluster`:
+1. In the Django admin site, change any email address that is used by more than
+   one account, ignoring case. The migration in the next step fails if
+   duplicates remain.
 
-   ```shell
-   sudo -u gcluster bash -c '
-     cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
-     umask 077 &&
-     /opt/gcluster/django-env/bin/python3 manage.py makemigrations ghpcfe --noinput &&
-     /opt/gcluster/django-env/bin/python3 manage.py migrate --noinput
-   '
-   sudo supervisorctl restart 'gcluster-uvicorn-background:*'
-   ```
+2. Run `makemigrations ghpcfe` and `migrate` as `gcluster`, then restart the web
+   application, as in the previous section.
 
-2. **Switch Grafana proxy auth to `username` and restart Grafana.** In
-   `/etc/grafana/grafana.ini` under `[auth.proxy]`, change
-   `header_property = email` to `header_property = username`, then restart
-   Grafana:
+3. Switch Grafana to user names:
 
    ```shell
    sudo sed -i 's/^header_property = email$/header_property = username/' /etc/grafana/grafana.ini
    sudo systemctl restart grafana-server.service
    ```
 
-3. **Update existing Grafana admin login(s) to `ofe-user-<pk>` before opening `/grafana/` in a browser.**
-   `GrafanaProxyView` strips `Authorization` headers and sends
-   `X-WEBAUTH-USER: ofe-user-<pk>` (where `<pk>` is the user's Django primary
-   key), so opening Grafana in a browser before updating `login` auto-registers
-   a new `Viewer` user under `ofe-user-<pk>` instead of reaching the Server
-   Admin UI. Update each existing Grafana `Admin` user via the local Grafana
-   HTTP API (preserving `email` and `name`, which `PUT /api/users/<id>`
-   otherwise clears):
+4. Before anyone opens Grafana in TKFE, rename the existing Grafana
+   administrator and set the new password of Grafana's built-in `admin` user.
+   Replace `<admin_username>` with the TKFE user name given at deployment:
 
    ```shell
-   GRAFANA_PW=$(sudo cat /opt/gcluster/cluster-toolkit/community/front-end/ofe/website/.grafana_admin_password 2>/dev/null \
-     || sudo cat /opt/gcluster/cluster-toolkit/community/front-end/ofe/website/.secret_key)
-   USER_JSON=$(curl -fsS -K <(printf 'user = "admin:%s"\n' "${GRAFANA_PW}") \
-     --get --data-urlencode "loginOrEmail=<admin_email>" \
-     http://127.0.0.1:3000/api/users/lookup)
-   GRAFANA_UID=$(printf '%s' "${USER_JSON}" | jq -r '.id')
-   printf '%s' "${USER_JSON}" \
-     | jq --arg login "ofe-user-<pk>" '{login: $login, email: .email, name: .name, theme: .theme}' \
-     | curl -fsS -K <(printf 'user = "admin:%s"\n' "${GRAFANA_PW}") -X PUT \
-       -H "Content-Type: application/json" \
-       -d @- "http://127.0.0.1:3000/api/users/${GRAFANA_UID}"
-   unset GRAFANA_PW
+   sudo -u gcluster bash -c '
+     cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
+     /opt/gcluster/django-env/bin/python3 manage.py shell
+   ' <<'EOF'
+   from django.conf import settings
+   from grafana_api.grafana_face import GrafanaFace
+   from ghpcfe.grafana import grafana_proxy_user
+   from ghpcfe.models import User
+   user = User.objects.get(username="<admin_username>")
+   api = GrafanaFace(auth=("admin", settings.SECRET_KEY), host="localhost:3000")
+   grafana_id = api.users.find_user(user.email)["id"]
+   api.users.update_user(grafana_id, {"login": grafana_proxy_user(user), "email": user.email})
+   api.admin.change_user_password(1, settings.GRAFANA_ADMIN_PASSWORD)
+   EOF
    ```
-
-The local Grafana `admin` API password is stored in
-`website/.grafana_admin_password` (mode `0600`). On upgraded deployments where
-Grafana's `admin` user still uses Django's `SECRET_KEY`, TKFE automatically
-rotates Grafana's `admin` password to the dedicated password on the first
-Grafana admin API call.
 
 ### Reverting to an older TKFE release
 

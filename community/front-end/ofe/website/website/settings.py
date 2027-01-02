@@ -158,6 +158,11 @@ def _load_or_create_secret_key(path=None):
 
 SECRET_KEY = _load_or_create_secret_key()
 
+# Password of Grafana's built-in "admin" user
+GRAFANA_ADMIN_PASSWORD = _load_or_create_secret_key(
+    BASE_DIR / ".grafana_admin_password"
+)
+
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = False
 

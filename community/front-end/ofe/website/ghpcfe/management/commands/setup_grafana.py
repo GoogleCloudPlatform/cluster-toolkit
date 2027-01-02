@@ -17,15 +17,13 @@
 
 """Custom setup to add Google Oauth"""
 
-import secrets
-
-from django.core.management.base import BaseCommand, CommandError
+from django.conf import settings
+from django.core.management.base import BaseCommand
 
 from grafana_api.grafana_face import GrafanaFace
 
-from ghpcfe.grafana import get_grafana_admin_password, grafana_proxy_user
+from ghpcfe.grafana import grafana_proxy_user
 from ghpcfe.models import User
-
 
 class Command(BaseCommand):
     """Custom setup to add google oauth"""
@@ -39,39 +37,26 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **kwargs):
-        email = (kwargs["email"] or "").strip()
-        if not email:
-            raise CommandError("Email address is required.")
-
-        django_user = (
-            User.objects.filter(email__iexact=email)
-            .order_by("pk")
-            .first()
-        )
-        if django_user is None:
-            raise CommandError(
-                f"No Django user found with email '{email}'."
-            )
-        login = grafana_proxy_user(django_user)
+        email = kwargs["email"]
+        login = grafana_proxy_user(User.objects.get(email__iexact=email))
 
         # one-off user/admin initialisation
-        admin_password = get_grafana_admin_password()
         api = GrafanaFace(auth=("admin", "admin"), host="localhost:3000")
         # Change password
-        api.admin.change_user_password(1, admin_password)
+        api.admin.change_user_password(1, settings.GRAFANA_ADMIN_PASSWORD)
         api = GrafanaFace(
-            auth=("admin", admin_password),
+            auth=("admin", settings.GRAFANA_ADMIN_PASSWORD),
             host="localhost:3000"
         )
 
         # Create SuperUser
         user = api.admin.create_user(
             {
-                "name": django_user.username,
-                "email": django_user.email or email,
+                "name": "",
+                "email": email,
                 "login": login,
-                # Proxy-Auth is used, but Grafana requires a non-blank password
-                "password": secrets.token_urlsafe(32),
+                # We use Proxy-Auth, but must have a non-blank password
+                "password": "NotUsed1234",
                 "OrgId": 1
             }
         )

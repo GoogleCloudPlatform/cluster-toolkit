@@ -20,20 +20,17 @@ from revproxy.views import ProxyView
 
 from ..grafana import grafana_proxy_user
 
-
 class GrafanaProxyView(LoginRequiredMixin, ProxyView):
     """Proxy View"""
     upstream = "http://127.0.0.1:3000/grafana"
 
     def get_proxy_request_headers(self, request):
         headers = super().get_proxy_request_headers(request)
-        headers = {
-            key: value
-            for key, value in headers.items()
-            if not key.lower().startswith("x-webauth-")
-            and key.lower() != "authorization"
-        }
-        headers["X-WEBAUTH-USER"] = grafana_proxy_user(request.user)
+        # Spelled as django-revproxy spells incoming headers, so that this
+        # replaces any value already in the request instead of adding a second.
+        headers["X-Webauth-User"] = grafana_proxy_user(request.user)
+        # Grafana uses Authorization in preference to X-Webauth-User.
+        headers.pop("Authorization", None)
         headers["Host"] = request.get_host()
         return headers
 
