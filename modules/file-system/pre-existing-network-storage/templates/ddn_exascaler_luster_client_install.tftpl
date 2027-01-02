@@ -23,7 +23,7 @@
 # to set up EXAScaler Cloud filesystem on a new client instance,
 # run the following commands on the client with root privileges:
 set -e
-if grep -q lustre /proc/filesystems; then
+if [[ ! -z $(cat /proc/filesystems | grep lustre) ]]; then
   echo "Skipping lustre client install as it is already supported"
   exit 0
 fi
@@ -39,40 +39,21 @@ cat >/etc/esc-client.conf<<EOF
 }
 EOF
 
-tmp_tool=$(mktemp /tmp/esc-client.XXXXXX)
-trap 'if [ -n "$tmp_tool" ]; then rm -f "$tmp_tool"; fi' EXIT
-trap 'exit 1' INT TERM
-
-set -- -fsSL --connect-timeout 10 --max-time 30
-%{ if installer_protocol == "https" ~}
-set -- "$@" --proto '=https' --proto-redir '=https' --tlsv1.2
-%{ if ca_cert_path != "" ~}
-set -- "$@" --cacert '${ca_cert_path}'
-%{ endif ~}
-%{ endif ~}
-
-downloaded=0
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  echo "$i"
-  if curl "$@" "${installer_protocol}://${server_ip}/client-setup-tool" -o "$tmp_tool"; then
-    downloaded=1
-    break
-  fi
+tmp_tool=$(mktemp)
+trap 'rm -f "$tmp_tool"' EXIT
+for i in 1 2 3 4 5 6 7 8 9 10;
+do
+  echo $i
+  # an HTTPS download must not be redirected to HTTP
+  curl -fsSL --connect-timeout 10 --proto '=${installer_protocol},https' \
+    ${installer_protocol}://${server_ip}/client-setup-tool -o "$tmp_tool" && break
+  [ "$i" -lt 10 ] || exit 1
   sleep 3
 done
-if [ "$downloaded" -ne 1 ]; then
-  echo "ERROR: Failed to download client-setup-tool from ${installer_protocol}://${server_ip}/client-setup-tool" >&2
-%{ if installer_protocol == "https" ~}
-  echo "Hint: If the server uses a private CA, install it in the host CA trust store (and optionally set lustre_options.ca_cert_path); for HTTP-only backends, set lustre_options.installer_protocol = \"http\"." >&2
-%{ endif ~}
-  exit 1
+if [ -n "${client_setup_tool_sha256}" ]; then
+  echo "${client_setup_tool_sha256}  $tmp_tool" | sha256sum -c -
 fi
-
-%{ if client_setup_tool_sha256 != "" ~}
-printf '%s  %s\n' '${client_setup_tool_sha256}' "$tmp_tool" | sha256sum -c -
-%{ endif ~}
 install -m 0755 "$tmp_tool" /usr/sbin/esc-client
-rm -f "$tmp_tool"
 esc-client auto setup --config /etc/esc-client.conf
 esc-client unmount -m "${local_mount}"
 mv /etc/fstab.last /etc/fstab

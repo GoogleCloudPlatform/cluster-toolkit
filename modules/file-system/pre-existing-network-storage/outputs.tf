@@ -71,8 +71,7 @@ locals {
       remote_mount             = local.remote_mount
       local_mount              = var.local_mount
       installer_protocol       = var.lustre_options.installer_protocol
-      client_setup_tool_sha256 = lower(var.lustre_options.client_setup_tool_sha256)
-      ca_cert_path             = replace(var.lustre_options.ca_cert_path, "'", "'\\''")
+      client_setup_tool_sha256 = var.lustre_options.client_setup_tool_sha256
     }
   )
   managed_lustre_client_install_script = file("${path.module}/scripts/install-managed-lustre-client.sh")

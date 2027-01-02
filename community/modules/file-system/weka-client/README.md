@@ -24,12 +24,11 @@ For deploying Weka cluster please consult [WEKA installation on GCP].
     * interfaces dedicated for DPDK client
   * if dedicated VPCs are in use for clients, then those VPCs needs to be peered
     with each other
-* HTTPS installer transport: by default, the client installer downloads from the
-  WEKA backend over HTTPS with TLS certificate verification. If the backend uses
-  a private CA (for example, with a private IP SAN), install that CA in the
-  client VM's host CA trust store (and optionally set `ca_cert_path` for the
-  initial installer download). For HTTP-only backends, set
-  `installer_protocol: http`.
+* client VMs trust the TLS certificate of the WEKA backend, because the client
+  installer is downloaded over HTTPS. If the certificate is self-signed or
+  signed by a private CA, add it to the trust store of the VM image. To download
+  over HTTP instead, set `installer_protocol: http` and set `installer_sha256`
+  to verify the downloaded script.
 
 ## Mounting
 This example creates mount scripts that will mount `default` filesystem from
@@ -176,9 +175,8 @@ No resources.
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
-| <a name="input_ca_cert_path"></a> [ca\_cert\_path](#input\_ca\_cert\_path) | Optional path on the client VM to a PEM CA certificate bundle (passed via SSL\_CERT\_FILE) when downloading the WEKA client installer over HTTPS (subsequent weka CLI downloads use the host CA trust store). | `string` | `""` | no |
 | <a name="input_installer_protocol"></a> [installer\_protocol](#input\_installer\_protocol) | Protocol ("https" or "http") used to download the WEKA client installation script from the backend. | `string` | `"https"` | no |
-| <a name="input_installer_sha256"></a> [installer\_sha256](#input\_installer\_sha256) | Optional 64-character hexadecimal SHA-256 digest used to verify the downloaded WEKA client installation script before execution. | `string` | `""` | no |
+| <a name="input_installer_sha256"></a> [installer\_sha256](#input\_installer\_sha256) | SHA-256 digest that the WEKA client installation script must match before it is run. Empty skips the check. | `string` | `""` | no |
 | <a name="input_local_mount"></a> [local\_mount](#input\_local\_mount) | The mount point where the contents of the device may be accessed after mounting. | `string` | `"/mnt"` | no |
 | <a name="input_mount_options"></a> [mount\_options](#input\_mount\_options) | Mount options for filesystem shared by all clients. | `string` | `""` | no |
 | <a name="input_remote_mount"></a> [remote\_mount](#input\_remote\_mount) | Weka filesystem name. | `string` | n/a | yes |

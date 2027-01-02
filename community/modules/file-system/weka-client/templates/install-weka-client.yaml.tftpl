@@ -26,43 +26,27 @@
       path: /usr/bin/weka
     register: weka_binary
 
-  - name: Install WEKA client
+  - name: Create temporary location for installation script
+    ansible.builtin.tempfile:
+      state: file
+    register:
+      install_script
     when: not weka_binary.stat.exists
-    block:
-    - name: Create temporary location for installation script
-      ansible.builtin.tempfile:
-        state: file
-      register: install_script
 
-    - name: Download WEKA client
-      ansible.builtin.get_url:
-        url: ${installer_protocol}://${server_ip}:14000/dist/v1/install
-        dest: "{{ install_script.path }}"
-        mode: "0700"
-        force: true
-%{ if installer_protocol == "https" ~}
-        validate_certs: true
-%{ endif ~}
-%{ if installer_sha256 != "" ~}
-        checksum: "sha256:${installer_sha256}"
-%{ endif ~}
-%{ if installer_protocol == "https" && ca_cert_path != "" ~}
-      environment:
-        SSL_CERT_FILE: ${jsonencode(ca_cert_path)}
-%{ endif ~}
+  - name: Download WEKA client
+    ansible.builtin.get_url:
+      url: ${installer_protocol}://${server_ip}:14000/dist/v1/install
+      checksum: "${installer_checksum}"
+      dest: "{{ install_script.path }}"
+      mode: "700"
+    when: not weka_binary.stat.exists
 
-    - name: Run WEKA installation script
-      ansible.builtin.command:
-        argv:
-          - "{{ install_script.path }}"
-      register: weka_install_result
-      changed_when: weka_install_result.rc == 0
-    always:
-    - name: Remove temporary installation script
-      ansible.builtin.file:
-        path: "{{ install_script.path }}"
-        state: absent
-      when: install_script is defined and install_script.path is defined
+  - name: Run WEKA installation script
+    ansible.builtin.shell:
+      cmd: "{{ install_script.path }}"
+    when: not weka_binary.stat.exists
+    register: weka_install_result
+    changed_when: weka_install_result.rc == 0
 
   - name: Read metadata network_storage information
     ansible.builtin.uri:
@@ -78,47 +62,34 @@
 
   - name: Set WEKA version from metadata server
     ansible.builtin.set_fact:
-      weka_version: "{{ get_weka_version.content | trim }}"
+      weka_version: "{{ get_weka_version.content }}"
     when: get_weka_version.status == 200
 
   - name: Get version of WEKA installation client
-    ansible.builtin.command:
-      argv:
-        - weka
-        - -v
+    ansible.builtin.shell:
+      cmd: weka -v | sed -e 's/^[^0-9.]*\([0-9.]*\)[^0-9.]*$/\1/'
     register: get_weka_client_version
-    changed_when: false
-    when: get_weka_version.status == 404
+    changed_when: get_weka_client_version.rc == 0
 
   - name: Set WEKA version from WEKA installation client
     ansible.builtin.set_fact:
-      weka_version: "{{ get_weka_client_version.stdout | trim | regex_replace('^[^0-9]*', '') }}"
+      weka_version: "{{ get_weka_client_version.stdout  }}"
     when: get_weka_version.status == 404
 
-  - name: Validate WEKA version format
+  - name: Validate WEKA version
     ansible.builtin.assert:
-      that:
-        - weka_version is defined
-        - weka_version is match('\A[0-9]+(\.[0-9]+)*(-[0-9A-Za-z]+([._-][0-9A-Za-z]+)*)?\Z')
-      fail_msg: "Invalid WEKA version '{{ weka_version | default('') }}': expected numeric dot-separated version with optional build suffix."
+      that: weka_version is match('^[0-9]+(\.[0-9]+)*$')
+      fail_msg: "Invalid WEKA version: {{ weka_version }}"
 
   - name: Download user-defined WEKA version
     ansible.builtin.command:
-      argv:
-        - weka
-        - version
-        - get
-        - "{{ weka_version }}"
+      argv: [weka, version, get, "{{ weka_version }}"]
     register: result
     changed_when: result.rc == 0
 
   - name: Set user-defined WEKA version
     ansible.builtin.command:
-      argv:
-        - weka
-        - version
-        - set
-        - "{{ weka_version }}"
+      argv: [weka, version, set, "{{ weka_version }}"]
     register: result
     changed_when: result.rc == 0
 
@@ -138,11 +109,7 @@
 
   - name: Prepare WEKA version
     ansible.builtin.command:
-      argv:
-        - weka
-        - version
-        - prepare
-        - "{{ weka_version }}"
+      argv: [weka, version, prepare, "{{ weka_version }}"]
     register: result
     changed_when: result.rc == 0
 
