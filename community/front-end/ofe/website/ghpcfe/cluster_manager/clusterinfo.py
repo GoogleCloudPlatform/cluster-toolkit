@@ -282,7 +282,7 @@ class ClusterInfo:
                     )
 
         for registry in registries:
-            if registry.status != "r":
+            if registry.status not in ("r", "i"):
                 registry.status = "i"
                 registry.save(update_fields=["status"])
 

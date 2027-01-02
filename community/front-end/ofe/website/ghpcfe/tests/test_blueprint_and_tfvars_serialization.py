@@ -577,6 +577,7 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
             **{
                 **registry.__dict__,
                 "id": 11,
+                "status": "i",
                 "repo_mode": "REMOTE_REPOSITORY",
                 "use_public_repository": True,
                 "repo_mirror_url": "",
@@ -720,6 +721,10 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
                     "repo_public_repository": "DOCKER_HUB",
                 },
             )
+            reg_public = [
+                r for r in cluster.container_registry_relations.exclude() if r.id == 11
+            ][0]
+            reg_public.save.assert_not_called()
             self.assertNotIn("registry_12", modules)
             deleted_reg = [
                 r for r in cluster.container_registry_relations.exclude() if r.id == 12
