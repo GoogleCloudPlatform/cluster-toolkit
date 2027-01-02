@@ -204,6 +204,35 @@ func (s *MySuite) TestGetHCLInfo(c *C) {
 	c.Assert(err, ErrorMatches, "source is not a terraform module: .*")
 }
 
+func (s *zeroSuite) TestGetHCLInfo_SensitiveOutput(c *C) {
+	modDir := c.MkDir()
+	hcl := `
+output "secret_out" {
+  description = "sensitive output"
+  value       = "s"
+  sensitive   = true
+}
+
+output "explicit_plain" {
+  value     = "p"
+  sensitive = false
+}
+
+output "default_plain" {
+  value = "d"
+}
+`
+	c.Assert(os.WriteFile(filepath.Join(modDir, "outputs.tf"), []byte(hcl), 0644), IsNil)
+
+	mi, err := getHCLInfo(modDir)
+	c.Assert(err, IsNil)
+	outs := mi.GetOutputsAsMap()
+	c.Assert(outs, HasLen, 3)
+	c.Check(outs["secret_out"], DeepEquals, OutputInfo{Name: "secret_out", Description: "sensitive output", Sensitive: true})
+	c.Check(outs["explicit_plain"], DeepEquals, OutputInfo{Name: "explicit_plain", Sensitive: false})
+	c.Check(outs["default_plain"], DeepEquals, OutputInfo{Name: "default_plain", Sensitive: false})
+}
+
 func (s *MySuite) TestGetInfo_TFReder(c *C) {
 	reader := NewTFReader()
 	info, err := reader.GetInfo(s.terraformDir)

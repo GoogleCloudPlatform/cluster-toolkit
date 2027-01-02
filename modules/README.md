@@ -660,7 +660,12 @@ printing instructions on how to use a module, as we have in the
 The outputs field is a lists that it can be in either of two formats: a string
 equal to the name of the module output, or a map specifying the `name`,
 `description`, and whether the value is `sensitive` and should be suppressed
-from the standard output of Terraform commands. An example is shown below
+from the standard output of Terraform commands. If the underlying Terraform
+module already declares an output with `sensitive = true`, `gcluster` inherits
+that setting automatically (including for string entries) and does not clear it
+when `sensitive: false` is specified; read those values with
+`terraform -chdir=<deployment_dir>/<group> output <output>_<module_id>` (or add
+`-raw` for string values). An example is shown below
 that displays the internal and public IP addresses of a VM created by the
 vm-instance module:
 

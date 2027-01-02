@@ -940,7 +940,8 @@ func FindIntergroupReferences(v cty.Value, mod Module, bp Blueprint) []Reference
 	return res
 }
 
-// find all intergroup references and add them to source Module.Outputs
+// propagate module output sensitivity (upgrading false to true) and add
+// intergroup references to source Module.Outputs
 func (bp *Blueprint) populateOutputs() {
 	refs := map[Reference]bool{}
 	bp.WalkModulesSafe(func(_ ModulePath, m *Module) {
@@ -951,6 +952,14 @@ func (bp *Blueprint) populateOutputs() {
 	})
 
 	bp.WalkModulesSafe(func(_ ModulePath, m *Module) {
+		if len(m.Outputs) > 0 {
+			modOutputs := m.InfoOrDie().GetOutputsAsMap()
+			for i := range m.Outputs {
+				if modOutputs[m.Outputs[i].Name].Sensitive {
+					m.Outputs[i].Sensitive = true
+				}
+			}
+		}
 		for r := range refs {
 			if r.Module != m.ID {
 				continue // find IGC references pointing to this module

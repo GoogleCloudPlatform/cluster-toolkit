@@ -327,7 +327,6 @@ func (s *zeroSuite) TestWriteMain(c *C) {
 func (s *zeroSuite) TestWriteOutputs(c *C) {
 	// Setup
 	testOutputsDir := c.MkDir()
-	outputsFilePath := filepath.Join(testOutputsDir, "outputs.tf")
 
 	// Simple success, no modules
 	testModules := []config.Module{}
@@ -347,12 +346,15 @@ func (s *zeroSuite) TestWriteOutputs(c *C) {
 	err = writeOutputs(testModules, testOutputsDir)
 	c.Assert(err, IsNil)
 
-	exists, err := stringExistsInFile("output1", outputsFilePath)
+	mod, err := modulereader.LoadTFConfigModule(testOutputsDir)
 	c.Assert(err, IsNil)
-	c.Assert(exists, Equals, true)
-	exists, err = stringExistsInFile("output2", outputsFilePath)
-	c.Assert(err, IsNil)
-	c.Assert(exists, Equals, true)
+	c.Assert(mod, NotNil)
+	c.Assert(mod.Outputs, HasLen, 2)
+	out1, out2 := mod.Outputs["output1_testMod"], mod.Outputs["output2_testMod"]
+	c.Assert(out1, NotNil)
+	c.Assert(out2, NotNil)
+	c.Check(out1.Sensitive, Equals, false)
+	c.Check(out2.Sensitive, Equals, true)
 
 	// Failure: Bad path
 	err = writeOutputs(testModules, "not/a/real/path")
