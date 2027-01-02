@@ -108,7 +108,6 @@ Console.
    - Create Service Accounts
    - Delete Service Accounts
    - Project IAM Admin
-   - Secret Manager Admin
    - Notebooks Admin
    - Vertex AI administrator
 

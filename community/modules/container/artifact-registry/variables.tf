@@ -45,38 +45,14 @@ variable "labels" {
 }
 
 variable "repo_password" {
-  description = "Optional password/API key when use_upstream_credentials is true and repo_password_secret_version is null. Must be null when repo_password_secret_version is set. If null when creating a secret, a random password is generated."
+  description = "Optional password/API key. If null, one will be randomly generated."
   type        = string
   default     = null
-  sensitive   = true
 }
 
 variable "repo_password_secret_version" {
-  description = <<-DOC
-    Optional existing Secret Manager secret version resource name
-    (projects/<project>/secrets/<secret>/versions/<version>) for upstream
-    repository credentials. When set, Terraform references it directly instead
-    of creating a new secret from repo_password. The Artifact Registry service
-    agent must hold roles/secretmanager.secretAccessor on the secret, or
-    grant_secret_accessor must be set to true.
-  DOC
+  description = "Existing Secret Manager secret version holding the password/API key (projects/<project>/secrets/<secret>/versions/<version>). If set, it is used instead of repo_password and no secret is created."
   type        = string
-  default     = null
-
-  validation {
-    condition     = var.repo_password_secret_version == null ? true : can(regex("^projects/[A-Za-z0-9._:-]+/secrets/[A-Za-z0-9_-]+/versions/([0-9]+|latest)$", var.repo_password_secret_version))
-    error_message = "repo_password_secret_version must have the format projects/<project>/secrets/<secret>/versions/<version>, where <version> is a numeric version ID or 'latest'."
-  }
-}
-
-variable "grant_secret_accessor" {
-  description = <<-DOC
-    Whether to grant roles/secretmanager.secretAccessor to the Artifact Registry
-    service agent on the upstream credentials secret. Defaults to true when this
-    module creates the secret and false when repo_password_secret_version is
-    provided externally.
-  DOC
-  type        = bool
   default     = null
 }
 

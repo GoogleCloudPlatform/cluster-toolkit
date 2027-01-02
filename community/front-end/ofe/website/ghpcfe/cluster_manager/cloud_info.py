@@ -17,6 +17,7 @@
 import json
 import logging
 import time
+import uuid
 from collections import defaultdict
 from functools import lru_cache
 
@@ -988,3 +989,52 @@ def get_secret_value(credentials_json, project_id, secret_name):
     secret_value = response.payload.data.decode("UTF-8")
 
     return secret_value
+
+
+# Distinguishes secrets created here from the "<repository>-secret" ones that
+# Terraform created, and still removes, for older clusters.
+_REGISTRY_SECRET_PREFIX = "ofe-reg-"
+
+
+def _registry_secret_client(registry):
+    creds_info = json.loads(registry.cluster.cloud_credential.detail)
+    creds = service_account.Credentials.from_service_account_info(creds_info)
+    return secretmanager.SecretManagerServiceClient(credentials=creds)
+
+
+def get_registry_secret_name(registry):
+    """Return the resource name of the registry's password secret, or None."""
+    if (registry.secret_id or "").startswith(_REGISTRY_SECRET_PREFIX):
+        return f"projects/{registry.get_project_id()}/secrets/{registry.secret_id}"
+    return None
+
+
+def store_registry_password(registry):
+    """Move registry.repo_password to Secret Manager; the caller saves the row."""
+    client = _registry_secret_client(registry)
+    if not get_registry_secret_name(registry):
+        registry.secret_id = f"{_REGISTRY_SECRET_PREFIX}{uuid.uuid4().hex}"
+    try:
+        client.create_secret(
+            parent=f"projects/{registry.get_project_id()}",
+            secret_id=registry.secret_id,
+            secret={"replication": {"automatic": {}}},
+        )
+    except Conflict:
+        pass  # The secret exists; the new password becomes its latest version.
+    client.add_secret_version(
+        parent=get_registry_secret_name(registry),
+        payload={"data": registry.repo_password.encode("utf-8")},
+    )
+    registry.repo_password = ""
+
+
+def delete_registry_secret(registry):
+    """Best-effort removal of the secret made by store_registry_password()."""
+    secret_name = get_registry_secret_name(registry)
+    if not secret_name:
+        return
+    try:
+        _registry_secret_client(registry).delete_secret(name=secret_name)
+    except Exception as err:  # pylint: disable=broad-except
+        logger.warning("Could not delete secret %s: %s", secret_name, err)

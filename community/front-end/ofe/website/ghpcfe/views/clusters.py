@@ -338,23 +338,44 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         return self.region_info
 
     def get_container_registry_formset(self, **kwargs):
-        existing_registries = ContainerRegistry.objects.filter(
-            cluster=self.object
-        ).exclude(status="d")
+        existing_registries = ContainerRegistry.objects.filter(cluster=self.object)
+
+        if not existing_registries.exists():
+            # Create a default registry if needed
+            default_registry = ContainerRegistry(
+                cluster=self.object,
+                # Defaults?
+            )
+            default_registry.save()
 
         ContainerRegistryFormSet = inlineformset_factory(
             Cluster,
             ContainerRegistry,
             form=ContainerRegistryForm,
-            extra=0 if existing_registries.exists() else 1,
-            can_delete=True,
+            extra=0,
+            can_delete=True
         )
 
         if self.request.POST:
             kwargs["data"] = self.request.POST
-        kwargs.setdefault("queryset", existing_registries)
 
         return ContainerRegistryFormSet(instance=self.object, **kwargs)
+
+    @staticmethod
+    def _save_registries(formset):
+        """Save the registries, moving new passwords to Secret Manager."""
+        registries = formset.save(commit=False)
+        for registry in formset.deleted_objects:
+            registry.delete()
+        for registry in registries:
+            if registry.repo_password:
+                try:
+                    cloud_info.store_registry_password(registry)
+                except Exception as err:
+                    raise ValidationError(
+                        f"Could not store the registry password: {err}"
+                    ) from err
+            registry.save()
 
     def get_context_data(self, **kwargs):
         """Perform extra query to populate instance types data"""
@@ -597,64 +618,6 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
             )
             return self.form_invalid(form)
 
-        # Store any submitted upstream registry passwords in Secret Manager
-        # before opening the database transaction so network I/O never holds
-        # a DB lock open.
-        pending_registry_secrets = {}
-        created_registry_secrets = []
-        rotated_registry_versions = []
-        deleted_registries = []
-
-        def _rollback_pending_secrets():
-            for orphan_id in created_registry_secrets:
-                utils.delete_registry_password_secret(self.object, orphan_id)
-            for version_name in rotated_registry_versions:
-                utils.destroy_registry_password_secret_version(
-                    self.object, version_name
-                )
-
-        if container_registry_formset is not None:
-            for reg_form in container_registry_formset.forms:
-                reg_data = getattr(reg_form, "cleaned_data", None)
-                if not reg_data or reg_data.get("DELETE", False):
-                    continue
-                if (
-                    reg_data.get("repo_mode") == "REMOTE_REPOSITORY"
-                    and reg_data.get("use_upstream_credentials")
-                ):
-                    had_managed_secret = utils.is_ofe_managed_registry_secret(
-                        getattr(reg_form.instance, "secret_id", None)
-                    )
-                    raw_password = reg_data.get("repo_password") or (
-                        ""
-                        if had_managed_secret
-                        else getattr(reg_form.instance, "repo_password", "")
-                    )
-                    if not raw_password:
-                        continue
-                    try:
-                        secret_id, version_name = (
-                            utils.store_registry_password_secret(
-                                self.object, reg_form.instance, raw_password
-                            )
-                        )
-                    except Exception as err:
-                        _rollback_pending_secrets()
-                        form.add_error(
-                            None,
-                            "Failed to store registry credentials in Secret "
-                            f"Manager: {err}. Ensure the Secret Manager API "
-                            "(secretmanager.googleapis.com) is enabled on the "
-                            "target project and the credential's service "
-                            "account has roles/secretmanager.admin.",
-                        )
-                        return self.form_invalid(form)
-                    pending_registry_secrets[reg_form] = secret_id
-                    if not had_managed_secret:
-                        created_registry_secrets.append(secret_id)
-                    elif version_name:
-                        rotated_registry_versions.append(version_name)
-
         try:
             with transaction.atomic():
                 # Deletes run in the transaction so a validation error undoes them.
@@ -702,29 +665,6 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                 partitions.instance = self.object
                 parts = partitions.save()
                 
-                # If containers are enabled, persist them and attach any
-                # Secret Manager secret IDs stored before the transaction.
-                if container_registry_formset is not None:
-                    container_registry_formset.instance = self.object
-                    regs = container_registry_formset.save(commit=False)
-                    for obj in container_registry_formset.deleted_objects:
-                        if utils.is_ofe_managed_registry_secret(
-                            getattr(obj, "secret_id", None)
-                        ):
-                            deleted_registries.append(obj)
-                        obj.delete()
-                    saved_instance_ids = {id(r) for r in regs}
-                    for reg_form, secret_id in pending_registry_secrets.items():
-                        inst = reg_form.instance
-                        inst.secret_id = secret_id
-                        if id(inst) not in saved_instance_ids:
-                            regs.append(inst)
-                            saved_instance_ids.add(id(inst))
-                    for registry in regs:
-                        registry.cluster = self.object
-                        registry.repo_password = ""
-                        registry.save()
-
                 try:
                     total_nodes_requested = {}
                     for part in parts:
@@ -794,21 +734,15 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                 # Continue with saving the 'parts' if no validation errors were raised
                 parts = partitions.save()
 
+                # Last, so that the checks above cannot fail after a new
+                # password has been stored.
+                if container_registry_formset is not None:
+                    container_registry_formset.instance = self.object
+                    self._save_registries(container_registry_formset)
+
         except ValidationError as ve:
-            _rollback_pending_secrets()
             form.add_error(None, ve)
             return self.form_invalid(form)
-        except Exception:
-            _rollback_pending_secrets()
-            raise
-
-        if self.object.cloud_state != "m":
-            for deleted_reg in deleted_registries:
-                if utils.delete_registry_password_secret(
-                    self.object, deleted_reg.secret_id
-                ):
-                    deleted_reg.secret_id = ""
-                    deleted_reg.save(update_fields=["secret_id"])
 
         msg = (
             "Provisioning a new cluster. This may take up to 15 minutes."
@@ -861,19 +795,6 @@ class ClusterDeleteView(ClusterAdminRequiredMixin, DeleteView):
         context = super().get_context_data(**kwargs)
         context["navtab"] = "cluster"
         return context
-
-    def form_valid(self, form):
-        secret_ids = [
-            registry.secret_id
-            for registry in ContainerRegistry.objects.filter(
-                cluster=self.object
-            )
-            if utils.is_ofe_managed_registry_secret(registry.secret_id)
-        ]
-        response = super().form_valid(form)
-        for secret_id in secret_ids:
-            utils.delete_registry_password_secret(self.object, secret_id)
-        return response
 
     def get_success_url(self):
         cluster = Cluster.objects.get(pk=self.kwargs["pk"])

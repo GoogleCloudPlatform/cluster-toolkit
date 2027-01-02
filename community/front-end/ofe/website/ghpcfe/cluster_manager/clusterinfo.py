@@ -247,40 +247,12 @@ class ClusterInfo:
 
         for registry in registries:
             registry.status = "i"
-            update_fields = ["status"]
-
-            repo_password_secret_version = None
-            if (
-                registry.repo_mode == "REMOTE_REPOSITORY"
-                and registry.use_upstream_credentials
-            ):
-                if registry.repo_password:
-                    registry.secret_id, _ = (
-                        utils.store_registry_password_secret(
-                            self.cluster, registry, registry.repo_password
-                        )
-                    )
-                    registry.repo_password = ""
-                    update_fields.extend(["secret_id", "repo_password"])
-                if utils.is_ofe_managed_registry_secret(registry.secret_id):
-                    project_id = (
-                        registry.get_project_id() or self.cluster.project_id
-                    )
-                    repo_password_secret_version = (
-                        f"projects/{project_id}/secrets/"
-                        f"{registry.secret_id}/versions/latest"
-                    )
-                if not repo_password_secret_version:
-                    raise ValueError(
-                        f"Cluster {self.cluster.id}: registry {registry.id} "
-                        "has upstream credentials enabled without a managed "
-                        "Secret Manager secret."
-                    )
-            elif registry.repo_password:
-                registry.repo_password = ""
-                update_fields.append("repo_password")
-
-            registry.save(update_fields=update_fields)
+            registry.cloud_state = "nm"
+            if registry.repo_password:
+                # Row saved before passwords were kept in Secret Manager.
+                cloud_info.store_registry_password(registry)
+            registry.save(update_fields=["status", "secret_id", "repo_password"])
+            secret_name = cloud_info.get_registry_secret_name(registry)
 
             context = {
                 "registry_id": f"registry_{registry.id}",
@@ -289,7 +261,9 @@ class ClusterInfo:
                 "use_public_repository": registry.use_public_repository,
                 "repo_mirror_url": registry.repo_mirror_url,
                 "repo_username": registry.repo_username,
-                "repo_password_secret_version": repo_password_secret_version,
+                "repo_password_secret_version": (
+                    f"{secret_name}/versions/latest" if secret_name else None
+                ),
                 "use_upstream_credentials": registry.use_upstream_credentials,
             }
 
@@ -750,6 +724,9 @@ class ClusterInfo:
                 attributes = instance.get("attributes", {})
                 repo_id = attributes.get("repository_id")
 
+                # Construct secret_id directly based on the repo_id pattern
+                secret_id = f"{repo_id}-secret" if repo_id else None
+
                 if repo_id:
                     # Extract the numeric ID from the module name in tfstate
                     # Example: "module.registry_5" should extract "5"
@@ -763,32 +740,22 @@ class ClusterInfo:
                         registry = self.cluster.container_registry_relations.filter(id=django_registry_id).first()
 
                         if registry:
-                            if registry.status == "d":
-                                continue
-
                             # Update repository_id if missing or different
                             if not registry.repository_id or registry.repository_id != repo_id:
                                 registry.repository_id = repo_id  # Full name with unique identifier
+                                registry.cloud_state = "nm"
                                 registry.status = "i"
+                                registry.save(update_fields=["status"])
 
-                            needs_secret = (
-                                registry.repo_mode == "REMOTE_REPOSITORY"
-                                and registry.use_upstream_credentials
-                            )
+                            # Update secret_id unless the secret is managed by OFE
+                            if not cloud_info.get_registry_secret_name(registry):
+                                registry.secret_id = secret_id
 
-                            if registry.repo_password:
-                                registry.repo_password = ""
-
-                            # Set status to ready when repository_id (and an
-                            # OFE-managed secret_id if upstream credentials are
-                            # enabled) is available.
-                            if registry.repository_id and (
-                                not needs_secret
-                                or utils.is_ofe_managed_registry_secret(
-                                    registry.secret_id
-                                )
-                            ):
+                            # Set status to ready if both repository_id and secret_id are available
+                            if registry.repository_id and registry.secret_id:
+                                registry.cloud_state = "m"
                                 registry.status = "r"
+                                registry.save(update_fields=["status"])
 
                             # Save updates
                             registry.save()
@@ -802,24 +769,6 @@ class ClusterInfo:
         # Log info about missing registries if any
         if not updated_registry_ids:
             logger.warning("No ContainerRegistry entries were updated with repository or secret information.")
-
-    def _cleanup_unused_registry_secrets(self):
-        """Remove OFE-managed secrets no longer referenced by active registries."""
-        use_containers = getattr(self.cluster, "use_containers", False)
-        for registry in ContainerRegistry.objects.filter(cluster=self.cluster):
-            if not utils.is_ofe_managed_registry_secret(registry.secret_id):
-                continue
-            needs_secret = (
-                use_containers
-                and registry.status != "d"
-                and registry.repo_mode == "REMOTE_REPOSITORY"
-                and registry.use_upstream_credentials
-            )
-            if not needs_secret and utils.delete_registry_password_secret(
-                self.cluster, registry.secret_id
-            ):
-                registry.secret_id = ""
-                registry.save(update_fields=["secret_id"])
 
     def _apply_terraform(self):
         terraform_dir = self.get_terraform_dir()
@@ -846,7 +795,6 @@ class ClusterInfo:
 
             # Extract and save Artifact Registry repository and secret information (if any)
             self.extract_and_update_registry_info(state)
-            self._cleanup_unused_registry_secrets()
 
             # Apply Perms to the service accounts
             try:
@@ -948,18 +896,14 @@ class ClusterInfo:
             # Sweep any that carry this cluster's Slurm label.
             self._sweep_orphaned_compute_nodes()
 
-            # Mark Container Registry objects as deleted and clean up managed secrets
+            # Mark Container Registry objects as deleted
             registries = ContainerRegistry.objects.filter(cluster=self.cluster)
             registry_count = 0
             for registry in registries:
-                if utils.is_ofe_managed_registry_secret(
-                    registry.secret_id
-                ) and utils.delete_registry_password_secret(
-                    self.cluster, registry.secret_id
-                ):
-                    registry.secret_id = ""
+                cloud_info.delete_registry_secret(registry)
                 registry.status = "d"
-                registry.save(update_fields=["status", "secret_id"])
+                registry.repo_password = ""
+                registry.save(update_fields=["status", "repo_password"])
                 registry_count += 1
 
             controller_sa = (

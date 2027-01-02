@@ -1089,14 +1089,14 @@ class ContainerRegistry(models.Model):
         help_text="Cluster associated with this container registry"
     )
 
-    # Retained for schema compatibility; upstream passwords are stored in
-    # Secret Manager (referenced via secret_id) and cleared from this column.
+    # Holds the submitted value only until cloud_info.store_registry_password()
+    # moves it to Secret Manager; saved rows keep secret_id instead.
     repo_password = models.CharField(
         max_length=100,
         blank=True,
         null=True,
         default='',
-        help_text="Deprecated; upstream credentials are stored in Secret Manager"
+        help_text="Optional repo password"
     )
 
     format = models.CharField(
@@ -1227,7 +1227,8 @@ class ContainerRegistry(models.Model):
 
     def delete(self, *args, **kwargs):
         self.status = "d"
-        self.save(update_fields=["status"])
+        self.repo_password = ""
+        self.save(update_fields=["status", "repo_password"])
     
     def __str__(self):
         return self.repository_id

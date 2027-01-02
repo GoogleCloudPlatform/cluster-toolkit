@@ -30,7 +30,6 @@ from crispy_forms.bootstrap import InlineCheckboxes
 
 from .cluster_manager import cloud_info
 from .cluster_manager import image as image_manager
-from .cluster_manager import utils
 from .cluster_manager import validate_credential
 from .views.view_utils import RegistryDataHelper
 
@@ -1344,34 +1343,6 @@ class ImageImportForm(forms.ModelForm):
 
 
 class ContainerRegistryForm(forms.ModelForm):
-    repo_password = forms.CharField(
-        required=False,
-        max_length=1024,
-        widget=forms.PasswordInput(attrs={"class": "form-control"}),
-    )
-    field_order = [
-        "format",
-        "repo_mode",
-        "repo_mirror_url",
-        "repo_username",
-        "repo_password",
-        "use_public_repository",
-        "use_upstream_credentials",
-    ]
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        fields = getattr(self, "fields", None)
-        if fields and "repo_password" in fields and (
-            utils.is_ofe_managed_registry_secret(
-                getattr(self.instance, "secret_id", None)
-            )
-            or bool(getattr(self.instance, "repo_password", None))
-        ):
-            fields["repo_password"].widget.attrs["placeholder"] = (
-                "Leave blank to keep stored password"
-            )
-
     class Meta:
         model = ContainerRegistry
         fields = [
@@ -1379,10 +1350,12 @@ class ContainerRegistryForm(forms.ModelForm):
             'repo_mode',
             'repo_mirror_url',
             'repo_username',
+            'repo_password',
             'use_public_repository',
             'use_upstream_credentials',
         ]
         widgets = {
+            'repo_password': forms.PasswordInput(attrs={'class': 'form-control'}),
             'format': forms.Select(attrs={'class': 'form-control'}),
             'repo_mode': forms.Select(attrs={'class': 'form-control'}),
             'use_public_repository': forms.CheckboxInput(),
@@ -1417,15 +1390,8 @@ class ContainerRegistryForm(forms.ModelForm):
                         "repo_username is required when using upstream credentials."
                     )
 
-            has_existing_secret = utils.is_ofe_managed_registry_secret(
-                getattr(self.instance, "secret_id", None)
-            ) or bool(getattr(self.instance, "repo_password", None))
-            if (
-                getattr(self.instance, "status", None) != "d"
-                and cleaned_data.get("use_upstream_credentials")
-                and not cleaned_data.get("repo_password")
-                and not has_existing_secret
-            ):
+            # Allow repo_password to exist in cleaned_data even if not saved to the model
+            if cleaned_data.get("use_upstream_credentials") and not cleaned_data.get("repo_password"):
                 self.add_error("repo_password", "Password is required when using upstream credentials.")
                 raise ValidationError(
                         "repo_password is required when using upstream credentials."

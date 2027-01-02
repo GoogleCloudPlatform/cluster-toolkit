@@ -17,7 +17,6 @@
 output "key" {
   description = "Service account key (if creation was requested)"
   value       = module.service_account.key
-  sensitive   = true
   depends_on = [
     time_sleep.wait_for_service_account,
   ]
