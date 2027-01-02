@@ -105,11 +105,18 @@ class SecretKeyFilePermissionsTests(unittest.TestCase):
             finally:
                 os.chdir(orig_cwd)
 
+            grafana_pw_path = key_path.parent / ".grafana_admin_password"
             self.assertEqual(mod.SECRET_KEY, "fresh-key-123")
             self.assertTrue(key_path.exists())
             self.assertFalse((Path(other_cwd) / ".secret_key").exists())
             self.assertEqual(stat.S_IMODE(key_path.stat().st_mode), 0o600)
             self.assertEqual(key_path.read_text(encoding="utf-8"), "fresh-key-123")
+            self.assertTrue(grafana_pw_path.exists())
+            self.assertFalse((Path(other_cwd) / ".grafana_admin_password").exists())
+            self.assertEqual(stat.S_IMODE(grafana_pw_path.stat().st_mode), 0o600)
+            self.assertEqual(
+                grafana_pw_path.read_text(encoding="utf-8"), "fresh-key-123"
+            )
 
     def test_existing_secret_key_is_reused_and_tightened_to_0600(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -119,9 +126,16 @@ class SecretKeyFilePermissionsTests(unittest.TestCase):
             os.chmod(key_path, 0o644)
 
             mod, _ = _load_settings_in_tempdir(tmpdir, "unused-generated-key")
+            grafana_pw_path = key_path.parent / ".grafana_admin_password"
             self.assertEqual(mod.SECRET_KEY, "existing-key-456")
             self.assertEqual(mod.GRAFANA_ADMIN_PASSWORD, "unused-generated-key")
             self.assertEqual(stat.S_IMODE(key_path.stat().st_mode), 0o600)
+            self.assertTrue(grafana_pw_path.exists())
+            self.assertEqual(stat.S_IMODE(grafana_pw_path.stat().st_mode), 0o600)
+            self.assertEqual(
+                grafana_pw_path.read_text(encoding="utf-8"),
+                "unused-generated-key",
+            )
 
     def test_rejects_regular_and_dangling_symlinks(self):
         with tempfile.TemporaryDirectory() as tmpdir:

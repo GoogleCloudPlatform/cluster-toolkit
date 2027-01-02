@@ -17,6 +17,8 @@
 
 """Custom setup to add Google Oauth"""
 
+import secrets
+
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
@@ -56,7 +58,7 @@ class Command(BaseCommand):
                 "email": email,
                 "login": login,
                 # We use Proxy-Auth, but must have a non-blank password
-                "password": "NotUsed1234",
+                "password": secrets.token_urlsafe(32),
                 "OrgId": 1
             }
         )

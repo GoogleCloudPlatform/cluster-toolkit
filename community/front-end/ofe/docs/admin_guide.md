@@ -903,14 +903,16 @@ without interrupting the service.
 
 Account emails are now unique, and Grafana identifies a user by account ID
 (`ofe-user-<id>`) instead of by email. `startup.sh` only configures new
-deployments, so after updating the code on an existing one:
+deployments, so when upgrading an existing one:
 
-1. In the Django admin site, change any email address that is used by more than
+1. Before stopping the web application and updating `/opt/gcluster/cluster-toolkit`,
+   open the Django admin site and change any email address used by more than
    one account, ignoring case. The migration in the next step fails if
    duplicates remain.
 
-2. Run `makemigrations ghpcfe` and `migrate` as `gcluster`, then restart the web
-   application, as in the previous section.
+2. Stop `gcluster-uvicorn-background:*`, update `/opt/gcluster/cluster-toolkit`,
+   and run `makemigrations ghpcfe` and `migrate` as `gcluster` (with `umask 077`),
+   as in the previous section. Do not start the web application yet.
 
 3. Switch Grafana to user names:
 
@@ -919,15 +921,18 @@ deployments, so after updating the code on an existing one:
    sudo systemctl restart grafana-server.service
    ```
 
-4. Before anyone opens Grafana in TKFE, rename the existing Grafana
-   administrator and set the new password of Grafana's built-in `admin` user.
-   Replace `<admin_username>` with the TKFE user name given at deployment:
+4. While the web application is still stopped, rename the existing Grafana
+   administrator, rotate its unused password, and set the new password of
+   Grafana's built-in `admin` user. Replace `<admin_username>` with the TKFE
+   user name given at deployment:
 
    ```shell
    sudo -u gcluster bash -c '
      cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
+     umask 077 &&
      /opt/gcluster/django-env/bin/python3 manage.py shell
    ' <<'EOF'
+   import secrets
    from django.conf import settings
    from grafana_api.grafana_face import GrafanaFace
    from ghpcfe.grafana import grafana_proxy_user
@@ -936,9 +941,12 @@ deployments, so after updating the code on an existing one:
    api = GrafanaFace(auth=("admin", settings.SECRET_KEY), host="localhost:3000")
    grafana_id = api.users.find_user(user.email)["id"]
    api.users.update_user(grafana_id, {"login": grafana_proxy_user(user), "email": user.email})
+   api.admin.change_user_password(grafana_id, secrets.token_urlsafe(32))
    api.admin.change_user_password(1, settings.GRAFANA_ADMIN_PASSWORD)
    EOF
    ```
+
+5. Restart `gcluster.service` and start `gcluster-uvicorn-background:*`.
 
 ### Reverting to an older TKFE release
 

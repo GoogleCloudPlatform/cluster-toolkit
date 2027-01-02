@@ -54,6 +54,7 @@ class UserUpdateForm(BaseUserChangeForm):
     email = forms.EmailField(
         disabled=True,
         required=False,
+        help_text="Contact an administrator to change your email address.",
         widget=forms.TextInput(attrs={"class": "form-control"}),
     )
 

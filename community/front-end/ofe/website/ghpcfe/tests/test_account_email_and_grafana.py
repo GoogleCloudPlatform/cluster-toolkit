@@ -130,10 +130,15 @@ class GrafanaTests(unittest.TestCase):
         command.handle(email="admin@example.com")
 
         self.users.get.assert_called_once_with(email__iexact="admin@example.com")
-        self.api.admin.change_user_password.assert_called_once_with(1, "grafana-pw")
         self.assertEqual(
-            self.api.admin.create_user.call_args.args[0]["login"], "ofe-user-1"
+            [call.kwargs["auth"] for call in self.face.call_args_list],
+            [("admin", "admin"), ("admin", "grafana-pw")],
         )
+        self.api.admin.change_user_password.assert_called_once_with(1, "grafana-pw")
+        created_user = self.api.admin.create_user.call_args.args[0]
+        self.assertEqual(created_user["login"], "ofe-user-1")
+        self.assertTrue(created_user["password"])
+        self.assertNotEqual(created_user["password"], "NotUsed1234")
         self.api.admin.change_user_permissions.assert_called_once_with(2, True)
 
     def test_admin_calls_use_grafana_password(self):
