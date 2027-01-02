@@ -872,8 +872,11 @@ def DownloadAndUnpackMft(
         mft_filename_path,
     )
     DownloadFileFromUrl(mft_download_url, mft_filename_path)
+    sha256_hash = hashlib.sha256()
     with open(mft_filename_path, "rb") as file_handle:
-      actual_sha256 = hashlib.sha256(file_handle.read()).hexdigest()
+      for chunk in iter(lambda: file_handle.read(65536), b""):
+        sha256_hash.update(chunk)
+    actual_sha256 = sha256_hash.hexdigest()
     if actual_sha256 != expected_sha256:
       raise ValueError(
           f"SHA-256 mismatch for {mft_filename}: expected {expected_sha256},"
