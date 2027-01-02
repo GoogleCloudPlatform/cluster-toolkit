@@ -2083,7 +2083,8 @@ class ServiceAccountSeparationTests(unittest.TestCase):
 
         def _render_for_yaml(tpl_text):
             rendered = re.sub(
-                r"\{% comment %\}.*?\{% endcomment %\}",
+                r"\{% comment %\}.*?\{% endcomment %\}"
+                r"|\{% (?:load|autoescape|endautoescape|filter|endfilter)\b.*?%\}",
                 "",
                 tpl_text,
                 flags=re.DOTALL,

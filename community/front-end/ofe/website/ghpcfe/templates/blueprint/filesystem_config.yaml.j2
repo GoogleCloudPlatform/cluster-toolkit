@@ -13,6 +13,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 {% endcomment %}
+{% load yaml_extras %}
 
 - source: modules/file-system/pre-existing-network-storage
   kind: terraform
@@ -20,8 +21,8 @@ limitations under the License.
   outputs:
   - network_storage
   settings:
-    server_ip: {{ server_ip | safe }}
-    remote_mount: {{ remote_mount }}
-    local_mount: {{ local_mount }}
-    mount_options: {{ mount_options }}
-    fs_type: {{ fs_type }}
+    {% if server_ip %}server_ip: {{ server_ip | yaml_str }}
+    {% endif %}remote_mount: {{ remote_mount | yaml_str }}
+    local_mount: {{ local_mount | yaml_str }}
+    mount_options: {{ mount_options | yaml_str }}
+    fs_type: {{ fs_type | yaml_str }}

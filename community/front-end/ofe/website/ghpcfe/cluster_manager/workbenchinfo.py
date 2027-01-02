@@ -285,16 +285,18 @@ EOF
                     )
                     quoted_mount_path = shlex.quote(mp.mount_path)
                     quoted_link_name = shlex.quote(link_name)
-                    f.write(f"mkdir -p {quoted_mount_path}\n")
+                    f.write(f"mkdir -p -- {quoted_mount_path}\n")
                     f.write(
-                        "mount "
+                        "mount -- "
                         + shlex.quote(
                             f"{mp.export.filesystem.hostname_or_ip}:{mp.export.export_name}"
                         )
                         + f" {quoted_mount_path}\n"
                     )
-                    f.write(f"chmod 1777 {quoted_mount_path}\n")
-                    f.write(f"ln -sfn {quoted_mount_path} {quoted_link_name}\n")
+                    f.write(f"chmod 1777 -- {quoted_mount_path}\n")
+                    f.write(
+                        f"ln -sfn -- {quoted_mount_path} {quoted_link_name}\n"
+                    )
                     warning_line = (
                         f"{mp.export.filesystem.hostname_or_ip}:{mp.export.export_name}"
                         f" is mounted at {mp.mount_path}"
@@ -327,33 +329,29 @@ EOF
         project = json.loads(self.workbench.cloud_credential.detail)[
             "project_id"
         ]
-        csp_info = f"""
-region = "{region}"
-zone = "{zone}"
-project_name = "{project}"
-network_name = "{self.workbench.subnet.vpc.cloud_id}"
-subnet_name = "{subnet}"
-machine_type = "{self.workbench.machine_type}"
-boot_disk_type = "{self.workbench.boot_disk_type}"
-boot_disk_size_gb = "{self.workbench.boot_disk_capacity}"
-trusted_user = "{self.workbench.trusted_user.email}"
-
-owner_id = ["{self.workbench.trusted_user.email}"]
-wb_startup_script_name   = "workbench/workbench_{self.workbench.id}_startup_script"
-wb_startup_script_bucket = "{self.config["server"]["gcs_bucket"]}"
-"""
-        tfvars = (
+        email = self.workbench.trusted_user.email
+        tfvars = {
+            "region": region,
+            "zone": zone,
+            "project_name": project,
+            "network_name": self.workbench.subnet.vpc.cloud_id,
+            "subnet_name": subnet,
+            "machine_type": self.workbench.machine_type,
+            "boot_disk_type": self.workbench.boot_disk_type,
+            "boot_disk_size_gb": self.workbench.boot_disk_capacity,
+            "trusted_user": email,
+            "owner_id": [email],
+            "wb_startup_script_name": f"workbench/workbench_{self.workbench.id}_startup_script",
+            "wb_startup_script_bucket": self.config["server"]["gcs_bucket"],
+        }
+        tfvars_file = (
             self.workbench_dir
             / "terraform"
             / self.cloud_dir
-            / "terraform.tfvars"
+            / "terraform.tfvars.json"
         )
-        with tfvars.open("w") as f:
-            f.write(
-                f"""
-{csp_info}
-"""
-            )
+        with tfvars_file.open("w", encoding="utf-8") as f:
+            json.dump(tfvars, f)
 
     def get_workbench_access_key(self):
         return self.workbench.get_access_key()

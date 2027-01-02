@@ -13,16 +13,17 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 {% endcomment %}
+{% load yaml_extras %}
 
 - source: community/modules/container/artifact-registry
   kind: terraform
   id: {{ registry_id }}
   settings:
-    repo_mode: {{ repo_mode }}
-    format: {{ format }}
+    repo_mode: {{ repo_mode | yaml_str }}
+    format: {{ format | yaml_str }}
     {% if repo_mode == "REMOTE_REPOSITORY" %}
     use_upstream_credentials: {{ use_upstream_credentials }}
-    {% if use_public_repository == True %}repo_public_repository: DOCKER_HUB{% else %}repo_mirror_url: {{ repo_mirror_url }}{% endif %}
-    {% if use_upstream_credentials == True %}repo_username: {{ repo_username }}
-    repo_password: {{ repo_password }}
+    {% if use_public_repository == True %}repo_public_repository: DOCKER_HUB{% else %}repo_mirror_url: {{ repo_mirror_url | yaml_str }}{% endif %}
+    {% if use_upstream_credentials == True %}repo_username: {{ repo_username | yaml_str }}
+    repo_password: {{ repo_password | yaml_str }}
     {% endif %}{% endif %}

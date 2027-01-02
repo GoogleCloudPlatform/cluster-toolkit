@@ -13,8 +13,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 {% endcomment %}
+{% load yaml_extras %}
 
-blueprint_name: {{ cluster.cloud_id }}
+blueprint_name: {{ cluster.cloud_id | yaml_str }}
 
 terraform_backend_defaults:
   type: gcs
@@ -23,15 +24,15 @@ terraform_backend_defaults:
     prefix: {{ state_prefix }}
 
 vars:
-  project_id: {{ project_id }}
-  deployment_name: {{ cluster.cloud_id }}
-  region: {{ cluster.cloud_region }}
-  zone: {{ cluster.cloud_zone }}
+  project_id: {{ project_id | yaml_str }}
+  deployment_name: {{ cluster.cloud_id | yaml_str }}
+  region: {{ cluster.cloud_region | yaml_str }}
+  zone: {{ cluster.cloud_zone | yaml_str }}
   enable_cleanup_compute: True
   enable_bigquery_load: {{ cluster.use_bigquery }}
   
   labels:
-    created_by: {{ site_name }}
+    created_by: {{ site_name | yaml_str }}
 
 deployment_groups:
 - group: primary
@@ -39,8 +40,8 @@ deployment_groups:
   - source: modules/network/pre-existing-vpc
     kind: terraform
     settings:
-      network_name: {{ cluster.subnet.vpc.cloud_id }}
-      subnetwork_name: {{ cluster.subnet.cloud_id }}
+      network_name: {{ cluster.subnet.vpc.cloud_id | yaml_str }}
+      subnetwork_name: {{ cluster.subnet.cloud_id | yaml_str }}
     id: hpc_network
 
 {% if artifact_registry_yaml %}
@@ -61,7 +62,7 @@ deployment_groups:
     kind: terraform
     id: hpc_service_account
     settings:
-      project_id: {{ project_id }}
+      project_id: {{ project_id | yaml_str }}
       name: {{ controller_sa }}
       project_roles:
       - compute.instanceAdmin.v1
@@ -72,7 +73,7 @@ deployment_groups:
     kind: terraform
     id: hpc_login_service_account
     settings:
-      project_id: {{ project_id }}
+      project_id: {{ project_id | yaml_str }}
       name: {{ login_sa }}
       project_roles:
       - monitoring.metricWriter
@@ -88,7 +89,7 @@ deployment_groups:
     source: git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/service_accounts_iam?ref=v8.3.0
     kind: terraform
     settings:
-      project: {{ project_id }}
+      project: {{ project_id | yaml_str }}
       service_accounts:
       - $(hpc_login_service_account.service_account_email)
       mode: additive
@@ -114,8 +115,8 @@ deployment_groups:
         suspend_rate: 0
         suspend_timeout: 300
         no_comma_params: false
-      machine_type: {{ cluster.controller_instance_type }}
-      disk_type: {{ cluster.controller_disk_type }}
+      machine_type: {{ cluster.controller_instance_type | yaml_str }}
+      disk_type: {{ cluster.controller_disk_type | yaml_str }}
       disk_size_gb: {{ cluster.controller_disk_size }}
       {{ controller_image_yaml | safe }}
       service_account_email: $(hpc_service_account.service_account_email)
@@ -166,9 +167,9 @@ deployment_groups:
         family: aci-cpu-rocky-linux-9-slurm-2605-amd64
         project: advanced-compute-images
       num_instances: {{ cluster.num_login_nodes }}
-      subnetwork_self_link: "projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}"
-      machine_type: {{ cluster.login_node_instance_type }}
-      disk_type: {{ cluster.login_node_disk_type }}
+      subnetwork_self_link: {% autoescape off %}{% filter yaml_str %}projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}{% endfilter %}{% endautoescape %}
+      machine_type: {{ cluster.login_node_instance_type | yaml_str }}
+      disk_type: {{ cluster.login_node_disk_type | yaml_str }}
       disk_size_gb: {{ cluster.login_node_disk_size }}
       {{ login_image_yaml | safe }}
       service_account_email: $(hpc_login_service_account.service_account_email)

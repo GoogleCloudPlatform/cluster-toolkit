@@ -13,11 +13,12 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 {% endcomment %}
+{% load yaml_extras %}
 
 - source: community/modules/database/slurm-cloudsql-federation
   kind: terraform
   id: slurm-sql
   use: [hpc_network]
   settings:
-    sql_instance_name: sql-{{ cluster_id }}
+    sql_instance_name: {% autoescape off %}{% filter yaml_str %}sql-{{ cluster_id }}{% endfilter %}{% endautoescape %}
     tier: "db-g1-small"

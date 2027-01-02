@@ -446,6 +446,8 @@ class ModelAndWriterValidatorTests(unittest.TestCase):
                 Cluster=object,
                 ComputeInstance=object,
                 ContainerRegistry=object,
+                no_leading_hyphen_validator=mock.MagicMock(),
+                no_whitespace_or_control_validator=mock.MagicMock(),
             ),
             f"{pkg}.cluster_manager": _package(
                 f"{pkg}.cluster_manager",

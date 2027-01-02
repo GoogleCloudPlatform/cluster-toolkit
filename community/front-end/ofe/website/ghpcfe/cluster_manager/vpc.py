@@ -22,12 +22,17 @@ import subprocess
 from pathlib import Path
 
 from . import utils
-from ..models import VirtualNetwork, VirtualSubnet
+from ..models import RFC1035Validator, VirtualNetwork, VirtualSubnet
 
 logger = logging.getLogger(__name__)
+_VPC_NAME_VALIDATOR = RFC1035Validator(63, "Invalid VPC network name")
 
 
 def create_vpc(vpc: VirtualNetwork) -> None:
+    if not vpc.is_managed:
+        # Validate before creating target_dir so an invalid cloud_id does not
+        # leave a partial, uninitialized vpcs/vpc_<id> directory on disk.
+        _VPC_NAME_VALIDATOR(vpc.cloud_id)
 
     # create working directory and copy in TerraForm templates
     target_dir = _tf_dir_for_vpc(vpc.id)
@@ -49,14 +54,13 @@ def create_vpc(vpc: VirtualNetwork) -> None:
     project_id = json.loads(vpc.cloud_credential.detail)["project_id"]
 
     # create Terraform variable definition file
-    with open(target_dir / "terraform.tfvars", "w", encoding="utf-8") as fp:
-        fp.write(
-            f"""
-region = "{vpc.cloud_region}"
-zone = "{vpc.cloud_zone}"
-project = "{project_id}"
-"""
-        )
+    tfvars = {
+        "region": vpc.cloud_region,
+        "zone": vpc.cloud_zone,
+        "project": project_id,
+    }
+    with open(target_dir / "terraform.tfvars.json", "w", encoding="utf-8") as fp:
+        json.dump(tfvars, fp)
 
     extra_env = {
         "GOOGLE_APPLICATION_CREDENTIALS": Path(
@@ -179,34 +183,13 @@ def generate_vpc_tf_datablock(vpc: VirtualNetwork, target_dir: Path) -> Path:
         raise NotImplementedError(
             f"Cloud Provider {vpc.cloud_provider} not yet implemented"
         )
+    # HCL expands "${...}" inside quotes, so accept only a plain network name.
+    _VPC_NAME_VALIDATOR(vpc.cloud_id)
     with output_file.open("w") as fp:
         fp.write(
             f"""
 data {dstype} "the_vpc" {{
-    {key} = {vpc.cloud_id}
-}}
-
-"""
-        )
-    return output_file
-
-
-def generate_subnet_tf_datablock(
-    subnet: VirtualSubnet, target_dir: Path
-) -> Path:
-    output_file = target_dir / f"subnet-{subnet.id}.tf"
-    if "GCP" in subnet.cloud_provider:
-        dstype = "google_compute_subnetwork"
-        key = "name"
-    else:
-        raise NotImplementedError(
-            f"Cloud Provider {subnet.cloud_provider} not yet implemented"
-        )
-    with output_file.open("w") as fp:
-        fp.write(
-            f"""
-data {dstype} "subnet_{subnet.id}" {{
-    {key} = {subnet.cloud_id}
+    {key} = "{vpc.cloud_id}"
 }}
 
 """

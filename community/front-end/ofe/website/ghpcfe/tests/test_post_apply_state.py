@@ -90,7 +90,9 @@ def _load_vpc():
     return _load(
         "vpc",
         _common_stubs(
-            VirtualNetwork=mock.MagicMock(), VirtualSubnet=mock.MagicMock()
+            RFC1035Validator=mock.MagicMock(),
+            VirtualNetwork=mock.MagicMock(),
+            VirtualSubnet=mock.MagicMock(),
         ),
     )
 
@@ -101,6 +103,8 @@ def _load_clusterinfo():
         ApplicationInstallationLocation=mock.MagicMock(),
         ComputeInstance=mock.MagicMock(),
         ContainerRegistry=mock.MagicMock(),
+        no_leading_hyphen_validator=mock.MagicMock(),
+        no_whitespace_or_control_validator=mock.MagicMock(),
     )
     for name in ("c2", "cloud_info"):
         stubs[f"ofe_stub.cluster_manager.{name}"] = mock.MagicMock()

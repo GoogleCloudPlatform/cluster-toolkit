@@ -38,7 +38,14 @@ from . import cloud_info
 from . import utils
 
 from .. import grafana
-from ..models import Cluster, ApplicationInstallationLocation, ComputeInstance, ContainerRegistry
+from ..models import (
+    ApplicationInstallationLocation,
+    Cluster,
+    ComputeInstance,
+    ContainerRegistry,
+    no_leading_hyphen_validator,
+    no_whitespace_or_control_validator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -218,7 +225,7 @@ class ClusterInfo:
 
         for (count, mp) in enumerate(self.cluster.mount_points.order_by("mount_order")):
             storage_id = f"mount_num_{mp.id}"
-            server_ip = "'$controller'" if mp.export in self.cluster.shared_fs.exports.all() else mp.export.server_name
+            server_ip = "$controller" if mp.export in self.cluster.shared_fs.exports.all() else mp.export.server_name
             context = {
                 'storage_id': storage_id,
                 'server_ip': server_ip,
@@ -227,6 +234,17 @@ class ClusterInfo:
                 'mount_options': mp.mount_options,
                 'fs_type': mp.fstype_name
             }
+            # Rows saved before the model validators existed are not rechecked.
+            for key in ("server_ip", "remote_mount", "local_mount", "mount_options"):
+                try:
+                    no_whitespace_or_control_validator(context[key])
+                    if key in ("server_ip", "local_mount"):
+                        no_leading_hyphen_validator(context[key])
+                except ValidationError as err:
+                    msg = getattr(err, "message", err)
+                    raise ValueError(
+                        f"Mount {mp.id} ({key}): {msg}"
+                    ) from err
             rendered_yaml = template.render(context)
             indented_yaml = self.indent_text(rendered_yaml, 1) # Indent as necessary...
             filesystems_yaml.append(indented_yaml)
