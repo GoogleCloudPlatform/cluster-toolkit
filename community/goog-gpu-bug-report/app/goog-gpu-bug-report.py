@@ -24,7 +24,7 @@ from collections.abc import Sequence
 import dataclasses
 import datetime
 import enum
-import errno
+import functools
 import hashlib
 import os
 import re
@@ -120,7 +120,7 @@ def RunCommand(
   """Executes the given command.
 
   Args:
-    command: A shell command string or argument sequence to run.
+    command: a shell command string, or an argument list to run without a shell.
     timeout_sec: the timeout period to run the command.
     check_retcode: If true, checks the return code of the command.
 
@@ -610,43 +610,9 @@ def CollectNvidiaSmiTopo(output_directory: str) -> Artifact:
   return Artifact(filepath=filepath, content_type="text/plain")
 
 
-def _EnsureOutputDirectory(directory: str) -> None:
-  """Ensures directory is an owned, regular 0700 directory."""
-  normalized = os.path.normpath(directory)
-  if not os.path.lexists(normalized):
-    parent = os.path.dirname(normalized)
-    if parent and parent != normalized:
-      os.makedirs(parent, mode=0o700, exist_ok=True)
-    try:
-      os.mkdir(normalized, 0o700)
-    except FileExistsError:
-      pass
-  try:
-    fd = os.open(normalized, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-  except OSError as exc:
-    if exc.errno in (errno.ENOTDIR, errno.ELOOP):
-      raise ValueError(
-          f"Output path must be a regular directory: {normalized}"
-      ) from exc
-    raise
-  try:
-    stat_info = os.fstat(fd)
-    euid = os.geteuid()
-    if stat_info.st_uid != euid:
-      if euid != 0:
-        raise ValueError(
-            f"Output directory has unexpected owner (uid={stat_info.st_uid}):"
-            f" {normalized}"
-        )
-      os.fchown(fd, 0, 0)
-    os.fchmod(fd, 0o700)
-  finally:
-    os.close(fd)
-
-
 def GenerateBugReport(
     gce_instance_info: GceInstanceInfo,
-    output_directory: str,
+    output_directory: str = "/tmp/goog_gpu_bug_reports",
 ) -> Sequence[Artifact]:
   """Generates NVIDIA bug report and additional hardware diagnostic log artifacts.
 
@@ -672,7 +638,7 @@ def GenerateBugReport(
         default_nvidia_bug_report_output_path,
     )
     os.remove(default_nvidia_bug_report_output_path)
-  _EnsureOutputDirectory(output_directory)
+  os.makedirs(output_directory, exist_ok=True)
   nvidia_bug_report_script_path = shutil.which(
       constants.NVIDIA_BUG_REPORT_SCRIPT
   )
@@ -811,40 +777,23 @@ def DownloadFileFromUrl(url: str, destination_path: str) -> None:
   logging.info("Downloaded file to: %s", destination_path)
 
 
-def _VerifyFileSha256(filepath: str, expected_sha256: str) -> None:
-  """Verifies that a file matches the expected SHA-256 hex digest."""
-  digest = hashlib.sha256()
-  with open(filepath, "rb") as file_handle:
-    for chunk in iter(lambda: file_handle.read(65536), b""):
-      digest.update(chunk)
-  actual_sha256 = digest.hexdigest()
-  if actual_sha256.lower() != expected_sha256.lower():
-    raise ValueError(
-        f"SHA-256 checksum mismatch for {os.path.basename(filepath)}:"
-        f" expected {expected_sha256}, got {actual_sha256}"
-    )
-
-
+@functools.cache  # The DKMS and userspace installs share one download.
 def DownloadAndUnpackMft(
-    architecture: Architecture,
-    mft_version: str,
-    mft_build_version: str,
-    staging_dir: str,
+    architecture: Architecture, mft_version: str, mft_build_version: str
 ) -> str:
-  """Downloads and unpacks MFT software into a staging directory.
+  """Downloads and unpacks MFT software, returning the installer path.
 
   Args:
     architecture: The architecture of the GCE instance. This can be X86 or ARM.
     mft_version: The version of the MFT to install.
     mft_build_version: The build version of the MFT to install.
-    staging_dir: Directory for downloading and unpacking MFT.
 
   Returns:
     The absolute file path to install.sh.
 
   Raises:
-    ValueError: If architecture is unsupported, checksum verification fails, or
-      the unpacked installer is missing.
+    ValueError: If architecture is unsupported, the archive checksum does not
+      match, or unpacked installer is missing.
   """
   if architecture != Architecture.X86 and architecture != Architecture.ARM:
     raise ValueError(f"Unsupported architecture: {architecture}")
@@ -861,6 +810,8 @@ def DownloadAndUnpackMft(
   ])
 
   mft_download_url = constants.MFT_DOWNLOAD_URL_PREFIX + mft_filename
+  # /tmp may be mounted from the host; /var/tmp is always the container's own.
+  staging_dir = tempfile.mkdtemp(dir="/var/tmp")
   mft_filename_path = os.path.join(staging_dir, mft_filename)
 
   logging.info(
@@ -869,26 +820,27 @@ def DownloadAndUnpackMft(
       mft_filename_path,
   )
   DownloadFileFromUrl(mft_download_url, mft_filename_path)
-
   expected_sha256 = constants.MFT_ARCHIVE_SHA256.get(mft_filename)
-  if expected_sha256 is not None:
-    _VerifyFileSha256(mft_filename_path, expected_sha256)
+  if expected_sha256 is None:
+    # COS can resolve a version newer than the pinned one.
+    logging.warning("No pinned SHA-256 for %s; not verified.", mft_filename)
   else:
-    logging.info(
-        "No pinned SHA-256 entry for %s; skipping checksum check.",
-        mft_filename,
-    )
-
+    with open(mft_filename_path, "rb") as file_handle:
+      actual_sha256 = hashlib.sha256(file_handle.read()).hexdigest()
+    if actual_sha256 != expected_sha256:
+      raise ValueError(
+          f"SHA-256 mismatch for {mft_filename}: expected {expected_sha256},"
+          f" got {actual_sha256}"
+      )
   logging.info("Unpacking MFT: %s", mft_filename_path)
-  RunCommand(command=["tar", "-xzf", mft_filename_path, "-C", staging_dir])
   unpacked_mft_directory_path = mft_filename_path.removesuffix(".tgz")
-  if not os.path.isdir(unpacked_mft_directory_path):
+  RunCommand(command=["tar", "-xzvf", mft_filename_path, "-C", staging_dir])
+  if not os.path.exists(unpacked_mft_directory_path):
     raise ValueError(
-        "MFT unpacked directory does not exist:"
-        f" {unpacked_mft_directory_path}"
+        f"MFT unpacked directory does not exist: {unpacked_mft_directory_path}"
     )
-  mft_installer_path = os.path.join(unpacked_mft_directory_path, "install.sh")
-  if not os.path.isfile(mft_installer_path):
+  mft_installer_path = f"{unpacked_mft_directory_path}/install.sh"
+  if not os.path.exists(mft_installer_path):
     raise ValueError(
         f"MFT installer does not exist. Expected at: {mft_installer_path}"
     )
@@ -1407,8 +1359,6 @@ def main(argv: Sequence[str]) -> None | int:
       )
       return constants.EXIT_CDI_INCOMPLETE
 
-  _EnsureOutputDirectory(constants.BUG_REPORT_OUTPUT_DIR)
-
   gce_instance_info: GceInstanceInfo = GetGceInstanceInformationOrDie()
   gce_instance_info.driver_userspace = driver_userspace
 
@@ -1421,81 +1371,69 @@ def main(argv: Sequence[str]) -> None | int:
     # Drop any block left behind by an earlier run in a reused container.
     RemoveMftKernelModulesBlock()
 
-    mft_installer_path = None
-    mft_download_failed = False
-    with tempfile.TemporaryDirectory(
-        prefix="mft-", dir=constants.MFT_STAGING_PARENT_DIR
-    ) as mft_staging_dir:
-      if mft_mode == "never":
-        # Force the driverless path even if the modules are already present.
-        DisableMftKernelModules()
-      # Download pre-signed MFT modules on COS hosts.
-      elif IsCosHost():
-        try:
-          mft_kernel_modules_blob, mft_version, mft_build_version = (
-              IdentifyMftKernelModules(gce_instance_info=gce_instance_info)
-          )
-          DownloadMftKernelModulesFromCosTools(mft_kernel_modules_blob)
-          InsertMftKernelModulesIfNotLoaded(
-              kernel_module_directory=(
-                  constants.MFT_KERNEL_MODULES_LOCAL_DIR_PATH
-              ),
-          )
-        except Exception as e:  # pylint: disable=broad-exception-caught
-          if mft_mode == "required":
-            raise MftKernelModulesError(
-                f"Failed to load MFT kernel modules on COS host: {e}"
-            ) from e
-          logging.warning(
-              "Failed to download MFT modules from COS bucket: %s."
-              " Continuing in driverless mode.",
-              e,
-          )
-      else:
-        logging.info("Host OS is non-COS. Attempting DKMS kernel compilation.")
-        try:
-          mft_installer_path = DownloadAndUnpackMft(
-              architecture=gce_instance_info.architecture,
-              mft_version=mft_version,
-              mft_build_version=mft_build_version,
-              staging_dir=mft_staging_dir,
-          )
-          if not InstallMftKernelModulesViaDkms(mft_installer_path):
-            if mft_mode == "required":
-              raise MftKernelModulesError(
-                  "DKMS build/load of MFT kernel modules failed."
-              )
-            logging.info("DKMS build failed. Falling back to driverless mode.")
-        except MftKernelModulesError:
-          raise
-        except Exception as e:  # pylint: disable=broad-exception-caught
-          if mft_installer_path is None:
-            mft_download_failed = True
-          if mft_mode == "required":
-            raise MftKernelModulesError(
-                f"Failed to prepare MFT installer for DKMS: {e}"
-            ) from e
-          logging.warning("Failed to prepare MFT installer for DKMS: %s", e)
-
-      if mft_mode == "required" and not AreMftKernelModulesLoaded():
-        raise MftKernelModulesError(
-            "--mft_kernel_modules=required but the MFT kernel modules are not"
-            " loaded."
+    if mft_mode == "never":
+      # Force the driverless path even if the modules are already present.
+      DisableMftKernelModules()
+    # Download pre-signed MFT modules on COS hosts.
+    elif IsCosHost():
+      try:
+        mft_kernel_modules_blob, mft_version, mft_build_version = (
+            IdentifyMftKernelModules(gce_instance_info=gce_instance_info)
         )
-
-      # Install MFT userspace software inside container for ALL OSes.
-      if not IsMftInstalled() and not mft_download_failed:
-        try:
-          if mft_installer_path is None:
-            mft_installer_path = DownloadAndUnpackMft(
-                architecture=gce_instance_info.architecture,
-                mft_version=mft_version,
-                mft_build_version=mft_build_version,
-                staging_dir=mft_staging_dir,
+        DownloadMftKernelModulesFromCosTools(mft_kernel_modules_blob)
+        InsertMftKernelModulesIfNotLoaded(
+            kernel_module_directory=constants.MFT_KERNEL_MODULES_LOCAL_DIR_PATH,
+        )
+      except Exception as e:  # pylint: disable=broad-exception-caught
+        if mft_mode == "required":
+          raise MftKernelModulesError(
+              f"Failed to load MFT kernel modules on COS host: {e}"
+          ) from e
+        logging.warning(
+            "Failed to download MFT modules from COS bucket: %s."
+            " Continuing in driverless mode.",
+            e,
+        )
+    else:
+      logging.info("Host OS is non-COS. Attempting DKMS kernel compilation.")
+      try:
+        mft_installer_path = DownloadAndUnpackMft(
+            architecture=gce_instance_info.architecture,
+            mft_version=mft_version,
+            mft_build_version=mft_build_version,
+        )
+        if not InstallMftKernelModulesViaDkms(mft_installer_path):
+          if mft_mode == "required":
+            raise MftKernelModulesError(
+                "DKMS build/load of MFT kernel modules failed."
             )
-          InstallMftUserspaceSoftware(mft_installer_path=mft_installer_path)
-        except Exception as e:  # pylint: disable=broad-exception-caught
-          logging.warning("Failed to install MFT userspace software: %s", e)
+          logging.info("DKMS build failed. Falling back to driverless mode.")
+      except MftKernelModulesError:
+        raise
+      except Exception as e:  # pylint: disable=broad-exception-caught
+        if mft_mode == "required":
+          raise MftKernelModulesError(
+              f"Failed to prepare MFT installer for DKMS: {e}"
+          ) from e
+        logging.warning("Failed to prepare MFT installer for DKMS: %s", e)
+
+    if mft_mode == "required" and not AreMftKernelModulesLoaded():
+      raise MftKernelModulesError(
+          "--mft_kernel_modules=required but the MFT kernel modules are not"
+          " loaded."
+      )
+
+    # Install MFT userspace software inside container for ALL OSes.
+    if not IsMftInstalled():
+      try:
+        mft_installer_path = DownloadAndUnpackMft(
+            architecture=gce_instance_info.architecture,
+            mft_version=mft_version,
+            mft_build_version=mft_build_version,
+        )
+        InstallMftUserspaceSoftware(mft_installer_path=mft_installer_path)
+      except Exception as e:  # pylint: disable=broad-exception-caught
+        logging.warning("Failed to install MFT userspace software: %s", e)
     # Covers MFT installed by the DKMS build or already present, not just the
     # userspace install above.
     if IsMftInstalled():
@@ -1521,13 +1459,11 @@ def main(argv: Sequence[str]) -> None | int:
   timestamp = datetime.datetime.now(tz=datetime.timezone.utc).strftime(
       "utc_%Y_%m_%d_%H_%M_%S"
   )
+  local_bug_report_directory = os.path.join(
+      f"/tmp/goog_gpu_bug_reports/{timestamp}/vm_id_{gce_instance_info.instance_id}"
+  )
   # Generate GPU VM bug report artifacts.
   try:
-    _EnsureOutputDirectory(constants.BUG_REPORT_OUTPUT_DIR)
-    local_bug_report_directory = tempfile.mkdtemp(
-        prefix=f"{timestamp}_vm_id_{gce_instance_info.instance_id}_",
-        dir=constants.BUG_REPORT_OUTPUT_DIR,
-    )
     artifacts = GenerateBugReport(
         gce_instance_info=gce_instance_info,
         output_directory=local_bug_report_directory,

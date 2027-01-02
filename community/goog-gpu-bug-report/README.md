@@ -378,9 +378,9 @@ kubectl apply -f cluster-toolkit/community/goog-gpu-bug-report/bug-report-pod.ya
 ### 📝 Example Output
 
 ```bash
-I1019 23:24:51.010709 274063027707936 goog-gpu-bug-report.py:1554] Bug report logs are available locally at: /tmp/goog_gpu_bug_reports/utc_2026_10_19_23_24_23_vm_id_868647182909775754_x7k9p2
-I1019 23:24:51.010743 274063027707936 goog-gpu-bug-report.py:1559] Master bug report archive created at: /tmp/goog_gpu_bug_reports/utc_2026_10_19_23_24_23_vm_id_868647182909775754_x7k9p2/goog_gpu_bug_report_868647182909775754_utc_2026_10_19_23_24_23.tar.gz
-I1019 23:24:51.275231 274063027707936 goog-gpu-bug-report.py:1576] Bug report master archive is available at: https://console.cloud.google.com/storage/browser/my-nv-bug-reports/bug_report/utc_2026_10_19_23_24_23/vm_id_868647182909775754
+I1019 23:24:51.010709 274063027707936 goog-gpu-bug-report.py:1486] Bug report logs are available locally at: /tmp/goog_gpu_bug_reports/utc_2026_10_19_23_24_23/vm_id_868647182909775754
+I1019 23:24:51.010743 274063027707936 goog-gpu-bug-report.py:1491] Master bug report archive created at: /tmp/goog_gpu_bug_reports/utc_2026_10_19_23_24_23/vm_id_868647182909775754/goog_gpu_bug_report_868647182909775754_utc_2026_10_19_23_24_23.tar.gz
+I1019 23:24:51.275231 274063027707936 goog-gpu-bug-report.py:1508] Bug report master archive is available at: https://console.cloud.google.com/storage/browser/my-nv-bug-reports/bug_report/utc_2026_10_19_23_24_23/vm_id_868647182909775754
 ```
 
 The output directory contains `instance_info.txt`, `nvidia-bug-report.log.gz`,
@@ -388,10 +388,10 @@ the five supplementary diagnostic files, and the `.tar.gz` archive (which
 bundles all of them into a single file for GCS upload):
 
 ```bash
-$ sudo ls -la /tmp/goog_gpu_bug_reports/utc_2026_10_19_23_24_23_vm_id_868647182909775754_x7k9p2
+$ ls -la /tmp/goog_gpu_bug_reports/utc_2026_10_19_23_24_23/vm_id_868647182909775754
 total 16008
-drwx------ 2 root root    4096 Oct 19 23:24 .
-drwx------ 3 root root    4096 Oct 19 23:24 ..
+drwxr-xr-x 2 root root    4096 Oct 19 23:24 .
+drwxr-xr-x 3 root root    4096 Oct 19 23:24 ..
 -rw-r--r-- 1 root root 7574589 Oct 19 23:24 goog_gpu_bug_report_868647182909775754_utc_2026_10_19_23_24_23.tar.gz
 -rw-r--r-- 1 root root   12272 Oct 19 23:24 ibv_devinfo.txt
 -rw-r--r-- 1 root root     800 Oct 19 23:24 imex_status.txt
@@ -440,7 +440,7 @@ GCE Instance Info:
     (passing `-a` to `grep` because the log contains binary data):
 
 ```bash
-$ sudo zcat /tmp/goog_gpu_bug_reports/utc_2026_10_18_09_21_29_vm_id_8220847375056493254_a1b2c3/nvidia-bug-report.log.gz | grep -a -m 1 -A 30 -E "Starting GPU (MST|NetIR) dump"
+$ zcat /tmp/goog_gpu_bug_reports/utc_2026_10_18_09_21_29/vm_id_8220847375056493254/nvidia-bug-report.log.gz | grep -a -m 1 -A 30 -E "Starting GPU (MST|NetIR) dump"
 Starting GPU MST dump.../dev/mst/netir10497_00.cc.00_gpu7
 ____________________________________________
 /usr/bin/mlxlink -d /dev/mst/netir10497_00.cc.00_gpu7 --amber_collect /tmp/mlx96.csv > /tmp/mlx96.info 2>&1
