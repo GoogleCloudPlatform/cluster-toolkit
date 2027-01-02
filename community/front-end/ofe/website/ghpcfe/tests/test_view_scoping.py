@@ -1033,6 +1033,32 @@ class JobViewsScopingTests(unittest.TestCase):
         self.assertEqual(job_none.status, "p")
         mod.c2.send_command.assert_called_once()
 
+        # Falsy job_cost values (None, 0.000) still reject disabled or overdrawn users.
+        for falsy_cost in (None, Decimal("0.000")):
+            for bad_quota, spend, expected_err in (
+                ("d", "0.00", "quota disabled"),
+                ("l", "15.00", "insufficient quota remaining"),
+            ):
+                with self.subTest(falsy_cost=falsy_cost, quota_type=bad_quota):
+                    mod.c2.send_command.reset_mock()
+                    mod.messages.error.reset_mock()
+                    self.job_update_calls.clear()
+                    _make_user(bad_quota, quota_amount="10.00", total_spend=spend)
+                    job_zero = _make_job(status="n", job_cost=falsy_cost)
+                    _bind_job(job_zero, stale_request_user)
+                    resp = view.post(
+                        types.SimpleNamespace(user=stale_request_user), pk=88
+                    )
+                    self.assertIn("job-detail", resp.url)
+                    self.assertEqual(job_zero.status, "n")
+                    self.assertEqual(self.job_update_calls, [])
+                    mod.c2.send_command.assert_not_called()
+                    mod.messages.error.assert_called_once()
+                    self.assertIn(
+                        expected_err,
+                        mod.messages.error.call_args[0][1].lower(),
+                    )
+
     def test_job_create_and_rerun_check_quota_atomically_before_save(self):
         mod = self._load_jobs()
         stale_request_user = _StubUser(pk=21, is_authenticated=True)
@@ -1044,6 +1070,9 @@ class JobViewsScopingTests(unittest.TestCase):
         locked_user.quota_type = "l"
         locked_user.quota_amount = Decimal("10.00")
         locked_user.total_spend = lambda: Decimal("8.00")
+        locked_user.socialaccount_set = types.SimpleNamespace(
+            first=lambda: types.SimpleNamespace(uid="google-uid-21")
+        )
         self.locked_users[21] = locked_user
 
         cluster = types.SimpleNamespace(
@@ -1053,8 +1082,44 @@ class JobViewsScopingTests(unittest.TestCase):
             cloud_zone="us-central1-a",
             cloud_credential=types.SimpleNamespace(detail="{}"),
         )
-        app = types.SimpleNamespace(pk=10, id=10, install_loc=None, cluster_id=20)
-        part = types.SimpleNamespace(cluster_id=20, machine_type="n2-standard-4")
+        app = types.SimpleNamespace(
+            pk=10, id=10, install_loc=None, cluster_id=20, load_command=""
+        )
+        part = types.SimpleNamespace(
+            cluster_id=20,
+            name="compute",
+            machine_type="n2-standard-4",
+            GPU_per_node=0,
+        )
+
+        class _StubNewJob:
+            def __init__(self, on_save=None):
+                self.pk = None
+                self.id = None
+                self.cluster_id = 20
+                self.application_id = 10
+                self.cluster = cluster
+                self.partition = part
+                self.application = app
+                self.number_of_nodes = 5
+                self.ranks_per_node = 1
+                self.threads_per_rank = 1
+                self.wall_clock_time_limit = 70
+                self.run_script = "#!/bin/bash\necho hi"
+                self.input_data = ""
+                self.result_data = ""
+                self.status = "n"
+                self.save = mock.MagicMock(side_effect=self._do_save)
+                self._on_save = on_save
+
+            def _do_save(self):
+                self.pk = self.id = 99
+                if self._on_save is not None:
+                    self._on_save()
+
+            @property
+            def containerjob(self):
+                raise mod.ContainerJob.DoesNotExist()
 
         for view_cls, kwargs, lookup in (
             (
@@ -1085,28 +1150,19 @@ class JobViewsScopingTests(unittest.TestCase):
                     "INVALID",
                 )[1]
 
-                new_job = types.SimpleNamespace(
-                    pk=99,
-                    cluster_id=20,
-                    application_id=10,
-                    cluster=cluster,
-                    partition=part,
-                    number_of_nodes=5,
-                    wall_clock_time_limit=70,
-                    save=mock.MagicMock(),
-                )
+                new_job = _StubNewJob()
                 form = types.SimpleNamespace(
                     save=lambda commit=False, obj=new_job: obj,
                     add_error=mock.MagicMock(),
                 )
-                with mock.patch.object(mod.BackendJobRun, "run_job") as run_job:
-                    res = view.form_valid(form)
+                mod.c2.send_command.reset_mock()
+                res = view.form_valid(form)
                 self.assertEqual(res, "INVALID")
                 self.assertEqual(self.lock_order, ["User"])
                 # form_invalid must run after transaction.atomic() exits.
                 self.assertEqual(invalid_atomic_depths, [0])
                 new_job.save.assert_not_called()
-                run_job.assert_not_called()
+                mod.c2.send_command.assert_not_called()
                 form.add_error.assert_called_once()
                 self.assertIn(
                     "Insufficient quota remaining",
@@ -1122,82 +1178,112 @@ class JobViewsScopingTests(unittest.TestCase):
                     locked_user.quota_type = bad_quota
                     self.lock_order.clear()
                     new_job.save.reset_mock()
+                    mod.c2.send_command.reset_mock()
                     form.add_error.reset_mock()
-                    with mock.patch.object(
-                        mod.BackendJobRun, "run_job"
-                    ) as run_job:
-                        res = view.form_valid(form)
+                    res = view.form_valid(form)
                     self.assertEqual(res, "INVALID")
                     self.assertEqual(self.lock_order, ["User"])
                     new_job.save.assert_not_called()
-                    run_job.assert_not_called()
+                    mod.c2.send_command.assert_not_called()
                     self.assertIn(
                         "quota disabled", form.add_error.call_args[0][1].lower()
                     )
 
-                # Allowed path: save() runs inside transaction.atomic(), while
-                # BackendJobRun.run_job runs after transaction.atomic() exits.
+                # Non-superuser without Google SocialAccount fails closed without saving.
                 locked_user.quota_type = "l"
                 locked_user.quota_amount = Decimal("20.00")
+                locked_user.socialaccount_set = types.SimpleNamespace(
+                    first=lambda: None
+                )
+                self.lock_order.clear()
+                new_job.save.reset_mock()
+                mod.c2.send_command.reset_mock()
+                form.add_error.reset_mock()
+                res = view.form_valid(form)
+                self.assertEqual(res, "INVALID")
+                self.assertEqual(self.lock_order, ["User"])
+                new_job.save.assert_not_called()
+                mod.c2.send_command.assert_not_called()
+                self.assertIn(
+                    "google account", form.add_error.call_args[0][1].lower()
+                )
+
+                # Allowed path: save() runs in status="p" inside transaction.atomic(),
+                # while C2 dispatch runs after transaction.atomic() exits.
+                locked_user.socialaccount_set = types.SimpleNamespace(
+                    first=lambda: types.SimpleNamespace(uid="google-uid-21")
+                )
                 self.lock_order.clear()
                 save_atomic_depths = []
-                post_atomic_depths = []
-                new_job.save = mock.MagicMock(
-                    side_effect=lambda: save_atomic_depths.append(
-                        self.atomic_depth
+                send_atomic_depths = []
+                allowed_job = _StubNewJob(
+                    on_save=lambda: save_atomic_depths.append(self.atomic_depth)
+                )
+                allowed_form = types.SimpleNamespace(
+                    save=lambda commit=False, obj=allowed_job: obj,
+                    add_error=mock.MagicMock(),
+                )
+                mod.c2.send_command.reset_mock()
+                mod.c2.send_command.side_effect = (
+                    lambda *a, **kw: send_atomic_depths.append(self.atomic_depth)
+                )
+                try:
+                    res = view.form_valid(allowed_form)
+                    self.assertIn("job-detail", res.url)
+                    self.assertEqual(self.lock_order, ["User"])
+                    self.assertEqual(save_atomic_depths, [1])
+                    self.assertEqual(send_atomic_depths, [0])
+                    self.assertEqual(allowed_job.status, "p")
+                    allowed_form.add_error.assert_not_called()
+                    mod.c2.send_command.assert_called_once()
+                    self.assertEqual(
+                        mod.c2.send_command.call_args.kwargs["callback_data"],
+                        {"job_id": 99},
                     )
-                )
-                form.add_error.reset_mock()
-                with mock.patch.object(
-                    mod.BackendJobRun,
-                    "run_job",
-                    side_effect=lambda *a, **kw: (
-                        post_atomic_depths.append(self.atomic_depth),
-                        "POSTED",
-                    )[1],
-                ) as run_job:
-                    res = view.form_valid(form)
-                self.assertEqual(res, "POSTED")
-                self.assertEqual(self.lock_order, ["User"])
-                self.assertEqual(save_atomic_depths, [1])
-                self.assertEqual(post_atomic_depths, [0])
-                form.add_error.assert_not_called()
-                run_job.assert_called_once_with(view.request, pk=99)
+                    self.assertEqual(
+                        mod.c2.send_command.call_args.kwargs["data"]["login_uid"],
+                        "google-uid-21",
+                    )
 
-                # Dispatch failure cleans up the newly created status="n" row
-                # so transient errors do not leak user quota.
-                self.job_delete_calls.clear()
-                self.job_delete_side_effect = None
-                with mock.patch.object(
-                    mod.BackendJobRun,
-                    "run_job",
-                    side_effect=RuntimeError("pubsub down"),
-                ):
+                    # Dispatch failure cleans up the newly created status="p" row
+                    # so transient errors do not leak user quota.
+                    self.job_delete_calls.clear()
+                    self.job_delete_side_effect = None
+                    mod.c2.send_command.side_effect = RuntimeError("pubsub down")
+                    err_job = _StubNewJob()
                     with self.assertRaisesRegex(RuntimeError, "pubsub down"):
-                        view.form_valid(form)
-                self.assertEqual(
-                    self.job_delete_calls,
-                    [{"pk": 99, "user": stale_request_user, "status": "n"}],
-                )
+                        view.form_valid(
+                            types.SimpleNamespace(
+                                save=lambda commit=False, obj=err_job: obj,
+                                add_error=mock.MagicMock(),
+                            )
+                        )
+                    self.assertEqual(
+                        self.job_delete_calls,
+                        [{"pk": 99, "user": stale_request_user, "status": "p"}],
+                    )
 
-                # Cleanup failure must not mask the original dispatch error.
-                self.job_delete_calls.clear()
-                self.job_delete_side_effect = mock.MagicMock(
-                    side_effect=OSError("db locked")
-                )
-                with mock.patch.object(
-                    mod.BackendJobRun,
-                    "run_job",
-                    side_effect=RuntimeError("pubsub down"),
-                ):
+                    # Cleanup failure must not mask the original dispatch error.
+                    self.job_delete_calls.clear()
+                    self.job_delete_side_effect = mock.MagicMock(
+                        side_effect=OSError("db locked")
+                    )
+                    err_job2 = _StubNewJob()
                     with self.assertRaisesRegex(RuntimeError, "pubsub down"):
-                        view.form_valid(form)
-                self.assertEqual(
-                    self.job_delete_calls,
-                    [{"pk": 99, "user": stale_request_user, "status": "n"}],
-                )
-                self.job_delete_side_effect = None
-                locked_user.quota_amount = Decimal("10.00")
+                        view.form_valid(
+                            types.SimpleNamespace(
+                                save=lambda commit=False, obj=err_job2: obj,
+                                add_error=mock.MagicMock(),
+                            )
+                        )
+                    self.assertEqual(
+                        self.job_delete_calls,
+                        [{"pk": 99, "user": stale_request_user, "status": "p"}],
+                    )
+                finally:
+                    mod.c2.send_command.side_effect = None
+                    self.job_delete_side_effect = None
+                    locked_user.quota_amount = Decimal("10.00")
 
 
 class ApplicationAndAsyncScopingTests(unittest.TestCase):

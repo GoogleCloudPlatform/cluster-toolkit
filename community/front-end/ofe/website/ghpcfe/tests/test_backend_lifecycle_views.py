@@ -1850,6 +1850,9 @@ class RemainingBackendPostViewTests(unittest.TestCase):
         job_user.quota_amount = Decimal("100.00")
         job_user.total_spend = lambda: Decimal("25.00")
         job_user.quota_remaining = lambda: Decimal("75.00")
+        job_user.socialaccount_set = types.SimpleNamespace(
+            first=lambda: types.SimpleNamespace(uid="google-uid-11")
+        )
         existing_job = types.SimpleNamespace(
             pk=20,
             id=20,
@@ -2019,9 +2022,8 @@ class RemainingBackendPostViewTests(unittest.TestCase):
 
         with mock.patch.object(
             job_mod.BackendJobRun,
-            "run_job",
-            return_value=types.SimpleNamespace(url="/job-detail/21"),
-        ) as run_job:
+            "dispatch_job",
+        ) as dispatch_job:
             jc = job_mod.JobCreateView2()
             jc.request = types.SimpleNamespace(user=job_user)
             jc.kwargs = {"app": 5, "cluster": 7}
@@ -2035,10 +2037,10 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             jc_resp = jc.form_valid(
                 types.SimpleNamespace(save=lambda commit=False: created_job)
             )
-            self.assertEqual(jc_resp.url, "/job-detail/21")
-            run_job.assert_called_once_with(jc.request, pk=21)
+            self.assertIn("job-detail", jc_resp.url)
+            dispatch_job.assert_called_once_with(created_job, "google-uid-11")
 
-            run_job.reset_mock()
+            dispatch_job.reset_mock()
             jr = job_mod.JobRerunView()
             jr.request = types.SimpleNamespace(user=job_user)
             jr.kwargs = {"job": 20}
@@ -2049,8 +2051,8 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             jr_resp = jr.form_valid(
                 types.SimpleNamespace(save=lambda commit=False: created_job)
             )
-            self.assertEqual(jr_resp.url, "/job-detail/21")
-            run_job.assert_called_once_with(jr.request, pk=21)
+            self.assertIn("job-detail", jr_resp.url)
+            dispatch_job.assert_called_once_with(created_job, "google-uid-11")
 
 
 if __name__ == "__main__":

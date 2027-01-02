@@ -67,8 +67,27 @@ def _check_user_quota(user, job_cost, exclude_job_cost=Decimal(0)):
     return "Error: Cannot submit job. User quota disabled"
 
 
+def _check_submission_user(user, job_cost, exclude_job_cost=Decimal(0)):
+    """Return (login_uid, error_message) for user submitting job_cost."""
+    quota_error = _check_user_quota(
+        user, job_cost, exclude_job_cost=exclude_job_cost
+    )
+    if quota_error is not None:
+        return None, quota_error
+    try:
+        return user.socialaccount_set.first().uid, None
+    except AttributeError:
+        if user.is_superuser:
+            return "0", None
+        return (
+            None,
+            "You are not signed in with a Google Account. "
+            "This is required for job submission.",
+        )
+
+
 def _save_and_submit_job(view, form):
-    """Quantize job_cost, check spend quota atomically, save, and dispatch."""
+    """Quantize job_cost, check user & quota atomically, save, and dispatch."""
     view.object.job_cost = (
         view.object.node_price
         * view.object.number_of_nodes
@@ -80,18 +99,21 @@ def _save_and_submit_job(view, form):
         locked_user = User.objects.select_for_update().get(
             pk=view.request.user.pk
         )
-        quota_error = _check_user_quota(locked_user, view.object.job_cost)
-        if not quota_error:
+        user_uid, submit_error = _check_submission_user(
+            locked_user, view.object.job_cost
+        )
+        if not submit_error:
+            view.object.status = "p"
             view.object.save()
-    if quota_error:
-        form.add_error(None, quota_error)
+    if submit_error:
+        form.add_error(None, submit_error)
         return view.form_invalid(form)
     try:
-        return BackendJobRun.run_job(view.request, pk=view.object.pk)
+        BackendJobRun.dispatch_job(view.object, user_uid)
     except Exception:
         try:
             Job.objects.filter(
-                pk=view.object.pk, user=view.request.user, status="n"
+                pk=view.object.pk, user=view.request.user, status="p"
             ).delete()
         except Exception:  # pylint: disable=broad-except
             logger.exception(
@@ -99,6 +121,10 @@ def _save_and_submit_job(view, form):
                 view.object.pk,
             )
         raise
+    messages.success(view.request, "Job sent to Cluster")
+    return HttpResponseRedirect(
+        reverse("job-detail", kwargs={"pk": view.object.pk})
+    )
 
 
 def _clusters_for_app_and_user(app, user):
@@ -572,11 +598,70 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
             )
         return super().handle_no_permission()
 
-    def post(self, request, pk):
-        return self.run_job(request, pk=pk)
-
     @staticmethod
-    def run_job(request, pk):
+    def dispatch_job(job, user_uid):
+        # Determine whether this is a containerjob
+        if isinstance(job, ContainerJob):
+            container_job = job
+            logger.info("Using containerjob instance for pk=%s", job.id)
+        else:
+            try:
+                container_job = job.containerjob
+                logger.info("Found containerjob row for pk=%s", job.id)
+            except ContainerJob.DoesNotExist:
+                container_job = None
+                logger.info("No container row for pk=%s; normal job", job.id)
+
+        cluster_id = job.cluster_id
+
+        # N.B not base64 encoding the job script because the pubsub
+        # library uses protobuf anyway
+        # Base Job data
+        message_data = {
+            "job_id": job.id,
+            "login_uid": user_uid,
+            "run_script": job.run_script,
+            "num_nodes": job.number_of_nodes,
+            "partition": job.partition.name,
+        }
+
+        # MPI-specific fields
+        if job.application.load_command:
+            message_data["load_command"] = job.application.load_command
+        if job.ranks_per_node:
+            message_data["ranksPerNode"] = job.ranks_per_node
+        if job.threads_per_rank:
+            message_data["threadsPerRank"] = job.threads_per_rank
+        if job.wall_clock_time_limit:
+            message_data["wall_limit"] = job.wall_clock_time_limit
+        if job.input_data:
+            message_data["input_data"] = job.input_data
+        if job.result_data:
+            message_data["result_data"] = job.result_data
+        if job.partition.GPU_per_node:
+            message_data["gpus_per_node"] = job.partition.GPU_per_node
+
+        # Container fields
+        if container_job is not None:
+            container_payload = container_job.get_container_payload()
+            logger.debug(
+                "Job is container-based. Container payload: %s",
+                container_payload,
+            )
+            message_data.update(container_payload)
+
+        # Log the final dict just before sending
+        logger.debug("Final message_data for RUN_JOB: %s", message_data)
+
+        c2.send_command(
+            cluster_id,
+            "RUN_JOB",
+            callback_name="job_run",
+            callback_data={"job_id": job.id},
+            data=message_data,
+        )
+
+    def post(self, request, pk):
         error_message = None
         user_uid = None
         with transaction.atomic():
@@ -597,22 +682,9 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                 error_message = _JOB_ALREADY_SUBMITTED_ERROR
             else:
                 job_cost = job.job_cost or Decimal(0)
-                error_message = _check_user_quota(
+                user_uid, error_message = _check_submission_user(
                     user, job_cost, exclude_job_cost=job_cost
                 )
-
-            if error_message is None:
-                try:
-                    user_uid = user.socialaccount_set.first().uid
-                except AttributeError:
-                    if user.is_superuser:
-                        user_uid = "0"
-                    else:
-                        # User doesn't have a Google SocialAccount.
-                        error_message = (
-                            "You are not signed in with a Google Account. "
-                            "This is required for job submission."
-                        )
 
             if error_message is None:
                 updated = Job.objects.filter(
@@ -630,62 +702,7 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
             )
 
         try:
-            # Determine whether this is a containerjob
-            try:
-                container_job = job.containerjob
-                logger.info("Found containerjob row for pk=%s", pk)
-            except ContainerJob.DoesNotExist:
-                container_job = None
-                logger.info("No container row for pk=%s; normal job", pk)
-
-            cluster_id = job.cluster_id
-
-            # N.B not base64 encoding the job script because the pubsub
-            # library uses protobuf anyway
-            # Base Job data
-            message_data = {
-                "job_id": job.id,
-                "login_uid": user_uid,
-                "run_script": job.run_script,
-                "num_nodes": job.number_of_nodes,
-                "partition": job.partition.name,
-            }
-
-            # MPI-specific fields
-            if job.application.load_command:
-                message_data["load_command"] = job.application.load_command
-            if job.ranks_per_node:
-                message_data["ranksPerNode"] = job.ranks_per_node
-            if job.threads_per_rank:
-                message_data["threadsPerRank"] = job.threads_per_rank
-            if job.wall_clock_time_limit:
-                message_data["wall_limit"] = job.wall_clock_time_limit
-            if job.input_data:
-                message_data["input_data"] = job.input_data
-            if job.result_data:
-                message_data["result_data"] = job.result_data
-            if job.partition.GPU_per_node:
-                message_data["gpus_per_node"] = job.partition.GPU_per_node
-
-            # Container fields
-            if container_job is not None:
-                container_payload = container_job.get_container_payload()
-                logger.debug(
-                    "Job is container-based. Container payload: %s",
-                    container_payload,
-                )
-                message_data.update(container_payload)
-
-            # Log the final dict just before sending
-            logger.debug("Final message_data for RUN_JOB: %s", message_data)
-
-            c2.send_command(
-                cluster_id,
-                "RUN_JOB",
-                callback_name="job_run",
-                callback_data={"job_id": job.id},
-                data=message_data,
-            )
+            self.dispatch_job(job, user_uid)
         except Exception:
             try:
                 if Job.objects.filter(
