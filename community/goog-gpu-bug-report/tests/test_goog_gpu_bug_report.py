@@ -14,11 +14,13 @@
 
 """Tests for goog-gpu-bug-report.py."""
 
+import contextlib
 import hashlib
 import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tarfile
@@ -27,7 +29,13 @@ import types
 import unittest
 from unittest import mock
 
-_APP_DIR = Path(__file__).resolve().parents[1] / "app"
+try:
+  import yaml
+except ImportError:
+  yaml = None
+
+_COMPONENT_DIR = Path(__file__).resolve().parents[1]
+_APP_DIR = _COMPONENT_DIR / "app"
 
 
 def _load(name, filename):
@@ -85,15 +93,17 @@ class VerifyOutputBaseDirTest(unittest.TestCase):
     self.addCleanup(tmpdir.cleanup)
     self.root = Path(tmpdir.name)
 
-  def test_creates_missing_directory_with_0755_mode(self):
-    target = self.root / "goog_gpu_bug_reports"
-    old_umask = os.umask(0o077)
-    self.addCleanup(os.umask, old_umask)
-
-    bug_report._VerifyOutputBaseDir(str(target))
-
-    self.assertTrue(target.is_dir())
-    self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+  def test_creates_missing_directory_respecting_umask(self):
+    for mask, expected_mode in ((0o000, 0o755), (0o077, 0o700)):
+      with self.subTest(umask=oct(mask)):
+        target = self.root / f"goog_gpu_bug_reports_{oct(mask)}"
+        old_umask = os.umask(mask)
+        try:
+          bug_report._VerifyOutputBaseDir(str(target))
+        finally:
+          os.umask(old_umask)
+        self.assertTrue(target.is_dir())
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), expected_mode)
 
   def test_accepts_existing_owned_directory(self):
     for mode in (0o755, 0o700):
@@ -120,7 +130,7 @@ class VerifyOutputBaseDirTest(unittest.TestCase):
       bug_report._VerifyOutputBaseDir(str(regular_file))
 
   def test_rejects_group_or_world_writable_directory(self):
-    for mode in (0o775, 0o777):
+    for mode in (0o775, 0o757, 0o777):
       with self.subTest(mode=oct(mode)):
         target = self.root / f"writable_{oct(mode)}"
         target.mkdir()
@@ -139,25 +149,94 @@ class VerifyOutputBaseDirTest(unittest.TestCase):
         bug_report.os, "geteuid", return_value=os.geteuid() + 1
     ):
       with self.assertRaisesRegex(
-          ValueError, "must be owned by uid .* not group/world-writable"
+          ValueError,
+          r"must be owned by uid .* not group/world-writable.*Fix with: chmod"
+          r" 0755",
       ):
         bug_report._VerifyOutputBaseDir(str(target))
+    target.chmod(0o775)
+    with mock.patch.object(bug_report.os, "geteuid", return_value=0):
+      with self.assertRaisesRegex(
+          ValueError, r"Fix with: sudo chown root:root .* && sudo chmod 0755"
+      ):
+        bug_report._VerifyOutputBaseDir(str(target))
+
+  def _run_generate_bug_report(
+      self, base_dir, output_dir, stub_collectors=False
+  ):
+    instance_info = bug_report.GceInstanceInfo(machine_type="a4-highgpu-8g")
+    with contextlib.ExitStack() as stack:
+      stack.enter_context(
+          mock.patch.object(
+              bug_report.os, "getcwd", return_value=str(self.root)
+          )
+      )
+      stack.enter_context(
+          mock.patch.object(bug_report, "_OUTPUT_BASE_DIR", str(base_dir))
+      )
+      if stub_collectors:
+        stack.enter_context(
+            mock.patch.object(bug_report.shutil, "which", return_value=None)
+        )
+        stack.enter_context(
+            mock.patch.object(bug_report, "CollectImexLogs", return_value=[])
+        )
+        for name in (
+            "CollectIostat",
+            "CollectIbvDevinfo",
+            "CollectNvidiaSmiTopo",
+        ):
+          stack.enter_context(
+              mock.patch.object(
+                  bug_report,
+                  name,
+                  return_value=bug_report.Artifact(
+                      filepath=str(output_dir / f"{name}.txt")
+                  ),
+              )
+          )
+      return bug_report.GenerateBugReport(
+          gce_instance_info=instance_info,
+          output_directory=str(output_dir),
+      )
 
   def test_generate_bug_report_verifies_output_base_dir(self):
     base_dir = self.root / "goog_gpu_bug_reports"
     base_dir.mkdir()
     base_dir.chmod(0o775)
+    nested_dir = base_dir / "utc_2026_01_01_00_00_00" / "vm_id_123"
+
+    for output_dir in (base_dir, nested_dir):
+      with self.subTest(output_dir=output_dir.name):
+        with self.assertRaisesRegex(ValueError, "not group/world-writable"):
+          self._run_generate_bug_report(base_dir, output_dir)
+    self.assertFalse(nested_dir.exists())
+
+  def test_generate_bug_report_skips_base_check_for_sibling_prefix(self):
+    base_dir = self.root / "goog_gpu_bug_reports"
+    base_dir.mkdir()
+    base_dir.chmod(0o775)
+    sibling_dir = self.root / "goog_gpu_bug_reports_other"
+
+    self._run_generate_bug_report(base_dir, sibling_dir, stub_collectors=True)
+
+    self.assertTrue((sibling_dir / "instance_info.txt").is_file())
+
+  def test_generate_bug_report_creates_output_and_instance_info(self):
+    base_dir = self.root / "goog_gpu_bug_reports"
     output_dir = base_dir / "utc_2026_01_01_00_00_00" / "vm_id_123"
 
-    with mock.patch.object(bug_report, "_OUTPUT_BASE_DIR", str(base_dir)):
-      with self.assertRaisesRegex(ValueError, "not group/world-writable"):
-        bug_report.GenerateBugReport(
-            gce_instance_info=bug_report.GceInstanceInfo(
-                machine_type="a4-highgpu-8g"
-            ),
-            output_directory=str(output_dir),
-        )
-    self.assertFalse(output_dir.exists())
+    artifacts = self._run_generate_bug_report(
+        base_dir, output_dir, stub_collectors=True
+    )
+
+    self.assertTrue(output_dir.is_dir())
+    instance_info_file = output_dir / "instance_info.txt"
+    self.assertTrue(instance_info_file.is_file())
+    self.assertIn(
+        "a4-highgpu-8g", instance_info_file.read_text(encoding="utf-8")
+    )
+    self.assertIn(str(instance_info_file), [a.filepath for a in artifacts])
 
 
 class IdentifyMftKernelModulesTest(unittest.TestCase):
@@ -214,9 +293,11 @@ class IdentifyMftKernelModulesTest(unittest.TestCase):
         bug_report, "ListObjectsInGcs", return_value=[unlisted_blob]
     ):
       with self.assertRaisesRegex(
-          ValueError, r"99\.0\.0-1.*--mft_kernel_modules=never"
-      ):
+          ValueError, r"99\.0\.0-1.*MFT_ARCHIVE_SHA256"
+      ) as ctx:
         bug_report.IdentifyMftKernelModules(self.instance_info)
+    self.assertNotIn("--mft_kernel_modules", str(ctx.exception))
+    self.assertFalse(str(ctx.exception).endswith("."))
 
 
 class DownloadAndUnpackMftTest(unittest.TestCase):
@@ -257,7 +338,25 @@ class DownloadAndUnpackMftTest(unittest.TestCase):
   def _serve(self, content):
     self.download.side_effect = lambda _, path: Path(path).write_bytes(content)
 
+  def _serve_default_x86_archive(self):
+    archive_stem = (
+        f"{constants.MFT_FILENAME_PREFIX}-{constants.MFT_DEFAULT_VERSION}-"
+        f"{constants.MFT_DEFAULT_BUILD_VERSION}-x86_64-deb"
+    )
+    archive = _make_mft_archive(archive_stem)
+    self._serve(archive)
+    digest = hashlib.sha256(archive).hexdigest()
+    self._patch(
+        constants, "MFT_ARCHIVE_SHA256", new={f"{archive_stem}.tgz": digest}
+    )
+    return archive_stem
+
   def _patch_main_common(self):
+    self._patch(
+        bug_report,
+        "_OUTPUT_BASE_DIR",
+        new=str(self.staging_root / "goog_gpu_bug_reports"),
+    )
     self._patch(
         bug_report,
         "GetGceInstanceInformationOrDie",
@@ -301,6 +400,10 @@ class DownloadAndUnpackMftTest(unittest.TestCase):
     installer = staging_dir / "mft-1.2.3-4-x86_64-deb/install.sh"
     self.assertEqual(installer_path, str(installer))
     self.assertTrue(installer.is_file())
+    self.download.assert_called_once_with(
+        f"{constants.MFT_DOWNLOAD_URL_PREFIX}mft-1.2.3-4-x86_64-deb.tgz",
+        str(staging_dir / "mft-1.2.3-4-x86_64-deb.tgz"),
+    )
     self.mkdtemp.assert_called_once_with(dir="/var/tmp")
     self.atexit_register.assert_called_once_with(
         bug_report.shutil.rmtree, str(staging_dir), ignore_errors=True
@@ -325,35 +428,97 @@ class DownloadAndUnpackMftTest(unittest.TestCase):
     for staging_dir in self.created_staging_dirs:
       self.assertFalse(staging_dir.exists())
 
-  def test_main_reports_without_mft_when_checksum_is_not_listed(self):
+  def test_rejects_unlisted_checksum(self):
+    with self.assertRaisesRegex(
+        ValueError, r"MFT_ARCHIVE_SHA256.*mft-99\.0\.0-1-x86_64-deb\.tgz"
+    ) as ctx:
+      bug_report.DownloadAndUnpackMft(bug_report.Architecture.X86, "99.0.0", "1")
+    self.assertNotIn("--mft_kernel_modules", str(ctx.exception))
+    self.download.assert_not_called()
+    self.mkdtemp.assert_not_called()
+
+  def test_main_fails_fast_on_invalid_output_base_dir(self):
+    bad_dir = self.staging_root / "goog_gpu_bug_reports"
+    bad_dir.mkdir()
+    bad_dir.chmod(0o775)
+    get_info = self._patch(bug_report, "GetGceInstanceInformationOrDie")
+    with mock.patch.object(bug_report, "_OUTPUT_BASE_DIR", str(bad_dir)):
+      with self.assertRaisesRegex(ValueError, "not group/world-writable"):
+        bug_report.main(["goog-gpu-bug-report.py"])
+    get_info.assert_not_called()
+    self.download.assert_not_called()
+    self.mkdtemp.assert_not_called()
+
+  def test_main_cos_unlisted_bucket_falls_back_to_default_mft(self):
     generate, upload = self._patch_main_common()
     self._patch(bug_report, "IsCosHost", return_value=True)
     self._patch(
         bug_report,
-        "IdentifyMftKernelModules",
-        return_value=(mock.Mock(), "99.0.0", "1"),
+        "ExtractCosToolsBucketInfo",
+        return_value=("cos-tools", "12345.0.0"),
     )
-    self._patch(bug_report, "DownloadMftKernelModulesFromCosTools")
-    self._patch(bug_report, "InsertMftKernelModulesIfNotLoaded")
+    unlisted_blob = mock.Mock()
+    unlisted_blob.name = "12345.0.0/mft-kernel-modules-99.0.0-1-cos.tgz"
+    self._patch(bug_report, "ListObjectsInGcs", return_value=[unlisted_blob])
+    cos_download = self._patch(
+        bug_report, "DownloadMftKernelModulesFromCosTools"
+    )
+    cos_insert = self._patch(bug_report, "InsertMftKernelModulesIfNotLoaded")
+    install_userspace = self._patch(bug_report, "InstallMftUserspaceSoftware")
     warning = self._patch(bug_report.logging, "warning")
+    archive_stem = self._serve_default_x86_archive()
 
     bug_report.main(["goog-gpu-bug-report.py"])
 
-    self.download.assert_not_called()
+    staging_dir = self.created_staging_dirs[0]
+    expected_installer = staging_dir / archive_stem / "install.sh"
+    self.assertTrue(expected_installer.is_file())
+    self.mkdtemp.assert_called_once_with(dir="/var/tmp")
+    self.download.assert_called_once_with(
+        f"{constants.MFT_DOWNLOAD_URL_PREFIX}{archive_stem}.tgz",
+        str(staging_dir / f"{archive_stem}.tgz"),
+    )
+    install_userspace.assert_called_once_with(
+        mft_installer_path=str(expected_installer)
+    )
+    cos_download.assert_not_called()
+    cos_insert.assert_not_called()
     generate.assert_called_once()
     upload.assert_not_called()
     messages = [call.args[0] % call.args[1:] for call in warning.call_args_list]
     self.assertTrue(
         any(
-            "Failed to install MFT userspace software: No SHA-256 listed in"
-            " MFT_ARCHIVE_SHA256 (app/constants.py) for"
-            " mft-99.0.0-1-x86_64-deb.tgz"
-            in msg
-            and "--mft_kernel_modules=never" in msg
+            "99.0.0-1" in msg
+            and "Continuing in driverless mode." in msg
+            and ".." not in msg
+            and "--mft_kernel_modules" not in msg
             for msg in messages
         ),
         messages,
     )
+
+  def test_main_cos_unlisted_bucket_required_raises(self):
+    generate, _ = self._patch_main_common()
+    self._patch(bug_report, "IsCosHost", return_value=True)
+    self._patch(bug_report._MFT_KERNEL_MODULES, "value", new="required")
+    self._patch(
+        bug_report,
+        "ExtractCosToolsBucketInfo",
+        return_value=("cos-tools", "12345.0.0"),
+    )
+    unlisted_blob = mock.Mock()
+    unlisted_blob.name = "12345.0.0/mft-kernel-modules-99.0.0-1-cos.tgz"
+    self._patch(bug_report, "ListObjectsInGcs", return_value=[unlisted_blob])
+
+    with self.assertRaisesRegex(
+        bug_report.MftKernelModulesError,
+        r"99\.0\.0-1.*--mft_kernel_modules=auto or --mft_kernel_modules=never",
+    ):
+      bug_report.main(["goog-gpu-bug-report.py"])
+
+    self.download.assert_not_called()
+    self.mkdtemp.assert_not_called()
+    generate.assert_not_called()
 
   def test_main_non_cos_does_not_retry_failed_mft_download(self):
     generate, upload = self._patch_main_common()
@@ -361,6 +526,7 @@ class DownloadAndUnpackMftTest(unittest.TestCase):
     self.download.side_effect = OSError("network unreachable")
     dkms = self._patch(bug_report, "InstallMftKernelModulesViaDkms")
     install_userspace = self._patch(bug_report, "InstallMftUserspaceSoftware")
+    warning = self._patch(bug_report.logging, "warning")
 
     bug_report.main(["goog-gpu-bug-report.py"])
 
@@ -370,6 +536,10 @@ class DownloadAndUnpackMftTest(unittest.TestCase):
     self.atexit_register.assert_not_called()
     dkms.assert_not_called()
     install_userspace.assert_not_called()
+    warning.assert_any_call(
+        "Skipping MFT userspace installation because preparing the MFT"
+        " installer failed."
+    )
     generate.assert_called_once()
     upload.assert_not_called()
 
@@ -380,19 +550,9 @@ class DownloadAndUnpackMftTest(unittest.TestCase):
         bug_report, "InstallMftKernelModulesViaDkms", return_value=False
     )
     install_userspace = self._patch(bug_report, "InstallMftUserspaceSoftware")
+    archive_stem = self._serve_default_x86_archive()
 
-    archive_stem = (
-        f"{constants.MFT_FILENAME_PREFIX}-{constants.MFT_DEFAULT_VERSION}-"
-        f"{constants.MFT_DEFAULT_BUILD_VERSION}-x86_64-deb"
-    )
-    archive = _make_mft_archive(archive_stem)
-    self._serve(archive)
-    digest = hashlib.sha256(archive).hexdigest()
-
-    with mock.patch.object(
-        constants, "MFT_ARCHIVE_SHA256", {f"{archive_stem}.tgz": digest}
-    ):
-      bug_report.main(["goog-gpu-bug-report.py"])
+    bug_report.main(["goog-gpu-bug-report.py"])
 
     expected_installer = str(
         self.created_staging_dirs[0] / archive_stem / "install.sh"
@@ -405,6 +565,81 @@ class DownloadAndUnpackMftTest(unittest.TestCase):
     )
     generate.assert_called_once()
     upload.assert_not_called()
+
+
+class LauncherAndPodConfigTest(unittest.TestCase):
+
+  def test_launcher_mounts_only_bug_reports_directory(self):
+    script = (_COMPONENT_DIR / "run-goog-gpu-bug-report.sh").read_text(
+        encoding="utf-8"
+    )
+    self.assertNotIn("-v /tmp:/tmp", script)
+    self.assertIn(
+        f'readonly OUTPUT_DIR="{bug_report._OUTPUT_BASE_DIR}"', script
+    )
+    self.assertIn('-v "${OUTPUT_DIR}:${OUTPUT_DIR}"', script)
+    main_body = script.split("main() {", 1)[1]
+    verify_idx = main_body.find('verify_output_dir "${OUTPUT_DIR}"')
+    pull_idx = main_body.find('docker pull "${image}"')
+    self.assertNotEqual(verify_idx, -1)
+    self.assertNotEqual(pull_idx, -1)
+    self.assertLess(verify_idx, pull_idx)
+    run_collector_match = re.search(
+        r"(?ms)^run_collector\(\) \{\n(.*?)\n\}", script
+    )
+    self.assertIsNotNone(run_collector_match)
+    run_collector_body = run_collector_match.group(1)
+    self.assertIn('verify_output_dir "${OUTPUT_DIR}"', run_collector_body)
+    self.assertLess(
+        run_collector_body.index('verify_output_dir "${OUTPUT_DIR}"'),
+        run_collector_body.index("docker run"),
+    )
+
+  def test_pod_manifest_mounts_only_bug_reports_directory(self):
+    manifest_text = (_COMPONENT_DIR / "bug-report-pod.yaml").read_text(
+        encoding="utf-8"
+    )
+    output_dir = bug_report._OUTPUT_BASE_DIR
+    if yaml is not None:
+      manifest = yaml.safe_load(manifest_text)
+      mounts = [
+          mount
+          for container in manifest["spec"]["containers"]
+          for mount in container.get("volumeMounts", [])
+      ]
+      volumes = {v["name"]: v for v in manifest["spec"].get("volumes", [])}
+      self.assertFalse(any(m.get("mountPath") == "/tmp" for m in mounts))
+      self.assertFalse(
+          any(
+              v.get("hostPath", {}).get("path") == "/tmp"
+              for v in volumes.values()
+          )
+      )
+      output_mounts = [m for m in mounts if m.get("mountPath") == output_dir]
+      self.assertEqual(len(output_mounts), 1)
+      self.assertIs(output_mounts[0].get("readOnly"), False)
+      volume = volumes[output_mounts[0]["name"]]
+      self.assertEqual(volume["hostPath"]["path"], output_dir)
+      self.assertEqual(volume["hostPath"]["type"], "DirectoryOrCreate")
+    else:
+      self.assertNotRegex(
+          manifest_text, r"(?m)^\s*(?:mountPath|path):\s*/tmp(?:\s+#.*)?$"
+      )
+      mount_match = re.search(
+          r"(?m)^\s*-\s*name:\s*(\S+)\s*\n\s*mountPath:\s*"
+          + re.escape(output_dir)
+          + r"\s*\n\s*readOnly:\s*false(?:\s+#.*)?$",
+          manifest_text,
+      )
+      self.assertIsNotNone(mount_match)
+      self.assertRegex(
+          manifest_text,
+          r"(?m)^\s*-\s*name:\s*"
+          + re.escape(mount_match.group(1))
+          + r"\s*\n\s*hostPath:\s*\n\s*path:\s*"
+          + re.escape(output_dir)
+          + r"\s*\n\s*type:\s*DirectoryOrCreate(?:\s+#.*)?$",
+      )
 
 
 if __name__ == "__main__":

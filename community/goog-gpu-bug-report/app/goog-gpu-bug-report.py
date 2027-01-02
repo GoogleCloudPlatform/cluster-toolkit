@@ -65,6 +65,9 @@ _MFT_KERNEL_MODULES = flags.DEFINE_enum(
 # re-loading the MFT kernel modules when --mft_kernel_modules=never.
 _MODPROBE_BLOCK_FILE = "/etc/modprobe.d/mst-blacklist.conf"
 _OUTPUT_BASE_DIR = "/tmp/goog_gpu_bug_reports"
+_MFT_CHECKSUM_HINT = (
+    "pull a newer collector image or add the checksum to app/constants.py"
+)
 
 
 class MftKernelModulesError(RuntimeError):
@@ -613,22 +616,26 @@ def CollectNvidiaSmiTopo(output_directory: str) -> Artifact:
 
 def _VerifyOutputBaseDir(base_dir: str) -> None:
   """Ensures base_dir is a regular directory owned by euid and not group/world-writable."""
-  created = False
   try:
     os.mkdir(base_dir, 0o755)
-    created = True
   except FileExistsError:
     pass
   fd = os.open(base_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
   try:
-    if created:
-      os.fchmod(fd, 0o755)
     st = os.fstat(fd)
-    if st.st_uid != os.geteuid() or (st.st_mode & 0o022):
+    euid = os.geteuid()
+    if st.st_uid != euid or (st.st_mode & 0o022):
+      remediation = (
+          f" Fix with: sudo chown root:root {base_dir} && sudo chmod 0755"
+          f" {base_dir} (or remove {base_dir} and rerun)."
+          if euid == 0
+          else f" Fix with: chmod 0755 {base_dir} (or remove {base_dir} and"
+          " rerun)."
+      )
       raise ValueError(
-          f"Output directory {base_dir} must be owned by uid"
-          f" {os.geteuid()} and not group/world-writable"
-          f" (uid={st.st_uid}, mode={oct(st.st_mode & 0o777)})"
+          f"Output directory {base_dir} must be owned by uid {euid} and not"
+          f" group/world-writable (uid={st.st_uid},"
+          f" mode={oct(st.st_mode & 0o777)}).{remediation}"
       )
   finally:
     os.close(fd)
@@ -851,10 +858,7 @@ def DownloadAndUnpackMft(
   if expected_sha256 is None:
     raise ValueError(
         "No SHA-256 listed in MFT_ARCHIVE_SHA256 (app/constants.py) for"
-        f" {mft_filename}; pull a newer collector image, add the checksum to"
-        " app/constants.py, or rerun with --mft_kernel_modules=never for"
-        f" driverless MFT ({constants.MFT_DEFAULT_VERSION}-"
-        f"{constants.MFT_DEFAULT_BUILD_VERSION})."
+        f" {mft_filename}; {_MFT_CHECKSUM_HINT}."
     )
 
   mft_download_url = constants.MFT_DOWNLOAD_URL_PREFIX + mft_filename
@@ -1345,9 +1349,8 @@ def IdentifyMftKernelModules(
       raise ValueError(
           "COS tools bucket only has MFT version(s)"
           f" {', '.join(sorted(skipped_versions))}, which have no listed"
-          " SHA-256 in MFT_ARCHIVE_SHA256 (app/constants.py); pull a newer"
-          " collector image, add the checksum to app/constants.py, or rerun"
-          " with --mft_kernel_modules=never to run driverless MFT."
+          " SHA-256 in MFT_ARCHIVE_SHA256 (app/constants.py);"
+          f" {_MFT_CHECKSUM_HINT}"
       )
     raise ValueError(
         "No valid MFT kernel modules matching pattern found in bucket"
@@ -1429,6 +1432,8 @@ def main(argv: Sequence[str]) -> None | int:
       )
       return constants.EXIT_CDI_INCOMPLETE
 
+  _VerifyOutputBaseDir(_OUTPUT_BASE_DIR)
+
   gce_instance_info: GceInstanceInfo = GetGceInstanceInformationOrDie()
   gce_instance_info.driver_userspace = driver_userspace
 
@@ -1459,7 +1464,9 @@ def main(argv: Sequence[str]) -> None | int:
       except Exception as e:  # pylint: disable=broad-exception-caught
         if mft_mode == "required":
           raise MftKernelModulesError(
-              f"Failed to load MFT kernel modules on COS host: {e}"
+              f"Failed to load MFT kernel modules on COS host: {e}; rerun with"
+              " --mft_kernel_modules=auto or --mft_kernel_modules=never to run"
+              " driverless MFT."
           ) from e
         logging.warning(
             "Failed to download MFT modules from COS bucket: %s."
@@ -1498,17 +1505,23 @@ def main(argv: Sequence[str]) -> None | int:
       )
 
     # Install MFT userspace software inside container for ALL OSes.
-    if not IsMftInstalled() and not mft_download_failed:
-      try:
-        if mft_installer_path is None:
-          mft_installer_path = DownloadAndUnpackMft(
-              architecture=gce_instance_info.architecture,
-              mft_version=mft_version,
-              mft_build_version=mft_build_version,
-          )
-        InstallMftUserspaceSoftware(mft_installer_path=mft_installer_path)
-      except Exception as e:  # pylint: disable=broad-exception-caught
-        logging.warning("Failed to install MFT userspace software: %s", e)
+    if not IsMftInstalled():
+      if mft_download_failed:
+        logging.warning(
+            "Skipping MFT userspace installation because preparing the MFT"
+            " installer failed."
+        )
+      else:
+        try:
+          if mft_installer_path is None:
+            mft_installer_path = DownloadAndUnpackMft(
+                architecture=gce_instance_info.architecture,
+                mft_version=mft_version,
+                mft_build_version=mft_build_version,
+            )
+          InstallMftUserspaceSoftware(mft_installer_path=mft_installer_path)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+          logging.warning("Failed to install MFT userspace software: %s", e)
     # Covers MFT installed by the DKMS build or already present, not just the
     # userspace install above.
     if IsMftInstalled():
