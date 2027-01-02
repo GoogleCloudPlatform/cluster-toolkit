@@ -924,6 +924,10 @@ were already removed, or whose cluster was destroyed, need one manual step:
 2. Reconfigure (via **Edit Cluster**) each running cluster that has a registry
    with upstream credentials.
 
+3. Change the password at the upstream registry and enter the new one via
+   **Edit Cluster**, because older blueprint files, Terraform state versions and
+   backups can still hold the old password.
+
 ### Reverting to an older TKFE release
 
 A TKFE release from before state was held in Cloud Storage expects state on
