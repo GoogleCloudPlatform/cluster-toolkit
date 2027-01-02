@@ -25,9 +25,14 @@ from . import utils
 from ..models import RFC1035Validator, VirtualNetwork, VirtualSubnet
 
 logger = logging.getLogger(__name__)
+_VPC_NAME_VALIDATOR = RFC1035Validator(63, "Invalid VPC network name")
 
 
 def create_vpc(vpc: VirtualNetwork) -> None:
+    if not vpc.is_managed:
+        # Validate before creating target_dir so an invalid cloud_id does not
+        # leave a partial, uninitialized vpcs/vpc_<id> directory on disk.
+        _VPC_NAME_VALIDATOR(vpc.cloud_id)
 
     # create working directory and copy in TerraForm templates
     target_dir = _tf_dir_for_vpc(vpc.id)
@@ -179,7 +184,7 @@ def generate_vpc_tf_datablock(vpc: VirtualNetwork, target_dir: Path) -> Path:
             f"Cloud Provider {vpc.cloud_provider} not yet implemented"
         )
     # HCL expands "${...}" inside quotes, so accept only a plain network name.
-    RFC1035Validator(63, "Invalid VPC network name")(vpc.cloud_id)
+    _VPC_NAME_VALIDATOR(vpc.cloud_id)
     with output_file.open("w") as fp:
         fp.write(
             f"""

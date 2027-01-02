@@ -131,9 +131,14 @@ def SpackDirValidator(value):  # pylint: disable=invalid-name
         raise ValidationError(error)
 
 
-no_line_breaks_validator = RegexValidator(
-    regex=r"[\r\n]",
-    message="Mount fields must not contain line breaks.",
+no_whitespace_or_control_validator = RegexValidator(
+    regex=r"[\s\x00-\x1f\x7f]",
+    message="Mount fields must not contain whitespace or control characters.",
+    inverse_match=True,
+)
+no_leading_hyphen_validator = RegexValidator(
+    regex=r"^-",
+    message="Field must not start with '-'.",
     inverse_match=True,
 )
 
@@ -505,7 +510,10 @@ class Filesystem(CloudResource):
         help_text="Hostname or IP address of Filesystem server",
         null=True,
         blank=True,
-        validators=[no_line_breaks_validator],
+        validators=[
+            no_whitespace_or_control_validator,
+            no_leading_hyphen_validator,
+        ],
     )
 
     def __str__(self):
@@ -536,7 +544,7 @@ class FilesystemExport(models.Model):
     export_name = models.CharField(
         max_length=256,
         help_text="An export from NFS, or name of FS for Lustre, etc.",
-        validators=[no_line_breaks_validator],
+        validators=[no_whitespace_or_control_validator],
     )
 
     @property
@@ -586,13 +594,16 @@ class MountPoint(models.Model):
         max_length=128,
         help_text="Mount options (passed to mount -o)",
         blank=True,
-        validators=[no_line_breaks_validator],
+        validators=[no_whitespace_or_control_validator],
     )
 
     mount_path = models.CharField(
         max_length=4096,
         help_text="Path on which to mount this filesystem",
-        validators=[no_line_breaks_validator],
+        validators=[
+            no_whitespace_or_control_validator,
+            no_leading_hyphen_validator,
+        ],
     )
 
     def __str__(self):
@@ -2030,7 +2041,10 @@ class WorkbenchMountPoint(models.Model):
     mount_path = models.CharField(
         max_length=4096,
         help_text="Path on which to mount this filesystem",
-        validators=[no_line_breaks_validator],
+        validators=[
+            no_whitespace_or_control_validator,
+            no_leading_hyphen_validator,
+        ],
     )
 
     def __str__(self):

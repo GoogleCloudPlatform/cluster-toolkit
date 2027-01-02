@@ -43,7 +43,8 @@ from ..models import (
     Cluster,
     ComputeInstance,
     ContainerRegistry,
-    no_line_breaks_validator,
+    no_leading_hyphen_validator,
+    no_whitespace_or_control_validator,
 )
 
 logger = logging.getLogger(__name__)
@@ -235,7 +236,9 @@ class ClusterInfo:
             }
             # Rows saved before the model validators existed are not rechecked.
             for key in ("server_ip", "remote_mount", "local_mount", "mount_options"):
-                no_line_breaks_validator(context[key])
+                no_whitespace_or_control_validator(context[key])
+            for key in ("server_ip", "local_mount"):
+                no_leading_hyphen_validator(context[key])
             rendered_yaml = template.render(context)
             indented_yaml = self.indent_text(rendered_yaml, 1) # Indent as necessary...
             filesystems_yaml.append(indented_yaml)

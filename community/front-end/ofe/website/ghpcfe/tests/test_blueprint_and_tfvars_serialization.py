@@ -100,6 +100,10 @@ def _rfc1035_validator(max_length, message):
     return validate
 
 
+class _SafeStr(str):
+    """Stand-in for Django's SafeString returned by mark_safe."""
+
+
 def _load_yaml_str():
     library = mock.Mock(filter=lambda func: func)
     return _load(
@@ -111,7 +115,7 @@ def _load_yaml_str():
             ),
             "django.utils": _module("django.utils"),
             "django.utils.safestring": _module(
-                "django.utils.safestring", mark_safe=str
+                "django.utils.safestring", mark_safe=_SafeStr
             ),
             "ofe_bp": _module("ofe_bp"),
             "ofe_bp.templatetags": _module("ofe_bp.templatetags"),
@@ -141,7 +145,7 @@ def _load_vpc():
     )
 
 
-def _load_clusterinfo(validator):
+def _load_clusterinfo(no_whitespace_or_control, no_leading_hyphen):
     names = (
         "django",
         "django.core",
@@ -161,42 +165,58 @@ def _load_clusterinfo(validator):
         CLUSTER_MANAGER / "clusterinfo.py",
         {
             **{name: mock.MagicMock() for name in names},
-            "ofe_bp.models": mock.MagicMock(no_line_breaks_validator=validator),
+            "ofe_bp.models": mock.MagicMock(
+                no_whitespace_or_control_validator=no_whitespace_or_control,
+                no_leading_hyphen_validator=no_leading_hyphen,
+            ),
         },
     )
 
 
 class MountFieldTests(unittest.TestCase):
-    """Mount fields may not hold line breaks."""
+    """Mount fields may not hold whitespace, control characters, or leading hyphens."""
 
     @classmethod
     def setUpClass(cls):
         cls.tree = ast.parse((GHPCFE / "models.py").read_text(encoding="utf-8"))
-        (call,) = (
-            node.value
-            for node in cls.tree.body
-            if isinstance(node, ast.Assign)
-            and node.targets[0].id == "no_line_breaks_validator"
-        )
-        cls.options = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
+        cls.validators = {}
+        for name in (
+            "no_whitespace_or_control_validator",
+            "no_leading_hyphen_validator",
+        ):
+            (call,) = (
+                node.value
+                for node in cls.tree.body
+                if isinstance(node, ast.Assign) and node.targets[0].id == name
+            )
+            cls.validators[name] = {
+                k.arg: ast.literal_eval(k.value) for k in call.keywords
+            }
 
-    def _validate(self, value):
-        """Apply the model validator's options as RegexValidator does."""
-        found = bool(re.search(self.options["regex"], str(value)))
-        if found == self.options["inverse_match"]:
-            raise ValueError(self.options["message"])
+    def _make_validator(self, name):
+        """Apply a model validator's options as RegexValidator does."""
+        options = self.validators[name]
 
-    def test_model_fields_use_validator(self):
-        fields = {
+        def validate(value):
+            found = bool(re.search(options["regex"], str(value)))
+            if found == options["inverse_match"]:
+                raise ValueError(options["message"])
+
+        return validate
+
+    def _fields_with_validator(self, validator_name):
+        return {
             (cls.name, node.targets[0].id)
             for cls in self.tree.body
             if isinstance(cls, ast.ClassDef)
             for node in cls.body
             if isinstance(node, ast.Assign)
-            and "no_line_breaks_validator" in ast.unparse(node.value)
+            and validator_name in ast.unparse(node.value)
         }
+
+    def test_model_fields_use_validator(self):
         self.assertEqual(
-            fields,
+            self._fields_with_validator("no_whitespace_or_control_validator"),
             {
                 ("Filesystem", "hostname_or_ip"),
                 ("FilesystemExport", "export_name"),
@@ -205,21 +225,34 @@ class MountFieldTests(unittest.TestCase):
                 ("WorkbenchMountPoint", "mount_path"),
             },
         )
+        self.assertEqual(
+            self._fields_with_validator("no_leading_hyphen_validator"),
+            {
+                ("Filesystem", "hostname_or_ip"),
+                ("MountPoint", "mount_path"),
+                ("WorkbenchMountPoint", "mount_path"),
+            },
+        )
 
     def test_saved_rows_are_checked(self):
-        module = _load_clusterinfo(self._validate)
+        module = _load_clusterinfo(
+            self._make_validator("no_whitespace_or_control_validator"),
+            self._make_validator("no_leading_hyphen_validator"),
+        )
         good = {
             "server_name": "10.0.0.2",
             "export_name": "/share",
             "mount_path": "/data",
             "mount_options": "",
         }
-        for changes, accepted in (
-            ({}, True),
-            ({"server_name": None}, True),
-            *(({key: "a\nb"}, False) for key in good),
-            *(({key: "a\r"}, False) for key in good),
-        ):
+        cases = [
+            ({}, None),
+            ({"server_name": None}, None),
+            ({"mount_options": "rw,hard"}, None),
+            *(({key: bad}, "whitespace or control") for key in good for bad in ("a\nb", "a\r", "a b", "a\tb", "a\x00b")),
+            *(({key: "-o"}, "must not start with '-'") for key in ("server_name", "mount_path")),
+        ]
+        for changes, expected_error in cases:
             with self.subTest(changes=changes):
                 row = {**good, **changes}
                 mount = mock.Mock(id=1, fstype_name="nfs", **row)
@@ -231,13 +264,30 @@ class MountFieldTests(unittest.TestCase):
                 info.cluster = mock.MagicMock()
                 info.cluster.mount_points.order_by.return_value = [mount]
                 info.cluster.shared_fs.exports.all.return_value = []
-                if accepted:
+                if expected_error is None:
                     info._prepare_ghpc_filesystems()
                     render.assert_called_once()
+                    self.assertEqual(
+                        render.call_args.args[0]["server_ip"], row["server_name"]
+                    )
                 else:
-                    with self.assertRaisesRegex(ValueError, "line breaks"):
+                    with self.assertRaisesRegex(ValueError, expected_error):
                         info._prepare_ghpc_filesystems()
                     render.assert_not_called()
+
+        with self.subTest(shared_fs=True):
+            mount = mock.Mock(id=1, fstype_name="nfs", **good)
+            mount.export = mock.Mock(**good)
+            info = module.ClusterInfo.__new__(module.ClusterInfo)
+            info.env = mock.Mock()
+            render = info.env.get_template.return_value.render
+            render.return_value = ""
+            info.cluster = mock.MagicMock()
+            info.cluster.mount_points.order_by.return_value = [mount]
+            info.cluster.shared_fs.exports.all.return_value = [mount.export]
+            info._prepare_ghpc_filesystems()
+            render.assert_called_once()
+            self.assertEqual(render.call_args.args[0]["server_ip"], "$controller")
 
 
 class BlueprintTemplateTests(unittest.TestCase):
@@ -257,6 +307,8 @@ class BlueprintTemplateTests(unittest.TestCase):
             with self.subTest(value=value):
                 text = yaml_str(value)
                 self.assertNotIn("\n", text)
+                if expected is not None:
+                    self.assertIsInstance(text, _SafeStr)
                 self.assertEqual(yaml.safe_load(f"k: {text}"), {"k": expected})
 
     def test_string_outputs_use_yaml_str(self):
@@ -264,17 +316,30 @@ class BlueprintTemplateTests(unittest.TestCase):
             text = re.sub(
                 r"{% filter yaml_str %}.*?{% endfilter %}", "", path.read_text()
             )
-            for output in re.findall(r"{{ (.*?) }}", text):
+            for output in re.findall(r"\{\{\s*(.*?)\s*\}\}", text):
                 with self.subTest(template=path.name, output=output):
                     if not output.endswith(" | yaml_str"):
                         self.assertIn(output, PLAIN_OUTPUTS)
+
+    @staticmethod
+    def _subst_yaml_str(text, yaml_str):
+        text = re.sub(
+            r"\{% filter yaml_str %\}(.*?)\{% endfilter %\}",
+            lambda m: yaml_str(
+                re.sub(r"\{\{.*?\}\}", lambda _: SPECIAL, m.group(1))
+            ),
+            text,
+        )
+        return re.sub(
+            r"\{\{\s*[^}]+\|\s*yaml_str\s*\}\}", lambda _: yaml_str(SPECIAL), text
+        )
 
     def test_filesystem_settings_round_trip(self):
         yaml_str = _load_yaml_str()
         text = (BLUEPRINT_DIR / "filesystem_config.yaml.j2").read_text()
         text = text.split("{% load yaml_extras %}")[1]
         text = text.replace("{{ storage_id }}", "mount_num_1")
-        text = re.sub(r"{{ \w+ \| yaml_str }}", lambda _: yaml_str(SPECIAL), text)
+        text = self._subst_yaml_str(text, yaml_str)
         (module,) = yaml.safe_load(text)
         self.assertEqual(module["id"], "mount_num_1")
         self.assertEqual(
@@ -285,11 +350,163 @@ class BlueprintTemplateTests(unittest.TestCase):
             ),
         )
 
+    def test_artifact_registry_settings_round_trip(self):
+        yaml_str = _load_yaml_str()
+        expected = SPECIAL.replace("$(", "\\$(")
+        text = (BLUEPRINT_DIR / "artifact_registry_config.yaml.j2").read_text()
+        text = text.split("{% load yaml_extras %}")[1]
+        text = text.replace('{% if repo_mode == "REMOTE_REPOSITORY" %}', "")
+        text = text.replace(
+            "{% if use_public_repository == True %}repo_public_repository: DOCKER_HUB{% else %}",
+            "",
+        )
+        text = text.replace("{% if use_upstream_credentials == True %}", "")
+        text = text.replace("{% endif %}", "")
+        text = text.replace("{{ registry_id }}", "ar_1")
+        text = text.replace("{{ use_upstream_credentials }}", "true")
+        text = self._subst_yaml_str(text, yaml_str)
+        (module,) = yaml.safe_load(text)
+        self.assertEqual(module["id"], "ar_1")
+        self.assertEqual(
+            module["settings"],
+            {
+                "repo_mode": expected,
+                "format": expected,
+                "use_upstream_credentials": True,
+                "repo_mirror_url": expected,
+                "repo_username": expected,
+                "repo_password": expected,
+            },
+        )
+
+    def test_cloudsql_settings_round_trip(self):
+        yaml_str = _load_yaml_str()
+        expected = SPECIAL.replace("$(", "\\$(")
+        text = (BLUEPRINT_DIR / "cloudsql_config.yaml.j2").read_text()
+        text = text.split("{% load yaml_extras %}")[1]
+        text = self._subst_yaml_str(text, yaml_str)
+        (module,) = yaml.safe_load(text)
+        self.assertEqual(
+            module["settings"]["sql_instance_name"], f"sql-{expected}"
+        )
+
+    def test_cluster_config_round_trip(self):
+        yaml_str = _load_yaml_str()
+        expected = SPECIAL.replace("$(", "\\$(")
+        text = (BLUEPRINT_DIR / "cluster_config.yaml.j2").read_text()
+        text = text.split("{% load yaml_extras %}")[1]
+        text = text.replace("{% if artifact_registry_yaml %}", "")
+        text = text.replace("{% endif %}", "")
+        text = self._subst_yaml_str(text, yaml_str)
+        for token, value in (
+            ("{{ state_bucket }}", "state-bkt"),
+            ("{{ state_prefix }}", "clusters/1"),
+            ("{{ cluster.use_bigquery }}", "false"),
+            ("{{ artifact_registry_yaml | safe }}", ""),
+            ("{{ filesystems_yaml | safe }}", ""),
+            ("{{ controller_sa }}", "ctrl-sa"),
+            ("{{ login_sa }}", "login-sa"),
+            ("{{ partitions_yaml | safe }}", ""),
+            ("{{ cloudsql_yaml | safe }}", ""),
+            ("{{ cluster.enable_slurm_auth | lower }}", "true"),
+            ("{{ cluster.controller_disk_size }}", "100"),
+            ("{{ controller_image_yaml | safe }}", ""),
+            ("{{ startup_bucket }}", "startup-bkt"),
+            ("{{ cluster.id }}", "1"),
+            ("{{ controller_uses | safe }}", ""),
+            ("{{ cluster.num_login_nodes }}", "1"),
+            ("{{ cluster.login_node_disk_size }}", "100"),
+            ("{{ login_image_yaml | safe }}", ""),
+        ):
+            text = text.replace(token, value)
+        doc = yaml.safe_load(text)
+        self.assertEqual(doc["blueprint_name"], expected)
+        self.assertEqual(doc["vars"]["project_id"], expected)
+        self.assertEqual(doc["vars"]["deployment_name"], expected)
+        self.assertEqual(doc["vars"]["region"], expected)
+        self.assertEqual(doc["vars"]["zone"], expected)
+        self.assertEqual(doc["vars"]["labels"]["created_by"], expected)
+        modules = {m["id"]: m for m in doc["deployment_groups"][0]["modules"]}
+        self.assertEqual(modules["hpc_network"]["settings"]["network_name"], expected)
+        self.assertEqual(modules["hpc_network"]["settings"]["subnetwork_name"], expected)
+        self.assertEqual(modules["slurm_controller"]["settings"]["machine_type"], expected)
+        self.assertEqual(modules["slurm_controller"]["settings"]["disk_type"], expected)
+        self.assertEqual(
+            modules["slurm_login"]["settings"]["subnetwork_self_link"],
+            f"projects/{expected}/regions/{expected}/subnetworks/{expected}",
+        )
+        self.assertEqual(modules["slurm_login"]["settings"]["machine_type"], expected)
+        self.assertEqual(modules["slurm_login"]["settings"]["disk_type"], expected)
+
+    def test_partition_config_round_trip(self):
+        yaml_str = _load_yaml_str()
+        expected = SPECIAL.replace("$(", "\\$(")
+        text = (BLUEPRINT_DIR / "partition_config.yaml.j2").read_text()
+        text = text.split("{% load yaml_extras %}")[1]
+        text = text.replace(
+            "{% if part.enable_tier1_networking %}tier_1_enabled{% else %}platform_default{% endif %}",
+            "tier_1_enabled",
+        )
+        text = text.replace(
+            '{% if part.image.source_image_family != "Imported" %}image-{% endif %}',
+            "image-",
+        )
+        text = re.sub(
+            r"\{% else %\}\n\s+family: aci-cpu-rocky-linux-9-slurm-2605-amd64\n\s+project: advanced-compute-images\n",
+            "",
+            text,
+        )
+        text = self._subst_yaml_str(text, yaml_str)
+        text = re.sub(r"\{%\s*(?:if|for|endif|endfor)[^%]*%\}", "", text)
+        for token, value in (
+            ("{{ part_id }}", "part_1"),
+            ("{{ part.exclusive }}", "false"),
+            ("{{ uses_str }}", "  - hpc_network"),
+            ("{{ part.enable_placement }}", "false"),
+            ("{{ part.dynamic_node_count }}", "2"),
+            ("{{ part.static_node_count }}", "0"),
+            ("{{ part.boot_disk_size }}", "50"),
+            ("{{ disk_index }}", "0"),
+            ("{{ part.additional_disk_size }}", "100"),
+            ("{{ part.additional_disk_auto_delete }}", "true"),
+            ("{{ part.GPU_per_node }}", "1"),
+            ("{{ startup_bucket }}", "startup-bkt"),
+            ("{{ cluster.id }}", "1"),
+        ):
+            text = text.replace(token, value)
+        part_mod, nodeset_mod = yaml.safe_load(text)
+        self.assertEqual(part_mod["settings"]["partition_name"], expected)
+        settings = nodeset_mod["settings"]
+        self.assertEqual(
+            settings["subnetwork_self_link"],
+            f"projects/{expected}/regions/{expected}/subnetworks/{expected}",
+        )
+        self.assertEqual(
+            settings["reservation_name"],
+            f"projects/{expected}/reservations/{expected}",
+        )
+        self.assertEqual(
+            settings["instance_image"],
+            {"family": f"image-{expected}", "project": expected},
+        )
+        self.assertEqual(settings["machine_type"], expected)
+        self.assertEqual(settings["disk_type"], expected)
+        self.assertEqual(settings["additional_disks"][0]["disk_type"], expected)
+        self.assertEqual(settings["guest_accelerator"][0]["type"], expected)
+
 
 class VpcTerraformFilesTests(unittest.TestCase):
     """Network files hold the stored values and nothing else."""
 
-    def _create(self, base, **attrs):
+    def _create(
+        self,
+        base,
+        *,
+        cloud_region="us-central1",
+        project_id="my-project",
+        run_terraform=None,
+        **attrs,
+    ):
         source = base / "infrastructure_files" / "vpc_tf" / "GCP"
         source.mkdir(parents=True)
         (source / "main.tf").touch()
@@ -297,10 +514,10 @@ class VpcTerraformFilesTests(unittest.TestCase):
         vpc = types.SimpleNamespace(
             id=4,
             cloud_provider="GCP",
-            cloud_region="us-central1",
+            cloud_region=cloud_region,
             cloud_zone=None,
             cloud_credential=types.SimpleNamespace(
-                detail=json.dumps({"project_id": "my-project"})
+                detail=json.dumps({"project_id": project_id})
             ),
             **attrs,
         )
@@ -309,18 +526,27 @@ class VpcTerraformFilesTests(unittest.TestCase):
             load_config=lambda: config,
             terraform_state_prefix=mock.DEFAULT,
             write_backend_tf=mock.DEFAULT,
-            run_terraform=mock.DEFAULT,
+            run_terraform=run_terraform if run_terraform is not None else mock.DEFAULT,
         ):
             _load_vpc().create_vpc(vpc)
 
     def test_tfvars_are_json(self):
+        cloud_region = 'us-central1"\n${var.x}'
+        project_id = 'my-project"\n${var.y}'
         with tempfile.TemporaryDirectory() as tmp:
-            self._create(Path(tmp), is_managed=True, cloud_id=None)
+            self._create(
+                Path(tmp),
+                cloud_region=cloud_region,
+                project_id=project_id,
+                is_managed=True,
+                cloud_id=None,
+            )
             target = Path(tmp) / "vpcs" / "vpc_4"
             self.assertEqual(
                 json.loads((target / "terraform.tfvars.json").read_text()),
-                {"region": "us-central1", "zone": None, "project": "my-project"},
+                {"region": cloud_region, "zone": None, "project": project_id},
             )
+            self.assertFalse((target / "terraform.tfvars").exists())
             self.assertFalse((target / "vpc.tf").exists())
 
     def test_imported_network_name_is_quoted(self):
@@ -333,11 +559,18 @@ class VpcTerraformFilesTests(unittest.TestCase):
         for cloud_id in ('a"\n}', "${var.region}", "", None):
             with self.subTest(cloud_id=cloud_id):
                 with tempfile.TemporaryDirectory() as tmp:
-                    with self.assertRaises(ValueError):
-                        self._create(Path(tmp), is_managed=False, cloud_id=cloud_id)
-                    self.assertFalse(
-                        (Path(tmp) / "vpcs" / "vpc_4" / "vpc.tf").exists()
-                    )
+                    run_terraform = mock.Mock()
+                    with self.assertRaisesRegex(
+                        ValueError, "Invalid VPC network name"
+                    ):
+                        self._create(
+                            Path(tmp),
+                            is_managed=False,
+                            cloud_id=cloud_id,
+                            run_terraform=run_terraform,
+                        )
+                    run_terraform.assert_not_called()
+                    self.assertFalse((Path(tmp) / "vpcs" / "vpc_4").exists())
 
 
 if __name__ == "__main__":

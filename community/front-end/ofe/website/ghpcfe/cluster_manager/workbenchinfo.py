@@ -285,7 +285,7 @@ EOF
                     )
                     quoted_mount_path = shlex.quote(mp.mount_path)
                     quoted_link_name = shlex.quote(link_name)
-                    f.write(f"mkdir -p {quoted_mount_path}\n")
+                    f.write(f"mkdir -p -- {quoted_mount_path}\n")
                     f.write(
                         "mount "
                         + shlex.quote(
@@ -293,8 +293,10 @@ EOF
                         )
                         + f" {quoted_mount_path}\n"
                     )
-                    f.write(f"chmod 1777 {quoted_mount_path}\n")
-                    f.write(f"ln -sfn {quoted_mount_path} {quoted_link_name}\n")
+                    f.write(f"chmod 1777 -- {quoted_mount_path}\n")
+                    f.write(
+                        f"ln -sfn -- {quoted_mount_path} {quoted_link_name}\n"
+                    )
                     warning_line = (
                         f"{mp.export.filesystem.hostname_or_ip}:{mp.export.export_name}"
                         f" is mounted at {mp.mount_path}"

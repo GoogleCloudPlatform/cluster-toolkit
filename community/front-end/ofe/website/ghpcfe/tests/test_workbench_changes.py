@@ -160,9 +160,13 @@ def test_startup_script_uses_sticky_bit_for_mount_points(tmp_path):
     script = _render_startup_script(
         tmp_path, None, mount_points=[mp, mp_spaces, mp_meta]
     )
-    assert "chmod 1777 /data/shared" in script
-    assert "chmod 1777 '/data/my shared dir'" in script
-    assert "mkdir -p '/data/my shared dir'" in script
+    assert "chmod 1777 -- /data/shared" in script
+    assert "chmod 1777 -- '/data/my shared dir'" in script
+    assert "mkdir -p -- '/data/my shared dir'" in script
+    assert (
+        "ln -sfn -- '/data/my shared dir' '/home/jupyter/data_my shared dir'"
+        in script
+    )
     assert "mount '10.0.0.2:/export two' '/data/my shared dir'" in script
     assert (
         "printf '%s\\n' '10.0.0.2:/export is mounted at /data/shared' "
