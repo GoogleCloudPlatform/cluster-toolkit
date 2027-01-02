@@ -899,6 +899,31 @@ Any pre-existing `C2Callback` rows left in the database are migrated with empty
 callback metadata; delayed replies matching those rows are logged and skipped
 without interrupting the service.
 
+### Moving registry passwords to Secret Manager on an existing deployment
+
+Earlier TKFE releases kept the upstream password of a container registry in the
+database. TKFE now keeps it in Secret Manager and moves the password of an
+existing cluster the next time that cluster is reconfigured. Registries that
+were already removed, or whose cluster was destroyed, need one manual step:
+
+1. Stop the web application and update `/opt/gcluster/cluster-toolkit` as in the
+   previous section. Then rebuild the Cluster Toolkit, which contains the
+   updated `artifact-registry` module, clear the unused passwords, and start the
+   web application again:
+
+   ```shell
+   sudo -u gcluster bash -c '
+     export PATH=$PATH:/usr/local/go/bin &&
+     make -B -C /opt/gcluster/cluster-toolkit ghpc &&
+     cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
+     /opt/gcluster/django-env/bin/python3 manage.py shell -c "from ghpcfe.models import ContainerRegistry as R; R.objects.filter(status=\"d\").update(repo_password=\"\")"
+   '
+   sudo supervisorctl start 'gcluster-uvicorn-background:*'
+   ```
+
+2. Reconfigure (via **Edit Cluster**) each running cluster that has a registry
+   with upstream credentials.
+
 ### Reverting to an older TKFE release
 
 A TKFE release from before state was held in Cloud Storage expects state on
