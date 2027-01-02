@@ -25,6 +25,11 @@ import archspec.cpu
 import google.cloud.exceptions
 import googleapiclient.discovery
 from google.api_core.exceptions import Aborted, Conflict, PreconditionFailed
+try:
+    from google.api_core.exceptions import NotFound
+except ImportError:
+    class NotFound(Exception):
+        """Fallback when google.api_core.exceptions is partially stubbed."""
 from google.cloud import storage as gcs
 import google.cloud.secretmanager as secretmanager
 from google.cloud.billing_v1.services import cloud_catalog
@@ -1010,31 +1015,75 @@ def get_registry_secret_name(registry):
 
 
 def store_registry_password(registry):
-    """Move registry.repo_password to Secret Manager; the caller saves the row."""
+    """Move registry.repo_password to Secret Manager; the caller saves the row.
+
+    Returns (created_secret, version_name) so callers can roll back on error.
+    """
     client = _registry_secret_client(registry)
+    previous_secret_id = registry.secret_id
     if not get_registry_secret_name(registry):
         registry.secret_id = f"{_REGISTRY_SECRET_PREFIX}{uuid.uuid4().hex}"
+    secret_name = get_registry_secret_name(registry)
+    created_secret = False
     try:
         client.create_secret(
             parent=f"projects/{registry.get_project_id()}",
             secret_id=registry.secret_id,
             secret={"replication": {"automatic": {}}},
         )
+        created_secret = True
     except Conflict:
         pass  # The secret exists; the new password becomes its latest version.
-    client.add_secret_version(
-        parent=get_registry_secret_name(registry),
-        payload={"data": registry.repo_password.encode("utf-8")},
-    )
+    except Exception:
+        registry.secret_id = previous_secret_id
+        raise
+    try:
+        version = client.add_secret_version(
+            parent=secret_name,
+            payload={"data": registry.repo_password.encode("utf-8")},
+        )
+    except Exception:
+        if created_secret:
+            try:
+                client.delete_secret(name=secret_name)
+            except Exception as cleanup_err:  # pylint: disable=broad-except
+                logger.warning(
+                    "Could not delete empty secret %s: %s",
+                    secret_name,
+                    cleanup_err,
+                )
+        registry.secret_id = previous_secret_id
+        raise
     registry.repo_password = ""
+    return created_secret, getattr(version, "name", None)
+
+
+def destroy_registry_secret_version(registry, version_name):
+    """Best-effort destruction of a secret version from store_registry_password()."""
+    if not version_name:
+        return
+    try:
+        _registry_secret_client(registry).destroy_secret_version(
+            name=version_name
+        )
+    except NotFound:
+        pass
+    except Exception as err:  # pylint: disable=broad-except
+        logger.warning(
+            "Could not destroy secret version %s: %s", version_name, err
+        )
 
 
 def delete_registry_secret(registry):
     """Best-effort removal of the secret made by store_registry_password()."""
     secret_name = get_registry_secret_name(registry)
     if not secret_name:
-        return
+        return True
     try:
         _registry_secret_client(registry).delete_secret(name=secret_name)
+        return True
+    except NotFound:
+        return True
     except Exception as err:  # pylint: disable=broad-except
         logger.warning("Could not delete secret %s: %s", secret_name, err)
+        return False

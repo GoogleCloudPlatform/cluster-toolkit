@@ -907,8 +907,8 @@ database. TKFE now keeps it in Secret Manager. To move the existing passwords:
 1. Stop the web application and update `/opt/gcluster/cluster-toolkit` as in the
    previous section. Then rebuild the Cluster Toolkit, which contains the
    updated `artifact-registry` module, and move the passwords. The script clears
-   the passwords of removed registries, and prints the project and the new
-   secret of each other registry:
+   the passwords of removed registries and stores active registry passwords in
+   Secret Manager:
 
    ```shell
    sudo -u gcluster bash -c '
@@ -923,30 +923,21 @@ database. TKFE now keeps it in Secret Manager. To move the existing passwords:
    for registry in ContainerRegistry.objects.filter(repo_password__gt=""):
        store_registry_password(registry)
        registry.save()
-       print(registry.get_project_id(), registry.secret_id)
    EOF
    ```
 
-2. Give the Artifact Registry service agent access to each new secret.
-   Otherwise the next step fails to update the repository after the old secret
-   is deleted, and images that are not cached cannot be pulled.
-
-   ```shell
-   gcloud secrets add-iam-policy-binding <secret> --project=<project> \
-     --member=serviceAccount:service-<project number>@gcp-sa-artifactregistry.iam.gserviceaccount.com \
-     --role=roles/secretmanager.secretAccessor
-   ```
-
-3. Start the web application and reconfigure (via **Edit Cluster**) each running
-   cluster that has a registry with upstream credentials:
+2. Start the web application and reconfigure (via **Edit Cluster**) each running
+   cluster that has a registry with upstream credentials. The updated module
+   grants the Artifact Registry service agent `roles/secretmanager.secretAccessor`
+   on the new secret before updating the repository:
 
    ```shell
    sudo supervisorctl start 'gcluster-uvicorn-background:*'
    ```
 
-4. Change the password at the upstream registry and enter the new one via
-   **Edit Cluster**, because older blueprint files, Terraform state versions and
-   backups can still hold the old password.
+3. Optionally rotate the password at the upstream registry and enter the new
+   one via **Edit Cluster**, because older blueprint files, Terraform state
+   versions, and backups can still hold the previous password.
 
 ### Reverting to an older TKFE release
 

@@ -1390,8 +1390,16 @@ class ContainerRegistryForm(forms.ModelForm):
                         "repo_username is required when using upstream credentials."
                     )
 
+            has_managed_secret = bool(
+                self.instance
+                and cloud_info.get_registry_secret_name(self.instance)
+            )
             # Allow repo_password to exist in cleaned_data even if not saved to the model
-            if cleaned_data.get("use_upstream_credentials") and not cleaned_data.get("repo_password"):
+            if (
+                cleaned_data.get("use_upstream_credentials")
+                and not cleaned_data.get("repo_password")
+                and not has_managed_secret
+            ):
                 self.add_error("repo_password", "Password is required when using upstream credentials.")
                 raise ValidationError(
                         "repo_password is required when using upstream credentials."

@@ -248,11 +248,27 @@ class ClusterInfo:
         for registry in registries:
             registry.status = "i"
             registry.cloud_state = "nm"
-            if registry.repo_password:
+            needs_secret = (
+                registry.repo_mode == "REMOTE_REPOSITORY"
+                and registry.use_upstream_credentials
+            )
+            if needs_secret and registry.repo_password:
                 # Row saved before passwords were kept in Secret Manager.
                 cloud_info.store_registry_password(registry)
+            elif registry.repo_password:
+                registry.repo_password = ""
             registry.save(update_fields=["status", "secret_id", "repo_password"])
-            secret_name = cloud_info.get_registry_secret_name(registry)
+            secret_name = (
+                cloud_info.get_registry_secret_name(registry)
+                if needs_secret
+                else None
+            )
+            if needs_secret and not secret_name:
+                raise ValueError(
+                    f"Cluster {self.cluster.id}: registry {registry.id} has "
+                    "upstream credentials enabled without a managed Secret "
+                    "Manager secret. Re-enter the registry password via Edit Cluster."
+                )
 
             context = {
                 "registry_id": f"registry_{registry.id}",
@@ -796,6 +812,21 @@ class ClusterInfo:
             # Extract and save Artifact Registry repository and secret information (if any)
             self.extract_and_update_registry_info(state)
 
+            # Remove OFE-managed secrets no longer referenced after apply.
+            for registry in ContainerRegistry.objects.filter(cluster=self.cluster):
+                if (
+                    not getattr(self.cluster, "use_containers", False)
+                    or registry.status == "d"
+                    or registry.repo_mode != "REMOTE_REPOSITORY"
+                    or not registry.use_upstream_credentials
+                ):
+                    if (
+                        cloud_info.get_registry_secret_name(registry)
+                        and cloud_info.delete_registry_secret(registry)
+                    ):
+                        registry.secret_id = ""
+                        registry.save(update_fields=["secret_id"])
+
             # Apply Perms to the service accounts
             try:
                 service_accounts = self._get_service_accounts(state)
@@ -900,10 +931,13 @@ class ClusterInfo:
             registries = ContainerRegistry.objects.filter(cluster=self.cluster)
             registry_count = 0
             for registry in registries:
-                cloud_info.delete_registry_secret(registry)
+                if cloud_info.delete_registry_secret(registry):
+                    registry.secret_id = ""
                 registry.status = "d"
                 registry.repo_password = ""
-                registry.save(update_fields=["status", "repo_password"])
+                registry.save(
+                    update_fields=["status", "secret_id", "repo_password"]
+                )
                 registry_count += 1
 
             controller_sa = (

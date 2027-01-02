@@ -338,7 +338,9 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         return self.region_info
 
     def get_container_registry_formset(self, **kwargs):
-        existing_registries = ContainerRegistry.objects.filter(cluster=self.object)
+        existing_registries = ContainerRegistry.objects.filter(
+            cluster=self.object
+        ).exclude(status="d")
 
         if not existing_registries.exists():
             # Create a default registry if needed
@@ -359,7 +361,11 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         if self.request.POST:
             kwargs["data"] = self.request.POST
 
-        return ContainerRegistryFormSet(instance=self.object, **kwargs)
+        return ContainerRegistryFormSet(
+            instance=self.object,
+            queryset=existing_registries,
+            **kwargs,
+        )
 
     @staticmethod
     def _save_registries(formset):
@@ -367,15 +373,33 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         registries = formset.save(commit=False)
         for registry in formset.deleted_objects:
             registry.delete()
-        for registry in registries:
-            if registry.repo_password:
-                try:
-                    cloud_info.store_registry_password(registry)
-                except Exception as err:
-                    raise ValidationError(
-                        f"Could not store the registry password: {err}"
-                    ) from err
-            registry.save()
+        stored = []
+        try:
+            for registry in registries:
+                if registry.repo_password:
+                    try:
+                        created, version_name = (
+                            cloud_info.store_registry_password(registry)
+                        )
+                    except Exception as err:
+                        raise ValidationError(
+                            f"Could not store the registry password: {err}. "
+                            "Ensure the Secret Manager API "
+                            "(secretmanager.googleapis.com) is enabled on the "
+                            "target project and the credential's service account "
+                            "has roles/secretmanager.admin."
+                        ) from err
+                    stored.append((registry, created, version_name))
+                registry.save()
+        except Exception:
+            for registry, created, version_name in reversed(stored):
+                if created:
+                    cloud_info.delete_registry_secret(registry)
+                else:
+                    cloud_info.destroy_registry_secret_version(
+                        registry, version_name
+                    )
+            raise
 
     def get_context_data(self, **kwargs):
         """Perform extra query to populate instance types data"""
@@ -795,6 +819,15 @@ class ClusterDeleteView(ClusterAdminRequiredMixin, DeleteView):
         context = super().get_context_data(**kwargs)
         context["navtab"] = "cluster"
         return context
+
+    def form_valid(self, form):
+        registries = list(
+            ContainerRegistry.objects.filter(cluster=self.object)
+        )
+        response = super().form_valid(form)
+        for registry in registries:
+            cloud_info.delete_registry_secret(registry)
+        return response
 
     def get_success_url(self):
         cluster = Cluster.objects.get(pk=self.kwargs["pk"])
