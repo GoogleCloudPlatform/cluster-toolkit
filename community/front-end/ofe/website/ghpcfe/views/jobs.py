@@ -557,7 +557,7 @@ class JobViewSet(viewsets.ReadOnlyModelViewSet):
 # Other supporting views
 
 
-class BackendJobRun(LoginRequiredMixin, generic.View):
+class BackendJobRun:
     """Push job info to c2daemon on the cluster.
 
     Has no URL route: JobCreateView2 and JobRerunView check the user's quota,
