@@ -521,6 +521,76 @@ func (s *zeroSuite) TestOutputNamesByGroup(c *C) {
 	}
 }
 
+func (s *zeroSuite) TestPopulateOutputs_Sensitive(c *C) {
+	b := tMod("src")
+	b.i.Outputs = []modulereader.OutputInfo{
+		{Name: "secret_short", Sensitive: true},
+		{Name: "secret_map", Sensitive: true},
+		{Name: "secret_igc", Sensitive: true},
+		{Name: "plain_marked", Sensitive: false},
+		{Name: "plain_default", Sensitive: false},
+	}
+	src := b.build()
+	src.Outputs = []modulereader.OutputInfo{
+		{Name: "secret_short"},
+		{Name: "secret_map", Description: "custom desc", Sensitive: false},
+		{Name: "secret_igc"},
+		{Name: "plain_marked", Sensitive: true},
+		{Name: "plain_default"},
+	}
+	dst := tMod("dst").inputs("in").set("in", ModuleRef("src", "secret_igc")).build()
+	bp := Blueprint{
+		BlueprintName: "tree",
+		Vars:          NewDict(map[string]cty.Value{"deployment_name": cty.StringVal("d")}),
+		Groups: []Group{
+			{Name: "g0", Modules: []Module{src}},
+			{Name: "g1", Modules: []Module{dst}},
+		},
+	}
+	c.Assert(bp.Expand(), IsNil)
+	c.Check(bp.Groups[0].Modules[0].Outputs, DeepEquals, []modulereader.OutputInfo{
+		{Name: "secret_short", Sensitive: true},
+		{Name: "secret_map", Description: "custom desc", Sensitive: true},
+		{Name: "secret_igc", Sensitive: true},
+		{Name: "plain_marked", Sensitive: true},
+		{Name: "plain_default", Sensitive: false},
+	})
+
+	// End-to-end GetModuleInfo -> getHCLInfo -> Expand path with the real
+	// service-account module.
+	origFS := sourcereader.ModuleFS
+	sourcereader.ModuleFS = os.DirFS("../..").(sourcereader.BaseFS)
+	defer func() { sourcereader.ModuleFS = origFS }()
+
+	bpReal := Blueprint{
+		BlueprintName: "tree",
+		Vars: NewDict(map[string]cty.Value{
+			"deployment_name": cty.StringVal("testdep"),
+			"project_id":      cty.StringVal("test-project"),
+		}),
+		Groups: []Group{{
+			Name: "g0",
+			Modules: []Module{{
+				ID:     "sa",
+				Source: "modules/project/service-account",
+				Settings: NewDict(map[string]cty.Value{
+					"name":          cty.StringVal("worker"),
+					"project_roles": cty.ListValEmpty(cty.String),
+				}),
+				Outputs: []modulereader.OutputInfo{
+					{Name: "key"},
+					{Name: "service_account_email"},
+				},
+			}},
+		}},
+	}
+	c.Assert(bpReal.Expand(), IsNil)
+	c.Check(bpReal.Groups[0].Modules[0].Outputs, DeepEquals, []modulereader.OutputInfo{
+		{Name: "key", Sensitive: true},
+		{Name: "service_account_email", Sensitive: false},
+	})
+}
+
 func (s *zeroSuite) TestExpandGlobalLabels(c *C) {
 	{ // AddCreatorLabel false
 		bp := Blueprint{

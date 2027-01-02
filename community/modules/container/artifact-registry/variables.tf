@@ -48,6 +48,7 @@ variable "repo_password" {
   description = "Optional password/API key. If null, one will be randomly generated."
   type        = string
   default     = null
+  sensitive   = true
 }
 
 variable "repository_kms_key_name" {

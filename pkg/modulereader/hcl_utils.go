@@ -122,6 +122,7 @@ func getHCLInfo(source string) (ModuleInfo, error) {
 		oInfo := OutputInfo{
 			Name:        v.Name,
 			Description: v.Description,
+			Sensitive:   v.Sensitive,
 		}
 		outs = append(outs, oInfo)
 	}
