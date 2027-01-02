@@ -197,6 +197,7 @@ terraform apply
 | ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.12.2 |
 | <a name="requirement_google"></a> [google](#requirement\_google) | >= 4.42 |
+| <a name="requirement_google-beta"></a> [google-beta](#requirement\_google-beta) | >= 5.39.0 |
 | <a name="requirement_random"></a> [random](#requirement\_random) | ~> 3.0 |
 
 ## Providers
@@ -204,6 +205,7 @@ terraform apply
 | Name | Version |
 | ---- | ------- |
 | <a name="provider_google"></a> [google](#provider\_google) | >= 4.42 |
+| <a name="provider_google-beta"></a> [google-beta](#provider\_google-beta) | >= 5.39.0 |
 | <a name="provider_random"></a> [random](#provider\_random) | ~> 3.0 |
 | <a name="provider_terraform"></a> [terraform](#provider\_terraform) | n/a |
 
@@ -215,8 +217,10 @@ No modules.
 
 | Name | Type |
 | ---- | ---- |
+| [google-beta_google_project_service_identity.artifact_registry](https://registry.terraform.io/providers/hashicorp/google-beta/latest/docs/resources/google_project_service_identity) | resource |
 | [google_artifact_registry_repository.artifact_registry](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/artifact_registry_repository) | resource |
 | [google_secret_manager_secret.repo_password_secret](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
+| [google_secret_manager_secret_iam_member.artifact_registry_secret_accessor](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret_iam_member) | resource |
 | [google_secret_manager_secret_version.repo_password_secret_version](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret_version) | resource |
 | [random_id.resource_name_suffix](https://registry.terraform.io/providers/hashicorp/random/latest/docs/resources/id) | resource |
 | [random_password.repo_password](https://registry.terraform.io/providers/hashicorp/random/latest/docs/resources/password) | resource |
@@ -228,12 +232,14 @@ No modules.
 | ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_deployment_name"></a> [deployment\_name](#input\_deployment\_name) | The name of the current deployment. | `string` | n/a | yes |
 | <a name="input_format"></a> [format](#input\_format) | Artifact Registry format (e.g., DOCKER). | `string` | `"DOCKER"` | no |
+| <a name="input_grant_secret_accessor_iam"></a> [grant\_secret\_accessor\_iam](#input\_grant\_secret\_accessor\_iam) | When true and use\_upstream\_credentials is true, grant<br/>roles/secretmanager.secretAccessor on the upstream credential secret to the<br/>Artifact Registry service agent before creating or updating the repository. | `bool` | `false` | no |
 | <a name="input_labels"></a> [labels](#input\_labels) | Labels to add to the artifact registry. Key-value pairs. | `map(string)` | `{}` | no |
 | <a name="input_project_id"></a> [project\_id](#input\_project\_id) | Project ID where the artifact registry and secret are created. | `string` | n/a | yes |
 | <a name="input_region"></a> [region](#input\_region) | Region for the artifact registry. | `string` | n/a | yes |
 | <a name="input_repo_mirror_url"></a> [repo\_mirror\_url](#input\_repo\_mirror\_url) | For REMOTE\_REPOSITORY, URL for a custom or common mirror. | `string` | `null` | no |
 | <a name="input_repo_mode"></a> [repo\_mode](#input\_repo\_mode) | Artifact Registry mode (STANDARD\_REPOSITORY, REMOTE\_REPOSITORY, etc.). | `string` | `"STANDARD_REPOSITORY"` | no |
-| <a name="input_repo_password"></a> [repo\_password](#input\_repo\_password) | Optional password/API key. If null, one will be randomly generated. | `string` | `null` | no |
+| <a name="input_repo_password"></a> [repo\_password](#input\_repo\_password) | Optional password/API key. Used only when repo\_password\_secret\_version is null; if both are null and use\_upstream\_credentials is true, a random password is generated. | `string` | `null` | no |
+| <a name="input_repo_password_secret_version"></a> [repo\_password\_secret\_version](#input\_repo\_password\_secret\_version) | Existing Secret Manager secret version holding the password/API key<br/>(projects/<project>/secrets/<secret>/versions/<version>). If set, it is<br/>used instead of repo\_password and no secret is created. The Artifact<br/>Registry service agent<br/>(service-<project\_number>@gcp-sa-artifactregistry.iam.gserviceaccount.com)<br/>must hold roles/secretmanager.secretAccessor on the secret unless<br/>grant\_secret\_accessor\_iam is enabled. | `string` | `null` | no |
 | <a name="input_repo_public_repository"></a> [repo\_public\_repository](#input\_repo\_public\_repository) | For REMOTE\_REPOSITORY, name of a known public repo as per the Terraform module<br/>(e.g., DOCKER\_HUB) or null for custom repo. | `string` | `null` | no |
 | <a name="input_repo_username"></a> [repo\_username](#input\_repo\_username) | Username for external repository. | `string` | `null` | no |
 | <a name="input_repository_base"></a> [repository\_base](#input\_repository\_base) | For APT/YUM public repos, repository\_base (e.g., 'DEBIAN', 'UBUNTU'). | `string` | `null` | no |

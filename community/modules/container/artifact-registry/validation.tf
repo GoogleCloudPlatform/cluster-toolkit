@@ -16,10 +16,10 @@ resource "terraform_data" "input_validation" {
   lifecycle {
     precondition {
       condition = (
-        var.repo_password == null ||
+        (var.repo_password == null && var.repo_password_secret_version == null) ||
         (var.use_upstream_credentials && var.repo_mode == "REMOTE_REPOSITORY")
       )
-      error_message = "repo_password may be set only when repo_mode=REMOTE_REPOSITORY and use_upstream_credentials=true."
+      error_message = "repo_password and repo_password_secret_version may be set only when repo_mode=REMOTE_REPOSITORY and use_upstream_credentials=true."
     }
 
     precondition {

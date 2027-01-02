@@ -282,5 +282,6 @@ service account created within it, as covered above), needs the following APIs:
  Cloud OS Login API
  Cloud Filestore API
  Cloud Billing API
+ Secret Manager API
  Vertex AI API
 ```

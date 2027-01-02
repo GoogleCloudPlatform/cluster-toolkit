@@ -17,13 +17,19 @@
 import json
 import logging
 import time
+import uuid
 from collections import defaultdict
 from functools import lru_cache
 
 import archspec.cpu
 import google.cloud.exceptions
 import googleapiclient.discovery
-from google.api_core.exceptions import Aborted, Conflict, PreconditionFailed
+from google.api_core.exceptions import (
+    Aborted,
+    Conflict,
+    NotFound,
+    PreconditionFailed,
+)
 from google.cloud import storage as gcs
 import google.cloud.secretmanager as secretmanager
 from google.cloud.billing_v1.services import cloud_catalog
@@ -988,3 +994,96 @@ def get_secret_value(credentials_json, project_id, secret_name):
     secret_value = response.payload.data.decode("UTF-8")
 
     return secret_value
+
+
+# Distinguishes secrets created here from the "<repository>-secret" ones that
+# Terraform created, and still removes, for older clusters.
+_REGISTRY_SECRET_PREFIX = "ofe-reg-"
+
+
+def _registry_secret_client(registry):
+    creds_info = json.loads(registry.cluster.cloud_credential.detail)
+    creds = service_account.Credentials.from_service_account_info(creds_info)
+    return secretmanager.SecretManagerServiceClient(credentials=creds)
+
+
+def get_registry_secret_name(registry):
+    """Return the resource name of the registry's password secret, or None."""
+    if (registry.secret_id or "").startswith(_REGISTRY_SECRET_PREFIX):
+        return f"projects/{registry.get_project_id()}/secrets/{registry.secret_id}"
+    return None
+
+
+def store_registry_password(registry):
+    """Move registry.repo_password to Secret Manager; the caller saves the row.
+
+    Returns (created_secret, version_name) so callers can roll back on error.
+    """
+    client = _registry_secret_client(registry)
+    previous_secret_id = registry.secret_id
+    if not get_registry_secret_name(registry):
+        registry.secret_id = f"{_REGISTRY_SECRET_PREFIX}{uuid.uuid4().hex}"
+    secret_name = get_registry_secret_name(registry)
+    created_secret = False
+    try:
+        client.create_secret(
+            parent=f"projects/{registry.get_project_id()}",
+            secret_id=registry.secret_id,
+            secret={"replication": {"automatic": {}}},
+        )
+        created_secret = True
+    except Conflict:
+        pass  # The secret exists; the new password becomes its latest version.
+    except Exception:
+        registry.secret_id = previous_secret_id
+        raise
+    try:
+        version = client.add_secret_version(
+            parent=secret_name,
+            payload={"data": registry.repo_password.encode("utf-8")},
+        )
+    except Exception:
+        if created_secret:
+            try:
+                client.delete_secret(name=secret_name)
+            except Exception as cleanup_err:  # pylint: disable=broad-except
+                logger.warning(
+                    "Could not delete empty secret %s: %s",
+                    secret_name,
+                    cleanup_err,
+                )
+        registry.secret_id = previous_secret_id
+        raise
+    registry.repo_password = ""
+    return created_secret, getattr(version, "name", None)
+
+
+def destroy_registry_secret_version(registry, version_name):
+    """Best-effort destruction of a secret version from store_registry_password()."""
+    if not version_name:
+        return
+    try:
+        _registry_secret_client(registry).destroy_secret_version(
+            name=version_name
+        )
+    except NotFound:
+        pass
+    except Exception as err:  # pylint: disable=broad-except
+        logger.warning(
+            "Could not destroy secret version %s: %s", version_name, err
+        )
+
+
+def delete_registry_secret(registry):
+    """Best-effort removal of the secret made by store_registry_password()."""
+    secret_name = get_registry_secret_name(registry)
+    if not secret_name:
+        return True
+    try:
+        _registry_secret_client(registry).delete_secret(name=secret_name)
+        return True
+    except NotFound:
+        return True
+    except Exception as err:  # pylint: disable=broad-except
+        logger.warning("Could not delete secret %s: %s", secret_name, err)
+        return False

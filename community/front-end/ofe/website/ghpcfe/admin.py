@@ -75,6 +75,7 @@ class UserAdmin(BaseUserAdmin):
 
 class ContainerRegistryInline(admin.TabularInline):
     model = ContainerRegistry
+    exclude = ("repo_password",)
     extra = 1
 
 

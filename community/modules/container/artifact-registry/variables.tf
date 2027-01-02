@@ -45,9 +45,39 @@ variable "labels" {
 }
 
 variable "repo_password" {
-  description = "Optional password/API key. If null, one will be randomly generated."
+  description = "Optional password/API key. Used only when repo_password_secret_version is null; if both are null and use_upstream_credentials is true, a random password is generated."
   type        = string
   default     = null
+}
+
+variable "repo_password_secret_version" {
+  description = <<-DOC
+    Existing Secret Manager secret version holding the password/API key
+    (projects/<project>/secrets/<secret>/versions/<version>). If set, it is
+    used instead of repo_password and no secret is created. The Artifact
+    Registry service agent
+    (service-<project_number>@gcp-sa-artifactregistry.iam.gserviceaccount.com)
+    must hold roles/secretmanager.secretAccessor on the secret unless
+    grant_secret_accessor_iam is enabled.
+  DOC
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.repo_password_secret_version == null ? true : can(regex("^projects/[A-Za-z0-9._:-]+/secrets/[A-Za-z0-9_-]+/versions/([0-9]+|latest)$", var.repo_password_secret_version))
+    error_message = "repo_password_secret_version must have the format projects/<project>/secrets/<secret>/versions/<version>, where <version> is a numeric version ID or 'latest'."
+  }
+}
+
+variable "grant_secret_accessor_iam" {
+  description = <<-DOC
+    When true and use_upstream_credentials is true, grant
+    roles/secretmanager.secretAccessor on the upstream credential secret to the
+    Artifact Registry service agent before creating or updating the repository.
+  DOC
+  type        = bool
+  default     = false
+  nullable    = false
 }
 
 variable "repository_kms_key_name" {

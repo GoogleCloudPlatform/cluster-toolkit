@@ -2179,6 +2179,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         api_core_exc = types.ModuleType("google.api_core.exceptions")
         api_core_exc.Aborted = _Aborted
         api_core_exc.Conflict = _Conflict
+        api_core_exc.NotFound = _NotFound
         api_core_exc.PreconditionFailed = _PreconditionFailed
         api_core_pkg = types.ModuleType("google.api_core")
         api_core_pkg.__path__ = []

@@ -338,28 +338,66 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         return self.region_info
 
     def get_container_registry_formset(self, **kwargs):
-        existing_registries = ContainerRegistry.objects.filter(cluster=self.object)
-
-        if not existing_registries.exists():
-            # Create a default registry if needed
-            default_registry = ContainerRegistry(
-                cluster=self.object,
-                # Defaults?
-            )
-            default_registry.save()
+        existing_registries = ContainerRegistry.objects.filter(
+            cluster=self.object
+        ).exclude(status="d")
 
         ContainerRegistryFormSet = inlineformset_factory(
             Cluster,
             ContainerRegistry,
             form=ContainerRegistryForm,
-            extra=0,
-            can_delete=True
+            extra=0 if existing_registries.exists() else 1,
+            can_delete=True,
         )
 
         if self.request.POST:
             kwargs["data"] = self.request.POST
 
-        return ContainerRegistryFormSet(instance=self.object, **kwargs)
+        return ContainerRegistryFormSet(
+            instance=self.object,
+            queryset=existing_registries,
+            **kwargs,
+        )
+
+    @staticmethod
+    def _save_registries(formset):
+        """Save the registries, moving new passwords to Secret Manager."""
+        registries = formset.save(commit=False)
+        for registry in formset.deleted_objects:
+            registry.delete()
+        stored = []
+        try:
+            for registry in registries:
+                needs_secret = (
+                    registry.repo_mode == "REMOTE_REPOSITORY"
+                    and registry.use_upstream_credentials
+                )
+                if needs_secret and registry.repo_password:
+                    try:
+                        created, version_name = (
+                            cloud_info.store_registry_password(registry)
+                        )
+                    except Exception as err:
+                        raise ValidationError(
+                            f"Could not store the registry password: {err}. "
+                            "Ensure the Secret Manager API "
+                            "(secretmanager.googleapis.com) is enabled on the "
+                            "target project and the credential's service account "
+                            "has roles/secretmanager.admin."
+                        ) from err
+                    stored.append((registry, created, version_name))
+                elif registry.repo_password:
+                    registry.repo_password = ""
+                registry.save()
+        except Exception:
+            for registry, created, version_name in reversed(stored):
+                if created:
+                    cloud_info.delete_registry_secret(registry)
+                else:
+                    cloud_info.destroy_registry_secret_version(
+                        registry, version_name
+                    )
+            raise
 
     def get_context_data(self, **kwargs):
         """Perform extra query to populate instance types data"""
@@ -649,14 +687,6 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                 partitions.instance = self.object
                 parts = partitions.save()
                 
-                # If containers are enabled, persist them and set project IDs
-                if container_registry_formset is not None:
-                    container_registry_formset.instance = self.object
-                    regs = container_registry_formset.save()
-                    for registry in regs:
-                        registry.project_id = self.object.project_id
-                        registry.save()
-
                 try:
                     total_nodes_requested = {}
                     for part in parts:
@@ -726,6 +756,12 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                 # Continue with saving the 'parts' if no validation errors were raised
                 parts = partitions.save()
 
+                # Last, so that the checks above cannot fail after a new
+                # password has been stored.
+                if container_registry_formset is not None:
+                    container_registry_formset.instance = self.object
+                    self._save_registries(container_registry_formset)
+
         except ValidationError as ve:
             form.add_error(None, ve)
             return self.form_invalid(form)
@@ -781,6 +817,17 @@ class ClusterDeleteView(ClusterAdminRequiredMixin, DeleteView):
         context = super().get_context_data(**kwargs)
         context["navtab"] = "cluster"
         return context
+
+    def form_valid(self, form):
+        registries = list(
+            ContainerRegistry.objects.select_related(
+                "cluster", "cluster__cloud_credential"
+            ).filter(cluster=self.object)
+        )
+        response = super().form_valid(form)
+        for registry in registries:
+            cloud_info.delete_registry_secret(registry)
+        return response
 
     def get_success_url(self):
         cluster = Cluster.objects.get(pk=self.kwargs["pk"])

@@ -248,7 +248,27 @@ class ClusterInfo:
         for registry in registries:
             registry.status = "i"
             registry.cloud_state = "nm"
-            registry.save(update_fields=["status"])
+            needs_secret = (
+                registry.repo_mode == "REMOTE_REPOSITORY"
+                and registry.use_upstream_credentials
+            )
+            if needs_secret and registry.repo_password:
+                # Row saved before passwords were kept in Secret Manager.
+                cloud_info.store_registry_password(registry)
+            elif registry.repo_password:
+                registry.repo_password = ""
+            registry.save(update_fields=["status", "secret_id", "repo_password"])
+            secret_name = (
+                cloud_info.get_registry_secret_name(registry)
+                if needs_secret
+                else None
+            )
+            if needs_secret and not secret_name:
+                raise ValueError(
+                    f"Cluster {self.cluster.id}: registry {registry.id} has "
+                    "upstream credentials enabled without a managed Secret "
+                    "Manager secret. Re-enter the registry password via Edit Cluster."
+                )
 
             context = {
                 "registry_id": f"registry_{registry.id}",
@@ -257,7 +277,9 @@ class ClusterInfo:
                 "use_public_repository": registry.use_public_repository,
                 "repo_mirror_url": registry.repo_mirror_url,
                 "repo_username": registry.repo_username,
-                "repo_password": registry.repo_password,
+                "repo_password_secret_version": (
+                    f"{secret_name}/versions/latest" if secret_name else None
+                ),
                 "use_upstream_credentials": registry.use_upstream_credentials,
             }
 
@@ -718,9 +740,6 @@ class ClusterInfo:
                 attributes = instance.get("attributes", {})
                 repo_id = attributes.get("repository_id")
 
-                # Construct secret_id directly based on the repo_id pattern
-                secret_id = f"{repo_id}-secret" if repo_id else None
-
                 if repo_id:
                     # Extract the numeric ID from the module name in tfstate
                     # Example: "module.registry_5" should extract "5"
@@ -734,6 +753,9 @@ class ClusterInfo:
                         registry = self.cluster.container_registry_relations.filter(id=django_registry_id).first()
 
                         if registry:
+                            if registry.status == "d":
+                                continue
+
                             # Update repository_id if missing or different
                             if not registry.repository_id or registry.repository_id != repo_id:
                                 registry.repository_id = repo_id  # Full name with unique identifier
@@ -741,19 +763,21 @@ class ClusterInfo:
                                 registry.status = "i"
                                 registry.save(update_fields=["status"])
 
-                            # Update secret_id if missing or different
-                            if secret_id and (not registry.secret_id or registry.secret_id != secret_id):
-                                registry.secret_id = secret_id
-
-                            # Set status to ready if both repository_id and secret_id are available
-                            if registry.repository_id and registry.secret_id:
+                            needs_secret = (
+                                registry.repo_mode == "REMOTE_REPOSITORY"
+                                and registry.use_upstream_credentials
+                            )
+                            if registry.repository_id and (
+                                not needs_secret
+                                or cloud_info.get_registry_secret_name(registry)
+                            ):
                                 registry.cloud_state = "m"
                                 registry.status = "r"
                                 registry.save(update_fields=["status"])
 
                             # Save updates
                             registry.save()
-                            logger.info(f"Updated registry '{registry.get_registry_url()}' with repository_id '{repo_id}' and secret_id '{secret_id}'.")
+                            logger.info(f"Updated registry '{registry.get_registry_url()}' with repository_id '{repo_id}' and secret_id '{registry.secret_id}'.")
                             updated_registry_ids.add(registry.id)
                         else:
                             logger.warning(f"No existing ContainerRegistry found for Django registry ID '{django_registry_id}' in cluster {self.cluster.id}")
@@ -789,6 +813,21 @@ class ClusterInfo:
 
             # Extract and save Artifact Registry repository and secret information (if any)
             self.extract_and_update_registry_info(state)
+
+            # Remove OFE-managed secrets no longer referenced after apply.
+            for registry in ContainerRegistry.objects.filter(cluster=self.cluster):
+                if (
+                    not getattr(self.cluster, "use_containers", False)
+                    or registry.status == "d"
+                    or registry.repo_mode != "REMOTE_REPOSITORY"
+                    or not registry.use_upstream_credentials
+                ):
+                    if (
+                        cloud_info.get_registry_secret_name(registry)
+                        and cloud_info.delete_registry_secret(registry)
+                    ):
+                        registry.secret_id = ""
+                        registry.save(update_fields=["secret_id"])
 
             # Apply Perms to the service accounts
             try:
@@ -894,8 +933,13 @@ class ClusterInfo:
             registries = ContainerRegistry.objects.filter(cluster=self.cluster)
             registry_count = 0
             for registry in registries:
+                if cloud_info.delete_registry_secret(registry):
+                    registry.secret_id = ""
                 registry.status = "d"
-                registry.save(update_fields=["status"])
+                registry.repo_password = ""
+                registry.save(
+                    update_fields=["status", "secret_id", "repo_password"]
+                )
                 registry_count += 1
 
             controller_sa = (

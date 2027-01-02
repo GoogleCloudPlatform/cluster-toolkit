@@ -899,6 +899,55 @@ Any pre-existing `C2Callback` rows left in the database are migrated with empty
 callback metadata; delayed replies matching those rows are logged and skipped
 without interrupting the service.
 
+### Moving registry passwords to Secret Manager on an existing deployment
+
+Earlier TKFE releases kept the upstream password of a container registry in the
+database. TKFE now keeps it in Secret Manager. To move the existing passwords:
+
+1. Stop the web application and update `/opt/gcluster/cluster-toolkit` as in the
+   previous section. Then rebuild the Cluster Toolkit, which contains the
+   updated `artifact-registry` module, and move the passwords. The script clears
+   the passwords of removed registries and stores active registry passwords in
+   Secret Manager:
+
+   ```shell
+   sudo -u gcluster bash -c '
+     export PATH=$PATH:/usr/local/go/bin &&
+     make -B -C /opt/gcluster/cluster-toolkit ghpc </dev/null &&
+     cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
+     /opt/gcluster/django-env/bin/python3 manage.py shell
+   ' <<'EOF'
+   from django.db.models import Q
+   from ghpcfe.cluster_manager.cloud_info import store_registry_password
+   from ghpcfe.models import ContainerRegistry
+   ContainerRegistry.objects.filter(
+       Q(status="d")
+       | Q(use_upstream_credentials=False)
+       | ~Q(repo_mode="REMOTE_REPOSITORY")
+   ).update(repo_password="")
+   for registry in ContainerRegistry.objects.filter(
+       repo_mode="REMOTE_REPOSITORY",
+       use_upstream_credentials=True,
+       repo_password__gt="",
+   ):
+       store_registry_password(registry)
+       registry.save()
+   EOF
+   ```
+
+2. Start the web application and reconfigure (via **Edit Cluster**) each running
+   cluster that has a registry with upstream credentials. The updated module
+   grants the Artifact Registry service agent `roles/secretmanager.secretAccessor`
+   on the new secret before updating the repository:
+
+   ```shell
+   sudo supervisorctl start 'gcluster-uvicorn-background:*'
+   ```
+
+3. Optionally rotate the password at the upstream registry and enter the new
+   one via **Edit Cluster**, because older blueprint files, Terraform state
+   versions, and backups can still hold the previous password.
+
 ### Reverting to an older TKFE release
 
 A TKFE release from before state was held in Cloud Storage expects state on
