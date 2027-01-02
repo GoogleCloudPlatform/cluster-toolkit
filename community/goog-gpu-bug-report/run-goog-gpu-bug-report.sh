@@ -115,7 +115,7 @@ verify_output_dir() {
 			exit 1
 		fi
 		if ((uid != 0 || (8#${mode} & 8#022) != 0)); then
-			echo "Output directory ${dir} must be owned by uid 0 and not group/world-writable (uid=${uid}, mode=0${mode}). Fix with: sudo chown root:root ${dir} && sudo chmod 0755 ${dir} (or remove ${dir} and rerun)." >&2
+			echo "Output directory ${dir} must be owned by uid 0 and not group/world-writable (uid=${uid}, mode=0${mode}). Fix by removing it (sudo rm -rf -- ${dir}) and rerunning." >&2
 			exit 1
 		fi
 	elif [[ -e "${dir}" || -L "${dir}" ]]; then

@@ -21,7 +21,10 @@ import io
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -130,13 +133,18 @@ class VerifyOutputBaseDirTest(unittest.TestCase):
       bug_report._VerifyOutputBaseDir(str(regular_file))
 
   def test_rejects_group_or_world_writable_directory(self):
+    expected_rm = "sudo rm -rf --" if os.geteuid() == 0 else "rm -rf --"
     for mode in (0o775, 0o757, 0o777):
       with self.subTest(mode=oct(mode)):
         target = self.root / f"writable_{oct(mode)}"
         target.mkdir()
         target.chmod(mode)
+        quoted_target = re.escape(shlex.quote(str(target)))
         with self.assertRaisesRegex(
-            ValueError, "must be owned by uid .* not group/world-writable"
+            ValueError,
+            r"must be owned by uid .* not group/world-writable.*\. Fix by"
+            rf" removing it \({re.escape(expected_rm)} {quoted_target}\) and"
+            r" rerunning\.",
         ):
           bug_report._VerifyOutputBaseDir(str(target))
 
@@ -144,20 +152,23 @@ class VerifyOutputBaseDirTest(unittest.TestCase):
     target = self.root / "owned"
     target.mkdir()
     target.chmod(0o755)
+    quoted_target = re.escape(shlex.quote(str(target)))
 
     with mock.patch.object(
         bug_report.os, "geteuid", return_value=os.geteuid() + 1
     ):
       with self.assertRaisesRegex(
           ValueError,
-          r"must be owned by uid .* not group/world-writable.*Fix with: chmod"
-          r" 0755",
+          r"must be owned by uid .* not group/world-writable.*\. Fix by"
+          rf" removing it \(sudo rm -rf -- {quoted_target}\) and rerunning\.",
       ):
         bug_report._VerifyOutputBaseDir(str(target))
     target.chmod(0o775)
     with mock.patch.object(bug_report.os, "geteuid", return_value=0):
       with self.assertRaisesRegex(
-          ValueError, r"Fix with: sudo chown root:root .* && sudo chmod 0755"
+          ValueError,
+          rf"Fix by removing it \(sudo rm -rf -- {quoted_target}\) and"
+          r" rerunning\.",
       ):
         bug_report._VerifyOutputBaseDir(str(target))
 
@@ -211,6 +222,43 @@ class VerifyOutputBaseDirTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not group/world-writable"):
           self._run_generate_bug_report(base_dir, output_dir)
     self.assertFalse(nested_dir.exists())
+
+  def test_generate_bug_report_verifies_nested_directories(self):
+    base_dir = self.root / "goog_gpu_bug_reports"
+    base_dir.mkdir(mode=0o755)
+    base_dir.chmod(0o755)
+    outside_dir = self.root / "outside"
+    outside_dir.mkdir(mode=0o755)
+
+    writable_ts = base_dir / "utc_writable"
+    writable_ts.mkdir()
+    writable_ts.chmod(0o775)
+    with self.assertRaisesRegex(
+        ValueError,
+        rf"{re.escape(str(writable_ts))}.*not group/world-writable",
+    ):
+      self._run_generate_bug_report(base_dir, writable_ts / "vm_id_123")
+    self.assertFalse((writable_ts / "vm_id_123").exists())
+
+    link_ts = base_dir / "utc_link"
+    link_ts.symlink_to(outside_dir)
+    with self.assertRaises(OSError):
+      self._run_generate_bug_report(base_dir, link_ts / "vm_id_123")
+    self.assertFalse((outside_dir / "vm_id_123").exists())
+
+    valid_ts = base_dir / "utc_valid"
+    valid_ts.mkdir(mode=0o755)
+    valid_ts.chmod(0o755)
+    link_leaf = valid_ts / "vm_id_link"
+    link_leaf.symlink_to(outside_dir)
+    with self.assertRaises(OSError):
+      self._run_generate_bug_report(base_dir, link_leaf, stub_collectors=True)
+    self.assertFalse((outside_dir / "instance_info.txt").exists())
+
+    file_leaf = valid_ts / "vm_id_file"
+    file_leaf.write_text("data", encoding="utf-8")
+    with self.assertRaises(NotADirectoryError):
+      self._run_generate_bug_report(base_dir, file_leaf)
 
   def test_generate_bug_report_skips_base_check_for_sibling_prefix(self):
     base_dir = self.root / "goog_gpu_bug_reports"
@@ -594,6 +642,100 @@ class LauncherAndPodConfigTest(unittest.TestCase):
         run_collector_body.index('verify_output_dir "${OUTPUT_DIR}"'),
         run_collector_body.index("docker run"),
     )
+
+  @unittest.skipUnless(
+      sys.platform.startswith("linux") and shutil.which("bash"),
+      "verify_output_dir requires Linux stat -c and bash",
+  )
+  def test_verify_output_dir_behavior(self):
+    script = (_COMPONENT_DIR / "run-goog-gpu-bug-report.sh").read_text(
+        encoding="utf-8"
+    )
+    fn_match = re.search(r"(?ms)^verify_output_dir\(\) \{\n.*?\n\}", script)
+    self.assertIsNotNone(fn_match)
+    verify_fn = fn_match.group(0)
+
+    def run_verify(target, stat_out=None, stat_rc=None):
+      script_lines = []
+      env = os.environ.copy()
+      if stat_out is not None:
+        env["TEST_STAT_OUT"] = stat_out
+        script_lines.append('stat() { printf "%s\\n" "$TEST_STAT_OUT"; }')
+      elif stat_rc is not None:
+        script_lines.append(f"stat() {{ return {int(stat_rc)}; }}")
+      script_lines.extend([verify_fn, 'verify_output_dir "$1"'])
+      return subprocess.run(
+          [
+              "bash",
+              "-euo",
+              "pipefail",
+              "-c",
+              "\n".join(script_lines),
+              "bash",
+              str(target),
+          ],
+          capture_output=True,
+          env=env,
+          text=True,
+          timeout=10,
+          check=False,
+      )
+
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      missing = root / "missing"
+      res = run_verify(missing)
+      self.assertEqual(res.returncode, 0, res.stderr)
+      self.assertEqual(missing.exists(), os.geteuid() == 0)
+
+      real_dir = root / "real"
+      real_dir.mkdir(mode=0o755)
+      real_dir.chmod(0o755)
+      expected_fix = (
+          f"Fix by removing it (sudo rm -rf -- {real_dir}) and rerunning."
+      )
+
+      res = run_verify(real_dir)
+      if os.geteuid() == 0:
+        self.assertEqual(res.returncode, 0, res.stderr)
+      else:
+        self.assertEqual(res.returncode, 1)
+        self.assertIn(f"uid={os.geteuid()}", res.stderr)
+        self.assertIn(expected_fix, res.stderr)
+
+      symlink_dir = root / "link"
+      symlink_dir.symlink_to(real_dir)
+      dangling_link = root / "dangling"
+      dangling_link.symlink_to(root / "nonexistent")
+      regular_file = root / "file"
+      regular_file.write_text("x", encoding="utf-8")
+      for bad_path in (symlink_dir, dangling_link, regular_file):
+        with self.subTest(path=bad_path.name):
+          res = run_verify(bad_path)
+          self.assertEqual(res.returncode, 1)
+          self.assertIn("Output path must be a regular directory", res.stderr)
+
+      for stat_line, expected_rc in (
+          ("0 755 directory", 0),
+          ("0 700 directory", 0),
+          ("1000 755 directory", 1),
+          ("0 775 directory", 1),
+          ("0 757 directory", 1),
+          ("0 1777 directory", 1),
+      ):
+        with self.subTest(stat_out=stat_line):
+          res = run_verify(real_dir, stat_out=stat_line)
+          self.assertEqual(res.returncode, expected_rc, res.stderr)
+          if expected_rc != 0:
+            self.assertIn(
+                "must be owned by uid 0 and not group/world-writable",
+                res.stderr,
+            )
+            self.assertIn(expected_fix, res.stderr)
+
+      res = run_verify(real_dir, stat_rc=1)
+      self.assertEqual(res.returncode, 1)
+      self.assertIn(f"Unable to inspect output path: {real_dir}", res.stderr)
 
   def test_pod_manifest_mounts_only_bug_reports_directory(self):
     manifest_text = (_COMPONENT_DIR / "bug-report-pod.yaml").read_text(

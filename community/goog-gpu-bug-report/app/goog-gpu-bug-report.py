@@ -28,6 +28,7 @@ import enum
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -625,17 +626,17 @@ def _VerifyOutputBaseDir(base_dir: str) -> None:
     st = os.fstat(fd)
     euid = os.geteuid()
     if st.st_uid != euid or (st.st_mode & 0o022):
-      remediation = (
-          f" Fix with: sudo chown root:root {base_dir} && sudo chmod 0755"
-          f" {base_dir} (or remove {base_dir} and rerun)."
-          if euid == 0
-          else f" Fix with: chmod 0755 {base_dir} (or remove {base_dir} and"
-          " rerun)."
+      quoted_dir = shlex.quote(base_dir)
+      rm_cmd = (
+          f"sudo rm -rf -- {quoted_dir}"
+          if euid == 0 or st.st_uid != euid
+          else f"rm -rf -- {quoted_dir}"
       )
       raise ValueError(
           f"Output directory {base_dir} must be owned by uid {euid} and not"
           f" group/world-writable (uid={st.st_uid},"
-          f" mode={oct(st.st_mode & 0o777)}).{remediation}"
+          f" mode={oct(st.st_mode & 0o777)}). Fix by removing it ({rm_cmd}) and"
+          " rerunning."
       )
   finally:
     os.close(fd)
@@ -669,13 +670,18 @@ def GenerateBugReport(
         default_nvidia_bug_report_output_path,
     )
     os.remove(default_nvidia_bug_report_output_path)
-  base_dir = os.path.normpath(_OUTPUT_BASE_DIR)
-  norm_output_dir = os.path.normpath(output_directory)
-  if norm_output_dir == base_dir or norm_output_dir.startswith(
-      base_dir + os.sep
-  ):
-    _VerifyOutputBaseDir(base_dir)
-  os.makedirs(output_directory, exist_ok=True)
+  base_dir = os.path.abspath(_OUTPUT_BASE_DIR)
+  norm_output_dir = os.path.abspath(output_directory)
+  if os.path.commonpath([base_dir, norm_output_dir]) == base_dir:
+    current_dir = base_dir
+    _VerifyOutputBaseDir(current_dir)
+    if norm_output_dir != base_dir:
+      for part in os.path.relpath(norm_output_dir, base_dir).split(os.sep):
+        current_dir = os.path.join(current_dir, part)
+        _VerifyOutputBaseDir(current_dir)
+    output_directory = norm_output_dir
+  else:
+    os.makedirs(output_directory, exist_ok=True)
   nvidia_bug_report_script_path = shutil.which(
       constants.NVIDIA_BUG_REPORT_SCRIPT
   )
