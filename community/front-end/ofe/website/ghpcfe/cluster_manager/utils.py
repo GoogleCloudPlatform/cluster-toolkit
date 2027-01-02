@@ -947,21 +947,40 @@ def _registry_secret_client(cluster):
     )
 
 
+def _is_secret_not_found(err):
+    """Return True if err represents a Secret Manager 404 NotFound error."""
+    try:
+        from google.api_core.exceptions import NotFound  # pylint: disable=import-outside-toplevel
+    except ImportError:
+        NotFound = ()  # pylint: disable=invalid-name
+    return (bool(NotFound) and isinstance(err, NotFound)) or (
+        getattr(err, "code", None) == 404
+    )
+
+
 def delete_registry_password_secret(cluster, secret_id):
-    """Best-effort delete of an OFE-managed Secret Manager secret."""
+    """Best-effort delete of an OFE-managed Secret Manager secret.
+
+    Returns True when the secret was deleted or already absent (404), and False
+    otherwise so callers only clear persisted secret_id references on success.
+    """
     if not is_ofe_managed_registry_secret(secret_id):
-        return
+        return False
     try:
         sm_client, project_id = _registry_secret_client(cluster)
         sm_client.delete_secret(
             name=f"projects/{project_id}/secrets/{secret_id}"
         )
+        return True
     except Exception as err:  # pylint: disable=broad-except
+        if _is_secret_not_found(err):
+            return True
         logger.warning(
             "Failed to clean up Secret Manager secret %s: %s",
             secret_id,
             err,
         )
+        return False
 
 
 def destroy_registry_password_secret_version(cluster, version_name):
@@ -992,11 +1011,6 @@ def store_registry_password_secret(cluster, registry, password):
     if not password:
         raise ValueError("Registry password must be non-empty.")
 
-    try:
-        from google.api_core.exceptions import NotFound  # pylint: disable=import-outside-toplevel
-    except ImportError:
-        NotFound = ()  # pylint: disable=invalid-name
-
     sm_client, project_id = _registry_secret_client(cluster)
     existing_secret_id = getattr(registry, "secret_id", None)
     reuse_existing = is_ofe_managed_registry_secret(existing_secret_id)
@@ -1022,10 +1036,7 @@ def store_registry_password_secret(cluster, registry, password):
                 payload={"data": password.encode("utf-8")},
             )
         except Exception as err:
-            if reuse_existing and (
-                (NotFound and isinstance(err, NotFound))
-                or getattr(err, "code", None) == 404
-            ):
+            if reuse_existing and _is_secret_not_found(err):
                 created = sm_client.create_secret(
                     parent=f"projects/{project_id}",
                     secret_id=secret_id,

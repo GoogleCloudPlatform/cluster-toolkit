@@ -804,11 +804,11 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
 
         if self.object.cloud_state != "m":
             for deleted_reg in deleted_registries:
-                utils.delete_registry_password_secret(
+                if utils.delete_registry_password_secret(
                     self.object, deleted_reg.secret_id
-                )
-                deleted_reg.secret_id = ""
-                deleted_reg.save(update_fields=["secret_id"])
+                ):
+                    deleted_reg.secret_id = ""
+                    deleted_reg.save(update_fields=["secret_id"])
 
         msg = (
             "Provisioning a new cluster. This may take up to 15 minutes."

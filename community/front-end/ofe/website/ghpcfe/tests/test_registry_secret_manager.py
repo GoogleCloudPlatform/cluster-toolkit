@@ -411,14 +411,18 @@ class RegistrySecretManagerTests(unittest.TestCase):
                 self.assertFalse(utils_mod.is_ofe_managed_registry_secret(bad))
 
             sm.reset_mock()
-            sm.delete_secret.side_effect = [None, RuntimeError("net")]
-            utils_mod.delete_registry_password_secret(cluster, "ofe-reg-orphan1")
-            utils_mod.delete_registry_password_secret(cluster, "ar-legacy-secret")
-            utils_mod.delete_registry_password_secret(cluster, "ofe-reg-orphan2")
+            not_found_del = RuntimeError("not found")
+            not_found_del.code = 404
+            sm.delete_secret.side_effect = [None, not_found_del, RuntimeError("net")]
+            self.assertTrue(utils_mod.delete_registry_password_secret(cluster, "ofe-reg-orphan1"))
+            self.assertFalse(utils_mod.delete_registry_password_secret(cluster, "ar-legacy-secret"))
+            self.assertTrue(utils_mod.delete_registry_password_secret(cluster, "ofe-reg-gone"))
+            self.assertFalse(utils_mod.delete_registry_password_secret(cluster, "ofe-reg-orphan2"))
             self.assertEqual(
                 sm.delete_secret.call_args_list,
                 [
                     mock.call(name="projects/proj-1/secrets/ofe-reg-orphan1"),
+                    mock.call(name="projects/proj-1/secrets/ofe-reg-gone"),
                     mock.call(name="projects/proj-1/secrets/ofe-reg-orphan2"),
                 ],
             )
@@ -525,12 +529,23 @@ class RegistrySecretManagerTests(unittest.TestCase):
         reg_soft_del.save.assert_not_called()
         self.assertEqual((reg_missing_sec.secret_id, reg_missing_sec.status), (None, "i"))
 
-        # _cleanup_unused_registry_secrets deletes secrets for disabled and soft-deleted registries
+        # _cleanup_unused_registry_secrets retains secret_id when deletion fails,
+        # and clears it only once deletion succeeds.
         reg_no_auth.save.reset_mock()
         models_mod.ContainerRegistry.objects.filter.side_effect = (
             lambda **kw: [reg_managed, reg_no_auth, reg_soft_del, reg_std] if kw == {"cluster": cluster} else []
         )
-        with mock.patch.object(utils_mod, "delete_registry_password_secret") as mock_del:
+        with mock.patch.object(utils_mod, "delete_registry_password_secret", return_value=False) as mock_del_fail:
+            ci._cleanup_unused_registry_secrets()
+        self.assertEqual(
+            mock_del_fail.call_args_list,
+            [mock.call(cluster, "ofe-reg-unused"), mock.call(cluster, "ofe-reg-soft-del")],
+        )
+        self.assertEqual((reg_no_auth.secret_id, reg_soft_del.secret_id), ("ofe-reg-unused", "ofe-reg-soft-del"))
+        reg_no_auth.save.assert_not_called()
+        reg_soft_del.save.assert_not_called()
+
+        with mock.patch.object(utils_mod, "delete_registry_password_secret", return_value=True) as mock_del:
             ci._cleanup_unused_registry_secrets()
         self.assertEqual(
             mock_del.call_args_list,
@@ -567,7 +582,7 @@ class RegistrySecretManagerTests(unittest.TestCase):
         self.assertEqual(reg_disabled.secret_id, "")
         reg_disabled.save.assert_called_once_with(update_fields=["secret_id"])
 
-        # _destroy_terraform deletes remaining OFE-managed secrets and clears secret_id
+        # _destroy_terraform retains secret_id when deletion fails, and clears it on success
         cluster.cloud_id, cluster.controller_node = "demo-id", None
         cluster.login_nodes = mock.MagicMock()
         models_mod.Cluster.objects.get.return_value = cluster
@@ -578,7 +593,16 @@ class RegistrySecretManagerTests(unittest.TestCase):
         )
         reg_managed.save.reset_mock()
         with mock.patch.object(utils_mod, "run_terraform"), mock.patch.object(
-            utils_mod, "delete_registry_password_secret"
+            utils_mod, "delete_registry_password_secret", return_value=False
+        ) as mock_del_fail:
+            ci._destroy_terraform()
+        mock_del_fail.assert_called_once_with(cluster, "ofe-reg-keep123")
+        self.assertEqual((reg_managed.secret_id, reg_managed.status), ("ofe-reg-keep123", "d"))
+        reg_managed.save.assert_called_once_with(update_fields=["status", "secret_id"])
+
+        reg_managed.save.reset_mock()
+        with mock.patch.object(utils_mod, "run_terraform"), mock.patch.object(
+            utils_mod, "delete_registry_password_secret", return_value=True
         ) as mock_del:
             ci._destroy_terraform()
         mock_del.assert_called_once_with(cluster, "ofe-reg-keep123")
@@ -702,15 +726,30 @@ class RegistrySecretManagerTests(unittest.TestCase):
         mock_del.assert_not_called()
         self.assertEqual(deleted_inst.secret_id, "ofe-reg-removed")
 
-        # Unprovisioned cluster (cloud_state="nm") deletes secrets synchronously and clears secret_id
-        del_unprov = NS(secret_id="ofe-reg-unprov", delete=mock.MagicMock(), save=mock.MagicMock())
-        view_u, form_u, cluster_u = _view_and_form(_formset(deleted=[del_unprov]), cloud_state="nm")
-        with mock.patch.object(utils_mod, "delete_registry_password_secret") as mock_del_u:
+        # Unprovisioned cluster (cloud_state="nm") retains secret_id on delete failure,
+        # and clears secret_id when deletion succeeds.
+        del_unprov_fail = NS(secret_id="ofe-reg-unprov-fail", delete=mock.MagicMock(), save=mock.MagicMock())
+        del_unprov_ok = NS(secret_id="ofe-reg-unprov-ok", delete=mock.MagicMock(), save=mock.MagicMock())
+        view_u, form_u, cluster_u = _view_and_form(
+            _formset(deleted=[del_unprov_fail, del_unprov_ok]), cloud_state="nm"
+        )
+        with mock.patch.object(
+            utils_mod, "delete_registry_password_secret", side_effect=[False, True]
+        ) as mock_del_u:
             self.assertEqual(view_u.form_valid(form_u).status, "ok")
-        del_unprov.delete.assert_called_once()
-        mock_del_u.assert_called_once_with(cluster_u, "ofe-reg-unprov")
-        self.assertEqual(del_unprov.secret_id, "")
-        del_unprov.save.assert_called_once_with(update_fields=["secret_id"])
+        del_unprov_fail.delete.assert_called_once()
+        del_unprov_ok.delete.assert_called_once()
+        self.assertEqual(
+            mock_del_u.call_args_list,
+            [
+                mock.call(cluster_u, "ofe-reg-unprov-fail"),
+                mock.call(cluster_u, "ofe-reg-unprov-ok"),
+            ],
+        )
+        self.assertEqual(del_unprov_fail.secret_id, "ofe-reg-unprov-fail")
+        del_unprov_fail.save.assert_not_called()
+        self.assertEqual(del_unprov_ok.secret_id, "")
+        del_unprov_ok.save.assert_called_once_with(update_fields=["secret_id"])
 
         # get_container_registry_formset excludes status="d" and uses unbound extra=1 when empty
         qs_active, qs_filtered = mock.MagicMock(), mock.MagicMock()

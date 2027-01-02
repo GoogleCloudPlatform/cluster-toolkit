@@ -815,10 +815,9 @@ class ClusterInfo:
                 and registry.repo_mode == "REMOTE_REPOSITORY"
                 and registry.use_upstream_credentials
             )
-            if not needs_secret:
-                utils.delete_registry_password_secret(
-                    self.cluster, registry.secret_id
-                )
+            if not needs_secret and utils.delete_registry_password_secret(
+                self.cluster, registry.secret_id
+            ):
                 registry.secret_id = ""
                 registry.save(update_fields=["secret_id"])
 
@@ -953,10 +952,11 @@ class ClusterInfo:
             registries = ContainerRegistry.objects.filter(cluster=self.cluster)
             registry_count = 0
             for registry in registries:
-                if utils.is_ofe_managed_registry_secret(registry.secret_id):
-                    utils.delete_registry_password_secret(
-                        self.cluster, registry.secret_id
-                    )
+                if utils.is_ofe_managed_registry_secret(
+                    registry.secret_id
+                ) and utils.delete_registry_password_secret(
+                    self.cluster, registry.secret_id
+                ):
                     registry.secret_id = ""
                 registry.status = "d"
                 registry.save(update_fields=["status", "secret_id"])
