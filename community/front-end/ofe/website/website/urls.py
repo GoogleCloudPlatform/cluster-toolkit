@@ -31,6 +31,7 @@ from django.contrib import admin
 from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
+from django.views.generic import RedirectView
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -52,6 +53,9 @@ admin.site.site_title = "Administration site"
 
 # add Django site authentication urls (for login, logout, password management)
 urlpatterns += [
+    # Route email management to the read-only account page while keeping
+    # allauth's "account_email" URL name reversible.
+    path("accounts/email/", RedirectView.as_view(pattern_name="account")),
     path("accounts/", include("django.contrib.auth.urls")),
     path("accounts/", include("allauth.urls")),
 ]

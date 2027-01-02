@@ -899,6 +899,90 @@ Any pre-existing `C2Callback` rows left in the database are migrated with empty
 callback metadata; delayed replies matching those rows are logged and skipped
 without interrupting the service.
 
+### Updating user accounts and Grafana on an existing deployment
+
+Account emails are now unique, and Grafana identifies a user by account ID
+(`ofe-user-<id>`) instead of by email. `startup.sh` only configures new
+deployments, so when upgrading an existing one:
+
+1. Before stopping the web application and updating `/opt/gcluster/cluster-toolkit`,
+   open the Django admin site and change any email address used by more than
+   one account, ignoring case. The migration in the next step fails if
+   duplicates remain.
+
+2. Stop `gcluster-uvicorn-background:*`, update `/opt/gcluster/cluster-toolkit`,
+   and run `makemigrations ghpcfe` and `migrate` as `gcluster` (with `umask 077`),
+   as in the previous section. Do not start the web application yet.
+
+3. Switch Grafana to user names:
+
+   ```shell
+   sudo sed -i 's/^header_property = email$/header_property = username/' /etc/grafana/grafana.ini
+   sudo systemctl restart grafana-server.service
+   ```
+
+4. While the web application is still stopped, set the new password of
+   Grafana's built-in `admin` user, rename existing Grafana users to
+   `ofe-user-<id>` (preserving their existing `name` and `theme`), and rotate
+   their unused passwords. The lookup checks `grafana_proxy_user(user)` before
+   the URL-encoded email (so re-runs and `+` addresses work) and skips built-in
+   user `1`. If an account's email changed in Step 1 or earlier (or is now
+   blank), look up its previous Grafana email with
+   `find_grafana_user(api, "<previous_email>")` and run the same `update_user`
+   and `change_user_password` calls for that account:
+
+   ```shell
+   sudo -u gcluster bash -c '
+     cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
+     umask 077 &&
+     /opt/gcluster/django-env/bin/python3 manage.py shell
+   ' <<'EOF'
+   import secrets
+   from urllib.parse import quote
+   from django.conf import settings
+   from grafana_api.grafana_api import GrafanaClientError
+   from grafana_api.grafana_face import GrafanaFace
+   from ghpcfe.grafana import grafana_proxy_user
+   from ghpcfe.models import User
+
+
+   def find_grafana_user(api, key):
+       try:
+           return api.users.find_user(quote(key, safe=""))
+       except GrafanaClientError as exc:
+           if exc.status_code == 404:
+               return None
+           raise
+
+
+   try:
+       GrafanaFace(auth=("admin", settings.SECRET_KEY), host="localhost:3000").admin.change_user_password(
+           1, settings.GRAFANA_ADMIN_PASSWORD
+       )
+   except GrafanaClientError as exc:
+       if exc.status_code != 401:
+           raise
+   api = GrafanaFace(auth=("admin", settings.GRAFANA_ADMIN_PASSWORD), host="localhost:3000")
+   for user in User.objects.exclude(email="").order_by("pk"):
+       login = grafana_proxy_user(user)
+       grafana_user = find_grafana_user(api, login) or find_grafana_user(api, user.email)
+       if not grafana_user or grafana_user["id"] == 1:
+           continue
+       api.users.update_user(
+           grafana_user["id"],
+           {
+               "login": login,
+               "email": user.email,
+               "name": grafana_user.get("name") or "",
+               "theme": grafana_user.get("theme") or "",
+           },
+       )
+       api.admin.change_user_password(grafana_user["id"], secrets.token_urlsafe(32))
+   EOF
+   ```
+
+5. Restart `gcluster.service` and start `gcluster-uvicorn-background:*`.
+
 ### Reverting to an older TKFE release
 
 A TKFE release from before state was held in Cloud Storage expects state on

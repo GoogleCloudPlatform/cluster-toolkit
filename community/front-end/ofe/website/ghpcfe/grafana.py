@@ -23,8 +23,13 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
+def grafana_proxy_user(user):
+    """Return the Grafana login name for a Django user"""
+    return f"ofe-user-{user.pk}"
+
+
 def add_gcp_datasource(name, creds):
-    auth = ("admin", settings.SECRET_KEY)
+    auth = ("admin", settings.GRAFANA_ADMIN_PASSWORD)
     api = GrafanaFace(auth=auth, host="localhost:3000")
     creds = json.loads(creds)
     api.datasource.create_datasource(
@@ -332,7 +337,7 @@ def create_cluster_dashboard(cluster):
         "filderId": 0,
         "overwrite": True,
     }
-    auth = ("admin", settings.SECRET_KEY)
+    auth = ("admin", settings.GRAFANA_ADMIN_PASSWORD)
     api = GrafanaFace(auth=auth, host="localhost:3000")
     dash = api.dashboard.update_dashboard(dashboard)
     # {id, slug, status: success, uid, url, version}

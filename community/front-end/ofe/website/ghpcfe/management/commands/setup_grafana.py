@@ -17,10 +17,15 @@
 
 """Custom setup to add Google Oauth"""
 
+import secrets
+
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
 from grafana_api.grafana_face import GrafanaFace
+
+from ghpcfe.grafana import grafana_proxy_user
+from ghpcfe.models import User
 
 class Command(BaseCommand):
     """Custom setup to add google oauth"""
@@ -35,13 +40,14 @@ class Command(BaseCommand):
 
     def handle(self, *args, **kwargs):
         email = kwargs["email"]
+        login = grafana_proxy_user(User.objects.get(email__iexact=email))
 
         # one-off user/admin initialisation
         api = GrafanaFace(auth=("admin", "admin"), host="localhost:3000")
         # Change password
-        api.admin.change_user_password(1, settings.SECRET_KEY)
+        api.admin.change_user_password(1, settings.GRAFANA_ADMIN_PASSWORD)
         api = GrafanaFace(
-            auth=("admin", settings.SECRET_KEY),
+            auth=("admin", settings.GRAFANA_ADMIN_PASSWORD),
             host="localhost:3000"
         )
 
@@ -50,9 +56,9 @@ class Command(BaseCommand):
             {
                 "name": "",
                 "email": email,
-                "login": email,
+                "login": login,
                 # We use Proxy-Auth, but must have a non-blank password
-                "password": "NotUsed1234",
+                "password": secrets.token_urlsafe(32),
                 "OrgId": 1
             }
         )

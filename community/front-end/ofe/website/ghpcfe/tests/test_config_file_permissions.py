@@ -62,7 +62,9 @@ def _load_utils(name="ofe_cfg_perms_utils"):
     return mod
 
 
-def _load_settings_in_tempdir(tmpdir, generated_key="generated-secret-key"):
+def _load_settings_in_tempdir(
+    tmpdir, generated_keys=("generated-secret-key", "generated-grafana-pw")
+):
     """Load a copy of website/settings.py with BASE_DIR anchored inside tmpdir."""
     base_dir = Path(tmpdir) / "a" / "b" / "c" / "d"
     pkg_dir = base_dir / "website"
@@ -74,13 +76,17 @@ def _load_settings_in_tempdir(tmpdir, generated_key="generated-secret-key"):
         "requests",
         get=mock.MagicMock(side_effect=OSError("offline")),
     )
+    if isinstance(generated_keys, str):
+        get_random_secret_key = mock.MagicMock(return_value=generated_keys)
+    else:
+        get_random_secret_key = mock.MagicMock(side_effect=list(generated_keys))
     stubs = {
         "django": _package("django"),
         "django.core": _package("django.core"),
         "django.core.management": _package("django.core.management"),
         "django.core.management.utils": _module(
             "django.core.management.utils",
-            get_random_secret_key=lambda: generated_key,
+            get_random_secret_key=get_random_secret_key,
         ),
         "requests": fake_requests,
     }
@@ -101,15 +107,26 @@ class SecretKeyFilePermissionsTests(unittest.TestCase):
             orig_cwd = os.getcwd()
             try:
                 os.chdir(other_cwd)
-                mod, key_path = _load_settings_in_tempdir(tmpdir, "fresh-key-123")
+                mod, key_path = _load_settings_in_tempdir(
+                    tmpdir, ("fresh-key-123", "fresh-grafana-pw-456")
+                )
             finally:
                 os.chdir(orig_cwd)
 
+            grafana_pw_path = key_path.parent / ".grafana_admin_password"
             self.assertEqual(mod.SECRET_KEY, "fresh-key-123")
+            self.assertEqual(mod.GRAFANA_ADMIN_PASSWORD, "fresh-grafana-pw-456")
+            self.assertNotEqual(mod.GRAFANA_ADMIN_PASSWORD, mod.SECRET_KEY)
             self.assertTrue(key_path.exists())
             self.assertFalse((Path(other_cwd) / ".secret_key").exists())
             self.assertEqual(stat.S_IMODE(key_path.stat().st_mode), 0o600)
             self.assertEqual(key_path.read_text(encoding="utf-8"), "fresh-key-123")
+            self.assertTrue(grafana_pw_path.exists())
+            self.assertFalse((Path(other_cwd) / ".grafana_admin_password").exists())
+            self.assertEqual(stat.S_IMODE(grafana_pw_path.stat().st_mode), 0o600)
+            self.assertEqual(
+                grafana_pw_path.read_text(encoding="utf-8"), "fresh-grafana-pw-456"
+            )
 
     def test_existing_secret_key_is_reused_and_tightened_to_0600(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -118,9 +135,28 @@ class SecretKeyFilePermissionsTests(unittest.TestCase):
             key_path.write_text("existing-key-456\n", encoding="utf-8")
             os.chmod(key_path, 0o644)
 
-            mod, _ = _load_settings_in_tempdir(tmpdir, "unused-generated-key")
+            mod, _ = _load_settings_in_tempdir(tmpdir, ("unused-generated-key",))
+            grafana_pw_path = key_path.parent / ".grafana_admin_password"
             self.assertEqual(mod.SECRET_KEY, "existing-key-456")
+            self.assertEqual(mod.GRAFANA_ADMIN_PASSWORD, "unused-generated-key")
             self.assertEqual(stat.S_IMODE(key_path.stat().st_mode), 0o600)
+            self.assertTrue(grafana_pw_path.exists())
+            self.assertEqual(stat.S_IMODE(grafana_pw_path.stat().st_mode), 0o600)
+            self.assertEqual(
+                grafana_pw_path.read_text(encoding="utf-8"),
+                "unused-generated-key",
+            )
+
+            grafana_pw_path.write_text("existing-grafana-pw-789\n", encoding="utf-8")
+            os.chmod(grafana_pw_path, 0o644)
+            mod, _ = _load_settings_in_tempdir(tmpdir, ("should-not-be-used",))
+            self.assertEqual(mod.SECRET_KEY, "existing-key-456")
+            self.assertEqual(mod.GRAFANA_ADMIN_PASSWORD, "existing-grafana-pw-789")
+            self.assertEqual(stat.S_IMODE(grafana_pw_path.stat().st_mode), 0o600)
+            self.assertEqual(
+                grafana_pw_path.read_text(encoding="utf-8"),
+                "existing-grafana-pw-789\n",
+            )
 
     def test_rejects_regular_and_dangling_symlinks(self):
         with tempfile.TemporaryDirectory() as tmpdir:

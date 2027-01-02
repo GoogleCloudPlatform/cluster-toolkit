@@ -26,6 +26,7 @@ from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, RegexValidator, MaxLengthValidator
 from django.db import models
+from django.db.models.functions import Lower
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from rest_framework.authtoken.models import Token
@@ -172,6 +173,16 @@ class User(AbstractUser):
         help_text="Maximum allowed spend ($)",
         default=0,
     )
+
+    class Meta(AbstractUser.Meta):
+        constraints = [
+            models.UniqueConstraint(
+                Lower("email"),
+                condition=~models.Q(email=""),
+                name="ghpcfe_user_email_ci_unique",
+                violation_error_message="This email address is already in use.",
+            ),
+        ]
 
     def total_spend(self, date_range=None, cluster_id=None):
         filters = {"user": self.id}

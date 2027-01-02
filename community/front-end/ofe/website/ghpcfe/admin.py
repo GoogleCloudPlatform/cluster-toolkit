@@ -16,15 +16,12 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from .models import *  #pylint: disable=wildcard-import,unused-wildcard-import
-from .forms import UserCreationForm, UserUpdateForm
 import json
 from django.utils.html import format_html
 
 
 class UserAdmin(BaseUserAdmin):
     """ Custom UserAdmin """
-    add_form = UserCreationForm
-    form = UserUpdateForm
     model = User
     list_display = (
         "username",
