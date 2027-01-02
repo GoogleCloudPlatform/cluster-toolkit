@@ -93,11 +93,11 @@ variable "managed_lustre_options" {
 variable "lustre_options" {
   description = <<-EOT
     DDN EXAScaler Lustre client installer options (used when fs_type = "lustre"):
-      installer_protocol (string, default = "https") - Protocol ("https" or "http") used to download client-setup-tool and client-packages.
+      installer_protocol (string, default = "http") - Protocol ("https" or "http") used to download client-setup-tool and client-packages.
       client_setup_tool_sha256 (string, default = "") - SHA-256 digest that client-setup-tool must match before it is run. Empty skips the check.
     EOT
   type = object({
-    installer_protocol       = optional(string, "https")
+    installer_protocol       = optional(string, "http")
     client_setup_tool_sha256 = optional(string, "")
   })
   default  = {}

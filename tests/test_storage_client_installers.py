@@ -67,7 +67,7 @@ class ScriptTestCase(unittest.TestCase):
 
 class DdnInstallTest(ScriptTestCase):
 
-    def install(self, protocol: str = "https", sha256: str = "", curl_exit: int = 0) -> subprocess.CompletedProcess[str]:
+    def install(self, protocol: str = "http", sha256: str = "", curl_exit: int = 0) -> subprocess.CompletedProcess[str]:
         (self.dir / "filesystems").write_text("ext4\n")
         (self.dir / "fstab.last").touch()
         (self.dir / "tool").write_text(TOOL)
@@ -90,7 +90,7 @@ exit {curl_exit}
         })
 
     def test_installs_over_selected_protocol(self) -> None:
-        for protocol, sha256 in (("https", ""), ("https", TOOL_SHA256.upper()), ("http", TOOL_SHA256)):
+        for protocol, sha256 in (("http", ""), ("http", TOOL_SHA256), ("https", TOOL_SHA256.upper())):
             with self.subTest(protocol=protocol, sha256=sha256):
                 res = self.install(protocol, sha256)
                 self.assertEqual(res.returncode, 0, res.stderr)
@@ -114,17 +114,22 @@ exit {curl_exit}
 
 class WekaInstallTest(unittest.TestCase):
 
-    def test_playbook(self) -> None:
+    def tasks(self, protocol: str = "http", checksum: str = "") -> dict[str, dict]:
         playbook = yaml.safe_load(render(
             WEKA_TEMPLATES / "install-weka-client.yaml.tftpl",
-            server_ip="10.0.0.3", installer_protocol="https", installer_checksum="sha256:abc",
+            server_ip="10.0.0.3", installer_protocol=protocol, installer_checksum=checksum,
         ))
-        tasks = {t["name"]: t for t in playbook[0]["tasks"]}
+        return {t["name"]: t for t in playbook[0]["tasks"]}
 
-        download = tasks["Download WEKA client"]["ansible.builtin.get_url"]
-        self.assertEqual(download["url"], "https://10.0.0.3:14000/dist/v1/install")
-        self.assertEqual(download["checksum"], "sha256:abc")
+    def test_download(self) -> None:
+        for protocol, checksum in (("http", ""), ("https", "sha256:abc")):
+            with self.subTest(protocol):
+                download = self.tasks(protocol, checksum)["Download WEKA client"]["ansible.builtin.get_url"]
+                self.assertEqual(download["url"], f"{protocol}://10.0.0.3:14000/dist/v1/install")
+                self.assertEqual(download["checksum"], checksum)
 
+    def test_version_handling(self) -> None:
+        tasks = self.tasks()
         condition = tasks["Validate WEKA version"]["ansible.builtin.assert"]["that"]
         pattern = condition.split("'")[1]
         for version, valid in (("4.4.1", True), ("4", True), ("", False), ("4.4.1;id", False), ("--help", False)):

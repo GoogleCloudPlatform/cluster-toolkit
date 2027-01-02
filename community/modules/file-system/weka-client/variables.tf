@@ -41,7 +41,7 @@ variable "server_ip" {
 variable "installer_protocol" {
   description = "Protocol (\"https\" or \"http\") used to download the WEKA client installation script from the backend."
   type        = string
-  default     = "https"
+  default     = "http"
   nullable    = false
 
   validation {
