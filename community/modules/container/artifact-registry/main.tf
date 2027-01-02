@@ -108,16 +108,18 @@ resource "google_secret_manager_secret_version" "repo_password_secret_version" {
 # IAM BINDINGS
 ##############################
 
-data "google_project" "project" {
-  count      = var.use_upstream_credentials && var.grant_secret_accessor_iam ? 1 : 0
-  project_id = var.project_id
+resource "google_project_service_identity" "artifact_registry" {
+  provider = google-beta
+  count    = var.use_upstream_credentials && var.grant_secret_accessor_iam ? 1 : 0
+  project  = var.project_id
+  service  = "artifactregistry.googleapis.com"
 }
 
 resource "google_secret_manager_secret_iam_member" "artifact_registry_secret_accessor" {
   count     = var.use_upstream_credentials && var.grant_secret_accessor_iam ? 1 : 0
   secret_id = local.create_secret ? google_secret_manager_secret.repo_password_secret[0].id : replace(var.repo_password_secret_version, "/\\/versions\\/[^\\/]+$/", "")
   role      = "roles/secretmanager.secretAccessor"
-  member    = "serviceAccount:service-${data.google_project.project[0].number}@gcp-sa-artifactregistry.iam.gserviceaccount.com"
+  member    = google_project_service_identity.artifact_registry[0].member
 }
 
 ##############################

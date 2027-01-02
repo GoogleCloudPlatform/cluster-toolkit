@@ -342,20 +342,12 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
             cluster=self.object
         ).exclude(status="d")
 
-        if not existing_registries.exists():
-            # Create a default registry if needed
-            default_registry = ContainerRegistry(
-                cluster=self.object,
-                # Defaults?
-            )
-            default_registry.save()
-
         ContainerRegistryFormSet = inlineformset_factory(
             Cluster,
             ContainerRegistry,
             form=ContainerRegistryForm,
-            extra=0,
-            can_delete=True
+            extra=0 if existing_registries.exists() else 1,
+            can_delete=True,
         )
 
         if self.request.POST:
@@ -376,7 +368,11 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         stored = []
         try:
             for registry in registries:
-                if registry.repo_password:
+                needs_secret = (
+                    registry.repo_mode == "REMOTE_REPOSITORY"
+                    and registry.use_upstream_credentials
+                )
+                if needs_secret and registry.repo_password:
                     try:
                         created, version_name = (
                             cloud_info.store_registry_password(registry)
@@ -390,6 +386,8 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                             "has roles/secretmanager.admin."
                         ) from err
                     stored.append((registry, created, version_name))
+                elif registry.repo_password:
+                    registry.repo_password = ""
                 registry.save()
         except Exception:
             for registry, created, version_name in reversed(stored):
@@ -822,7 +820,9 @@ class ClusterDeleteView(ClusterAdminRequiredMixin, DeleteView):
 
     def form_valid(self, form):
         registries = list(
-            ContainerRegistry.objects.filter(cluster=self.object)
+            ContainerRegistry.objects.select_related(
+                "cluster", "cluster__cloud_credential"
+            ).filter(cluster=self.object)
         )
         response = super().form_valid(form)
         for registry in registries:

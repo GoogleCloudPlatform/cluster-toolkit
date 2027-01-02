@@ -22,6 +22,7 @@ import builtins
 import contextlib
 import importlib.util
 import re
+import subprocess
 import types
 import unittest
 from pathlib import Path
@@ -200,12 +201,12 @@ class RegistrySecretTests(unittest.TestCase):
         )
         self.cloud_info.gcs_remove_bucket_acl = mock.Mock()
 
-    def _cluster_info(self, registries, use_containers=True):
+    def _cluster_info(self, registries, use_containers=True, utils=None):
         model = mock.Mock()
         module = _load(
             "cluster_manager/clusterinfo.py",
             cloud_info=self.cloud_info,
-            utils=mock.Mock(),
+            utils=utils or mock.Mock(),
             c2=mock.Mock(),
             timezone=mock.Mock(),
             ContainerRegistry=model,
@@ -277,6 +278,15 @@ class RegistrySecretTests(unittest.TestCase):
         self.assertTrue(deleted_name.startswith("projects/proj/secrets/ofe-reg-"))
 
         self.client.reset_mock()
+        self.client.create_secret.side_effect = RuntimeError("denied")
+        failed_create = _registry(repo_password="pw", secret_id=None)
+        with self.assertRaisesRegex(RuntimeError, "denied"):
+            self.cloud_info.store_registry_password(failed_create)
+        self.assertIsNone(failed_create.secret_id)
+        self.client.add_secret_version.assert_not_called()
+        self.client.delete_secret.assert_not_called()
+
+        self.client.reset_mock()
         self.client.create_secret.side_effect = _Conflict()
         self.client.add_secret_version.side_effect = RuntimeError("quota")
         existing = _registry(repo_password="pw", secret_id=MANAGED)
@@ -306,6 +316,11 @@ class RegistrySecretTests(unittest.TestCase):
                 self.instance = instance
                 self._cleaned = dict(cleaned_data)
                 self.errors = []
+                self.fields = {
+                    "repo_password": types.SimpleNamespace(
+                        widget=types.SimpleNamespace(attrs={})
+                    )
+                }
 
             def clean(self):
                 return dict(self._cleaned)
@@ -336,6 +351,25 @@ class RegistrySecretTests(unittest.TestCase):
         )
         self.assertEqual(managed_form.clean()["repo_username"], "user")
         self.assertEqual(managed_form.errors, [])
+        self.assertEqual(
+            managed_form.fields["repo_password"].widget.attrs.get("placeholder"),
+            "Leave blank to keep stored password",
+        )
+
+        # Remote repository without upstream credentials clears any submitted
+        # password instead of preserving it for Secret Manager storage.
+        unauth_form = forms_mod.ContainerRegistryForm(
+            _registry(secret_id=None),
+            {
+                **base_cleaned,
+                "use_upstream_credentials": False,
+                "repo_password": "autofilled",
+            },
+        )
+        self.assertIsNone(unauth_form.clean()["repo_password"])
+        self.assertNotIn(
+            "placeholder", unauth_form.fields["repo_password"].widget.attrs
+        )
 
         for label, inst in (
             ("no secret", _registry(secret_id=None)),
@@ -346,6 +380,9 @@ class RegistrySecretTests(unittest.TestCase):
         ):
             with self.subTest(label):
                 form = forms_mod.ContainerRegistryForm(inst, base_cleaned)
+                self.assertNotIn(
+                    "placeholder", form.fields["repo_password"].widget.attrs
+                )
                 with self.assertRaises(_ValidationError):
                     form.clean()
                 self.assertEqual(form.errors[0][0], "repo_password")
@@ -357,7 +394,9 @@ class RegistrySecretTests(unittest.TestCase):
             ValidationError=_ValidationError,
         ).ClusterUpdateView
         changed = _registry(repo_password="pw")
-        no_credentials = _registry(use_upstream_credentials=False)
+        no_credentials = _registry(
+            use_upstream_credentials=False, repo_password="stale"
+        )
         removed = _registry()
         formset = mock.Mock(deleted_objects=[removed])
         formset.save.return_value = [changed, no_credentials]
@@ -401,32 +440,61 @@ class RegistrySecretTests(unittest.TestCase):
             f"projects/proj/secrets/{reg_new.secret_id}", deleted_names
         )
 
+        # DB save failure after storing a secret rolls back the stored secret
+        # and lets the DB exception propagate.
+        self.client.reset_mock()
+        self.client.create_secret.side_effect = None
+        self.client.add_secret_version.side_effect = None
+        self.client.add_secret_version.return_value = types.SimpleNamespace(
+            name="projects/proj/secrets/new/versions/1"
+        )
+        save_fails = _registry(repo_password="pw-db", secret_id=None)
+        save_fails.save.side_effect = RuntimeError("db error")
+        formset = mock.Mock(deleted_objects=[])
+        formset.save.return_value = [save_fails]
+        with self.assertRaisesRegex(RuntimeError, "db error"):
+            view._save_registries(formset)
+        self.client.delete_secret.assert_called_once_with(
+            name=f"projects/proj/secrets/{save_fails.secret_id}"
+        )
+
     def test_get_container_registry_formset_excludes_deleted(self):
-        model = mock.Mock()
-        active_qs = mock.Mock()
-        active_qs.exists.return_value = True
-        model.objects.filter.return_value.exclude.return_value = active_qs
-        formset_cls = mock.Mock(return_value="formset-instance")
-        inlineformset_factory = mock.Mock(return_value=formset_cls)
-        mod = _load(
-            "views/clusters.py",
-            ContainerRegistry=model,
-            inlineformset_factory=inlineformset_factory,
-        )
-        view = mod.ClusterUpdateView.__new__(mod.ClusterUpdateView)
-        view.object = mock.Mock()
-        view.request = mock.Mock(POST={})
+        for exists, expected_extra in ((True, 0), (False, 1)):
+            with self.subTest(exists=exists):
+                model = mock.Mock()
+                active_qs = mock.Mock()
+                active_qs.exists.return_value = exists
+                model.objects.filter.return_value.exclude.return_value = (
+                    active_qs
+                )
+                formset_cls = mock.Mock(return_value="formset-instance")
+                inlineformset_factory = mock.Mock(return_value=formset_cls)
+                mod = _load(
+                    "views/clusters.py",
+                    ContainerRegistry=model,
+                    inlineformset_factory=inlineformset_factory,
+                )
+                view = mod.ClusterUpdateView.__new__(mod.ClusterUpdateView)
+                view.object = mock.Mock()
+                view.request = mock.Mock(POST={})
 
-        result = view.get_container_registry_formset()
+                result = view.get_container_registry_formset()
 
-        self.assertEqual(result, "formset-instance")
-        model.objects.filter.assert_called_once_with(cluster=view.object)
-        model.objects.filter.return_value.exclude.assert_called_once_with(
-            status="d"
-        )
-        formset_cls.assert_called_once_with(
-            instance=view.object, queryset=active_qs
-        )
+                self.assertEqual(result, "formset-instance")
+                model.assert_not_called()
+                model.objects.filter.assert_called_once_with(
+                    cluster=view.object
+                )
+                model.objects.filter.return_value.exclude.assert_called_once_with(
+                    status="d"
+                )
+                self.assertEqual(
+                    inlineformset_factory.call_args.kwargs["extra"],
+                    expected_extra,
+                )
+                formset_cls.assert_called_once_with(
+                    instance=view.object, queryset=active_qs
+                )
 
     def test_cluster_delete_view_removes_secrets(self):
         order = []
@@ -439,7 +507,10 @@ class RegistrySecretTests(unittest.TestCase):
         managed = _registry(secret_id=MANAGED)
         unmanaged = _registry(secret_id="ar-demo-secret")
         model = mock.Mock()
-        model.objects.filter.return_value = [managed, unmanaged]
+        model.objects.select_related.return_value.filter.return_value = [
+            managed,
+            unmanaged,
+        ]
         self.client.delete_secret.side_effect = (
             lambda **kw: order.append(("delete_secret", kw["name"]))
         )
@@ -455,7 +526,12 @@ class RegistrySecretTests(unittest.TestCase):
         response = view.form_valid(mock.Mock())
 
         self.assertEqual(response, "redirect")
-        model.objects.filter.assert_called_once_with(cluster=view.object)
+        model.objects.select_related.assert_called_once_with(
+            "cluster", "cluster__cloud_credential"
+        )
+        model.objects.select_related.return_value.filter.assert_called_once_with(
+            cluster=view.object
+        )
         self.assertEqual(order, ["db_delete", ("delete_secret", MANAGED_NAME)])
 
     def test_model_delete_clears_repo_password(self):
@@ -473,17 +549,26 @@ class RegistrySecretTests(unittest.TestCase):
     def test_form_valid_validates_partitions_before_storing_secrets(self):
         tx = mock.Mock()
         tx.atomic.side_effect = lambda: contextlib.nullcontext()
-        self.cloud_info.get_machine_types = mock.Mock(return_value=[])
+        self.cloud_info.get_machine_types = mock.Mock(
+            return_value={"n2-standard-4": {"vCPU": 4, "memory": 16384}}
+        )
         self.cloud_info.get_disk_types = mock.Mock(
             return_value=[
                 {"name": "pd-standard", "minSizeGB": 10, "maxSizeGB": 1000}
             ]
         )
+        self.cloud_info.get_subnet_egress_info = mock.Mock(return_value=None)
         mod = _load(
             "views/clusters.py",
             cloud_info=self.cloud_info,
             transaction=tx,
             ValidationError=_ValidationError,
+            MountPoint=mock.Mock(
+                objects=mock.Mock(filter=mock.Mock(return_value=[]))
+            ),
+            ClusterPartition=mock.Mock(
+                objects=mock.Mock(filter=mock.Mock(return_value=[]))
+            ),
         )
         view = mod.ClusterUpdateView.__new__(mod.ClusterUpdateView)
         view.object = mock.Mock(
@@ -492,17 +577,27 @@ class RegistrySecretTests(unittest.TestCase):
             cloud_zone="us-central1-a",
             controller_disk_type="pd-standard",
             controller_disk_size=100,
+            login_node_disk_type="pd-standard",
+            login_node_disk_size=100,
+            controller_instance_type="n2-standard-4",
+            login_node_instance_type="n2-standard-4",
+            spackdir="/opt/spack",
         )
         view.object.subnet.cloud_region = "us-central1"
         view.object.cloud_credential.detail = "{}"
         bad_part = mock.Mock(machine_type="missing-type")
-        partitions = mock.Mock()
+        partitions = mock.Mock(forms=[])
         partitions.is_valid.return_value = True
         partitions.save.return_value = [bad_part]
-        mountpoints = mock.Mock()
+        mountpoints = mock.Mock(
+            forms=[
+                mock.Mock(cleaned_data={"mount_path": "/opt", "DELETE": False})
+            ]
+        )
         mountpoints.is_valid.return_value = True
-        reg_formset = mock.Mock(forms=[])
+        reg_formset = mock.Mock(forms=[], deleted_objects=[])
         reg_formset.is_valid.return_value = True
+        reg_formset.save.return_value = [_registry(repo_password="pw")]
         view.get_context_data = mock.Mock(
             return_value={
                 "mountpoints_formset": mountpoints,
@@ -513,10 +608,17 @@ class RegistrySecretTests(unittest.TestCase):
         view.form_invalid = mock.Mock(return_value="invalid")
         form = mock.Mock()
         form.instance.use_containers = True
+        form.save.return_value = view.object
 
         result = view.form_valid(form)
 
         self.assertEqual(result, "invalid")
+        form.add_error.assert_called_once()
+        self.assertIsNone(form.add_error.call_args.args[0])
+        self.assertIn(
+            "invalid machine type: missing-type",
+            str(form.add_error.call_args.args[1]),
+        )
         self.client.create_secret.assert_not_called()
         self.client.add_secret_version.assert_not_called()
 
@@ -598,20 +700,50 @@ class RegistrySecretTests(unittest.TestCase):
                 "instances": [{"attributes": {"repository_id": "ar-demo"}}],
             }
         ]
-        for before, after in ((MANAGED, MANAGED), (None, "ar-demo-secret")):
-            with self.subTest(before=before):
+        cases = (
+            ("managed secret", True, MANAGED, MANAGED, "r"),
+            ("unauthenticated", False, None, None, "r"),
+            ("auth missing secret", True, None, None, "i"),
+        )
+        for label, use_auth, before, after, expected_status in cases:
+            with self.subTest(label):
                 registry = _registry(
-                    status="i", repository_id=None, secret_id=before
+                    status="i",
+                    repository_id=None,
+                    use_upstream_credentials=use_auth,
+                    secret_id=before,
                 )
                 info, _ = self._cluster_info([registry])
                 info._get_tf_state_resource = mock.Mock(return_value=state)
                 info.extract_and_update_registry_info({})
                 self.assertEqual(registry.secret_id, after)
                 self.assertEqual(registry.repository_id, "ar-demo")
-                self.assertEqual(registry.status, "r")
+                self.assertEqual(registry.status, expected_status)
                 self.assertTrue(registry.save.called)
 
+        # Soft-deleted rows are skipped so an in-flight apply cannot revive them.
+        deleted = _registry(status="d", repository_id=None, secret_id=MANAGED)
+        info, _ = self._cluster_info([deleted])
+        info._get_tf_state_resource = mock.Mock(return_value=state)
+        info.extract_and_update_registry_info({})
+        self.assertEqual(deleted.status, "d")
+        self.assertIsNone(deleted.repository_id)
+        deleted.save.assert_not_called()
+
     def test_apply_terraform_cleans_detached_secrets(self):
+        def _prep(info):
+            info.get_terraform_dir = mock.Mock(return_value="/tmp/tf")
+            info._get_credentials_file = mock.Mock(
+                return_value="/tmp/creds.json"
+            )
+            info.extract_and_update_registry_info = mock.Mock()
+            info._get_service_accounts = mock.Mock(return_value=[])
+            info._apply_service_account_permissions = mock.Mock()
+            info._create_model_instances_from_tf_state = mock.Mock(
+                return_value=[]
+            )
+            info._configure_spack_install_loc = mock.Mock()
+
         active = _registry(id=1, secret_id="ofe-reg-active")
         deleted = _registry(id=2, status="d", secret_id="ofe-reg-deleted")
         standard = _registry(
@@ -626,13 +758,7 @@ class RegistrySecretTests(unittest.TestCase):
             secret_id="ofe-reg-noauth",
         )
         info, _ = self._cluster_info([active, deleted, standard, no_auth])
-        info.get_terraform_dir = mock.Mock(return_value="/tmp/tf")
-        info._get_credentials_file = mock.Mock(return_value="/tmp/creds.json")
-        info.extract_and_update_registry_info = mock.Mock()
-        info._get_service_accounts = mock.Mock(return_value=[])
-        info._apply_service_account_permissions = mock.Mock()
-        info._create_model_instances_from_tf_state = mock.Mock(return_value=[])
-        info._configure_spack_install_loc = mock.Mock()
+        _prep(info)
 
         info._apply_terraform()
 
@@ -652,6 +778,43 @@ class RegistrySecretTests(unittest.TestCase):
         for row in (deleted, standard, no_auth):
             self.assertEqual(row.secret_id, "")
             row.save.assert_called_once_with(update_fields=["secret_id"])
+
+        with self.subTest("use_containers=False cleans active registry"):
+            self.client.reset_mock()
+            row = _registry(id=5, secret_id="ofe-reg-active")
+            info, _ = self._cluster_info([row], use_containers=False)
+            _prep(info)
+            info._apply_terraform()
+            self.client.delete_secret.assert_called_once_with(
+                name="projects/proj/secrets/ofe-reg-active"
+            )
+            self.assertEqual(row.secret_id, "")
+            row.save.assert_called_once_with(update_fields=["secret_id"])
+
+        with self.subTest("apply failure leaves detached secret intact"):
+            self.client.reset_mock()
+            row = _registry(id=6, status="d", secret_id="ofe-reg-deleted")
+            utils = mock.Mock()
+            utils.run_terraform.side_effect = subprocess.CalledProcessError(
+                1, ["terraform", "apply"]
+            )
+            info, _ = self._cluster_info([row], utils=utils)
+            _prep(info)
+            with self.assertRaises(subprocess.CalledProcessError):
+                info._apply_terraform()
+            self.client.delete_secret.assert_not_called()
+            self.assertEqual(row.secret_id, "ofe-reg-deleted")
+            row.save.assert_not_called()
+
+        with self.subTest("delete failure preserves secret_id"):
+            self.client.reset_mock()
+            self.client.delete_secret.side_effect = RuntimeError("unavailable")
+            row = _registry(id=7, status="d", secret_id="ofe-reg-deleted")
+            info, _ = self._cluster_info([row])
+            _prep(info)
+            info._apply_terraform()
+            self.assertEqual(row.secret_id, "ofe-reg-deleted")
+            row.save.assert_not_called()
 
     def test_destroy_removes_secret(self):
         cases = (

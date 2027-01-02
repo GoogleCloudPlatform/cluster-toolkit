@@ -1364,6 +1364,18 @@ class ContainerRegistryForm(forms.ModelForm):
             'repo_username': forms.TextInput(attrs={'class': 'form-control'}),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        fields = getattr(self, "fields", {})
+        if (
+            self.instance
+            and cloud_info.get_registry_secret_name(self.instance)
+            and "repo_password" in fields
+        ):
+            fields["repo_password"].widget.attrs["placeholder"] = (
+                "Leave blank to keep stored password"
+            )
+
     def clean_use_public_repository(self):
         """Ensure checkbox is always returned as True/False"""
         return self.cleaned_data.get("use_public_repository", False)
@@ -1404,6 +1416,9 @@ class ContainerRegistryForm(forms.ModelForm):
                 raise ValidationError(
                         "repo_password is required when using upstream credentials."
                     )
+
+            if not cleaned_data.get("use_upstream_credentials"):
+                cleaned_data["repo_password"] = None
 
             # If use_public_repository is set, enforce defaults
             if use_public_repository:

@@ -24,12 +24,12 @@ from functools import lru_cache
 import archspec.cpu
 import google.cloud.exceptions
 import googleapiclient.discovery
-from google.api_core.exceptions import Aborted, Conflict, PreconditionFailed
-try:
-    from google.api_core.exceptions import NotFound
-except ImportError:
-    class NotFound(Exception):
-        """Fallback when google.api_core.exceptions is partially stubbed."""
+from google.api_core.exceptions import (
+    Aborted,
+    Conflict,
+    NotFound,
+    PreconditionFailed,
+)
 from google.cloud import storage as gcs
 import google.cloud.secretmanager as secretmanager
 from google.cloud.billing_v1.services import cloud_catalog

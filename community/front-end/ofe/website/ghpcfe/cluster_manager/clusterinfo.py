@@ -740,9 +740,6 @@ class ClusterInfo:
                 attributes = instance.get("attributes", {})
                 repo_id = attributes.get("repository_id")
 
-                # Construct secret_id directly based on the repo_id pattern
-                secret_id = f"{repo_id}-secret" if repo_id else None
-
                 if repo_id:
                     # Extract the numeric ID from the module name in tfstate
                     # Example: "module.registry_5" should extract "5"
@@ -756,6 +753,9 @@ class ClusterInfo:
                         registry = self.cluster.container_registry_relations.filter(id=django_registry_id).first()
 
                         if registry:
+                            if registry.status == "d":
+                                continue
+
                             # Update repository_id if missing or different
                             if not registry.repository_id or registry.repository_id != repo_id:
                                 registry.repository_id = repo_id  # Full name with unique identifier
@@ -763,12 +763,14 @@ class ClusterInfo:
                                 registry.status = "i"
                                 registry.save(update_fields=["status"])
 
-                            # Update secret_id unless the secret is managed by OFE
-                            if not cloud_info.get_registry_secret_name(registry):
-                                registry.secret_id = secret_id
-
-                            # Set status to ready if both repository_id and secret_id are available
-                            if registry.repository_id and registry.secret_id:
+                            needs_secret = (
+                                registry.repo_mode == "REMOTE_REPOSITORY"
+                                and registry.use_upstream_credentials
+                            )
+                            if registry.repository_id and (
+                                not needs_secret
+                                or cloud_info.get_registry_secret_name(registry)
+                            ):
                                 registry.cloud_state = "m"
                                 registry.status = "r"
                                 registry.save(update_fields=["status"])

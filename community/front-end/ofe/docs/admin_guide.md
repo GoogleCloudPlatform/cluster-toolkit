@@ -917,10 +917,19 @@ database. TKFE now keeps it in Secret Manager. To move the existing passwords:
      cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
      /opt/gcluster/django-env/bin/python3 manage.py shell
    ' <<'EOF'
+   from django.db.models import Q
    from ghpcfe.cluster_manager.cloud_info import store_registry_password
    from ghpcfe.models import ContainerRegistry
-   ContainerRegistry.objects.filter(status="d").update(repo_password="")
-   for registry in ContainerRegistry.objects.filter(repo_password__gt=""):
+   ContainerRegistry.objects.filter(
+       Q(status="d")
+       | Q(use_upstream_credentials=False)
+       | ~Q(repo_mode="REMOTE_REPOSITORY")
+   ).update(repo_password="")
+   for registry in ContainerRegistry.objects.filter(
+       repo_mode="REMOTE_REPOSITORY",
+       use_upstream_credentials=True,
+       repo_password__gt="",
+   ):
        store_registry_password(registry)
        registry.save()
    EOF
