@@ -902,29 +902,49 @@ without interrupting the service.
 ### Moving registry passwords to Secret Manager on an existing deployment
 
 Earlier TKFE releases kept the upstream password of a container registry in the
-database. TKFE now keeps it in Secret Manager and moves the password of an
-existing cluster the next time that cluster is reconfigured. Registries that
-were already removed, or whose cluster was destroyed, need one manual step:
+database. TKFE now keeps it in Secret Manager. To move the existing passwords:
 
 1. Stop the web application and update `/opt/gcluster/cluster-toolkit` as in the
    previous section. Then rebuild the Cluster Toolkit, which contains the
-   updated `artifact-registry` module, clear the unused passwords, and start the
-   web application again:
+   updated `artifact-registry` module, and move the passwords. The script clears
+   the passwords of removed registries, and prints the project and the new
+   secret of each other registry:
 
    ```shell
    sudo -u gcluster bash -c '
      export PATH=$PATH:/usr/local/go/bin &&
-     make -B -C /opt/gcluster/cluster-toolkit ghpc &&
+     make -B -C /opt/gcluster/cluster-toolkit ghpc </dev/null &&
      cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website &&
-     /opt/gcluster/django-env/bin/python3 manage.py shell -c "from ghpcfe.models import ContainerRegistry as R; R.objects.filter(status=\"d\").update(repo_password=\"\")"
-   '
+     /opt/gcluster/django-env/bin/python3 manage.py shell
+   ' <<'EOF'
+   from ghpcfe.cluster_manager.cloud_info import store_registry_password
+   from ghpcfe.models import ContainerRegistry
+   ContainerRegistry.objects.filter(status="d").update(repo_password="")
+   for registry in ContainerRegistry.objects.filter(repo_password__gt=""):
+       store_registry_password(registry)
+       registry.save()
+       print(registry.get_project_id(), registry.secret_id)
+   EOF
+   ```
+
+2. Give the Artifact Registry service agent access to each new secret.
+   Otherwise the next step fails to update the repository after the old secret
+   is deleted, and images that are not cached cannot be pulled.
+
+   ```shell
+   gcloud secrets add-iam-policy-binding <secret> --project=<project> \
+     --member=serviceAccount:service-<project number>@gcp-sa-artifactregistry.iam.gserviceaccount.com \
+     --role=roles/secretmanager.secretAccessor
+   ```
+
+3. Start the web application and reconfigure (via **Edit Cluster**) each running
+   cluster that has a registry with upstream credentials:
+
+   ```shell
    sudo supervisorctl start 'gcluster-uvicorn-background:*'
    ```
 
-2. Reconfigure (via **Edit Cluster**) each running cluster that has a registry
-   with upstream credentials.
-
-3. Change the password at the upstream registry and enter the new one via
+4. Change the password at the upstream registry and enter the new one via
    **Edit Cluster**, because older blueprint files, Terraform state versions and
    backups can still hold the old password.
 
