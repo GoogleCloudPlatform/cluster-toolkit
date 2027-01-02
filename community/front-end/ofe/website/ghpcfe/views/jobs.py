@@ -18,10 +18,8 @@ from decimal import Decimal
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.contrib.auth.views import redirect_to_login
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.http import Http404, HttpResponseRedirect
 from django.urls import reverse, reverse_lazy
 from django.views import generic
@@ -32,7 +30,7 @@ from ..permissions import (
     filter_clusters_for_user,
     filter_jobs_for_user,
 )
-from ..models import Application, Job, Cluster, ContainerJob, User
+from ..models import Application, Job, Cluster, ContainerJob
 from ..serializers import JobSerializer
 from ..forms import JobForm, ContainerJobForm
 from ..cluster_manager import c2, cloud_info, utils
@@ -40,91 +38,6 @@ from .view_utils import GCSFile, StreamingFileView, RegistryDataHelper
 import logging
 
 logger = logging.getLogger(__name__)
-
-_QUOTA_ROUNDING_TOLERANCE = Decimal("0.005")
-_JOB_COST_QUANT = Decimal("0.001")
-_JOB_ALREADY_SUBMITTED_ERROR = (
-    "Job has already been submitted and cannot be started again."
-)
-
-
-def _check_user_quota(user, job_cost, exclude_job_cost=Decimal(0)):
-    """Return an error string if user cannot afford job_cost, else None."""
-    if user.quota_type == "u":
-        return None
-    if user.quota_type == "l":
-        current_spend = user.total_spend() - exclude_job_cost
-        quota_remaining = user.quota_amount - current_spend
-        # Fudge to nearest cent to avoid "apparently equal" issues in user
-        # display
-        if job_cost > (quota_remaining + _QUOTA_ROUNDING_TOLERANCE):
-            return (
-                "Error: Insufficient quota remaining (have "
-                f"${quota_remaining:0.2f}, job would require "
-                f"${job_cost:0.2f})"
-            )
-        return None
-    return "Error: Cannot submit job. User quota disabled"
-
-
-def _check_submission_user(user, job_cost, exclude_job_cost=Decimal(0)):
-    """Return (login_uid, error_message) for user submitting job_cost."""
-    quota_error = _check_user_quota(
-        user, job_cost, exclude_job_cost=exclude_job_cost
-    )
-    if quota_error is not None:
-        return None, quota_error
-    try:
-        return user.socialaccount_set.first().uid, None
-    except AttributeError:
-        if user.is_superuser:
-            return "0", None
-        return (
-            None,
-            "You are not signed in with a Google Account. "
-            "This is required for job submission.",
-        )
-
-
-def _save_and_submit_job(view, form):
-    """Quantize job_cost, check user & quota atomically, save, and dispatch."""
-    view.object.job_cost = (
-        view.object.node_price
-        * view.object.number_of_nodes
-        * view.object.wall_clock_time_limit
-        / Decimal(60)
-    ).quantize(_JOB_COST_QUANT)
-
-    with transaction.atomic():
-        locked_user = User.objects.select_for_update().get(
-            pk=view.request.user.pk
-        )
-        user_uid, submit_error = _check_submission_user(
-            locked_user, view.object.job_cost
-        )
-        if not submit_error:
-            view.object.status = "p"
-            view.object.save()
-    if submit_error:
-        form.add_error(None, submit_error)
-        return view.form_invalid(form)
-    try:
-        BackendJobRun.dispatch_job(view.object, user_uid)
-    except Exception:
-        try:
-            Job.objects.filter(
-                pk=view.object.pk, user=view.request.user, status="p"
-            ).delete()
-        except Exception:  # pylint: disable=broad-except
-            logger.exception(
-                "Failed to delete unsubmitted job %s after dispatch error",
-                view.object.pk,
-            )
-        raise
-    messages.success(view.request, "Job sent to Cluster")
-    return HttpResponseRedirect(
-        reverse("job-detail", kwargs={"pk": view.object.pk})
-    )
 
 
 def _clusters_for_app_and_user(app, user):
@@ -316,7 +229,35 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
             )
             return self.form_invalid(form)
 
-        return _save_and_submit_job(self, form)
+        self.object.job_cost = (
+            self.object.node_price
+            * self.object.number_of_nodes
+            * self.object.wall_clock_time_limit
+            / Decimal(60)
+        )
+
+        if self.object.user.quota_type == "d":
+            form.add_error(
+                None, "Error: Cannot submit job. User quota disabled"
+            )
+            return self.form_invalid(form)
+        if self.object.user.quota_type == "l":
+            quota_remaining = (
+                self.object.user.quota_amount - self.object.user.total_spend()
+            )
+            # Fudge to nearest cent to avoid "apparently equal" issues in user
+            # display
+            if self.object.job_cost > (quota_remaining - Decimal(0.005)):
+                form.add_error(
+                    None,
+                    "Error: Insufficient quota remaining (have "
+                    f"${quota_remaining:0.2f}, job would require "
+                    f"${self.object.job_cost:0.2f})",
+                )
+                return self.form_invalid(form)
+
+        self.object.save()
+        return BackendJobRun().post(self.request, pk=self.object.pk)
 
     def get_initial(self):
         application, cluster = self._get_authorized_app_and_cluster()
@@ -443,7 +384,35 @@ class JobRerunView(LoginRequiredMixin, generic.CreateView):
             )
             return self.form_invalid(form)
 
-        return _save_and_submit_job(self, form)
+        self.object.job_cost = (
+            self.object.node_price
+            * self.object.number_of_nodes
+            * self.object.wall_clock_time_limit
+            / Decimal(60)
+        )
+
+        if self.object.user.quota_type == "d":
+            form.add_error(
+                None, "Error: Cannot submit job. User quota disabled"
+            )
+            return self.form_invalid(form)
+        if self.object.user.quota_type == "l":
+            quota_remaining = (
+                self.object.user.quota_amount - self.object.user.total_spend()
+            )
+            # Fudge to nearest cent to avoid "apparently equal" issues in user
+            # display
+            if self.object.job_cost > (quota_remaining - Decimal(0.005)):
+                form.add_error(
+                    None,
+                    "Error: Insufficient quota remaining (have "
+                    f"${quota_remaining:0.2f}, job would require "
+                    f"${self.object.job_cost:0.2f})",
+                )
+                return self.form_invalid(form)
+
+        self.object.save()
+        return BackendJobRun().post(self.request, pk=self.object.pk)
 
     def get_initial(self):
         initial = super().get_initial().copy()
@@ -589,33 +558,60 @@ class JobViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class BackendJobRun(LoginRequiredMixin, generic.View):
-    """Backend handler to push job info to c2daemon on the cluster"""
+    """Push job info to c2daemon on the cluster.
 
-    def handle_no_permission(self):
-        if not self.request.user.is_authenticated:
-            return redirect_to_login(
-                reverse("job-detail", kwargs={"pk": self.kwargs["pk"]})
-            )
-        return super().handle_no_permission()
+    Has no URL route: JobCreateView2 and JobRerunView check the user's quota,
+    save a new job, and then call post() directly.
+    """
 
-    @staticmethod
-    def dispatch_job(job, user_uid):
+    def post(self, request, pk):
+        job = get_object_or_404(
+            Job.objects.select_related("containerjob").filter(
+                user=request.user
+            ),
+            pk=pk,
+        )
+        if (
+            job.cluster_id is None
+            or not filter_clusters_for_user(
+                Cluster.objects.filter(pk=job.cluster_id), request.user
+            ).exists()
+        ):
+            raise PermissionDenied()
+
         # Determine whether this is a containerjob
-        if isinstance(job, ContainerJob):
-            container_job = job
-            logger.info("Using containerjob instance for pk=%s", job.id)
-        else:
-            try:
-                container_job = job.containerjob
-                logger.info("Found containerjob row for pk=%s", job.id)
-            except ContainerJob.DoesNotExist:
-                container_job = None
-                logger.info("No container row for pk=%s; normal job", job.id)
+        try:
+            job = job.containerjob
+            is_container_job = True
+            logger.info("Found containerjob row for pk=%s", pk)
+        except ContainerJob.DoesNotExist:
+            is_container_job = False
+            logger.info("No container row for pk=%s; normal job", pk)
 
-        cluster_id = job.cluster_id
+        job.status = "p"
+        job.save()
+        cluster_id = job.cluster.id
 
-        # N.B not base64 encoding the job script because the pubsub
-        # library uses protobuf anyway
+        try:
+            user_uid = job.user.socialaccount_set.first().uid
+        except AttributeError:
+            if job.user.is_superuser:
+                user_uid = "0"
+            else:
+                # User doesn't have a Google SocialAccount.
+                messages.error(
+                    request,
+                    "You are not signed in with a Google Account. This is "
+                    "required for job submission.",
+                )
+                job.status = "n"
+                job.save()
+                return HttpResponseRedirect(
+                    reverse("job-detail", kwargs={"pk": pk})
+                )
+
+        # N.B not base64 encoding the job script because the pubsub library uses
+        # protobuf anyway
         # Base Job data
         message_data = {
             "job_id": job.id,
@@ -642,12 +638,9 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
             message_data["gpus_per_node"] = job.partition.GPU_per_node
 
         # Container fields
-        if container_job is not None:
-            container_payload = container_job.get_container_payload()
-            logger.debug(
-                "Job is container-based. Container payload: %s",
-                container_payload,
-            )
+        if is_container_job:
+            container_payload = job.get_container_payload()
+            logger.debug("Job is container-based. Container payload: %s", container_payload)
             message_data.update(container_payload)
 
         # Log the final dict just before sending
@@ -660,59 +653,5 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
             callback_data={"job_id": job.id},
             data=message_data,
         )
-
-    def post(self, request, pk):
-        error_message = None
-        user_uid = None
-        with transaction.atomic():
-            user = User.objects.select_for_update().get(pk=request.user.pk)
-            job = get_object_or_404(
-                Job.objects.select_for_update().filter(user=request.user),
-                pk=pk,
-            )
-            if (
-                job.cluster_id is None
-                or not filter_clusters_for_user(
-                    Cluster.objects.filter(pk=job.cluster_id), request.user
-                ).exists()
-            ):
-                raise PermissionDenied()
-
-            if job.status != "n":
-                error_message = _JOB_ALREADY_SUBMITTED_ERROR
-            else:
-                job_cost = job.job_cost or Decimal(0)
-                user_uid, error_message = _check_submission_user(
-                    user, job_cost, exclude_job_cost=job_cost
-                )
-
-            if error_message is None:
-                updated = Job.objects.filter(
-                    pk=pk, user=request.user, status="n"
-                ).update(status="p")
-                if not updated:
-                    error_message = _JOB_ALREADY_SUBMITTED_ERROR
-                else:
-                    job.status = "p"
-
-        if error_message is not None:
-            messages.error(request, error_message)
-            return HttpResponseRedirect(
-                reverse("job-detail", kwargs={"pk": pk})
-            )
-
-        try:
-            self.dispatch_job(job, user_uid)
-        except Exception:
-            try:
-                if Job.objects.filter(
-                    pk=pk, user=request.user, status="p"
-                ).update(status="n"):
-                    job.status = "n"
-            except Exception:  # pylint: disable=broad-except
-                logger.exception(
-                    "Failed to revert job %s status after dispatch error", pk
-                )
-            raise
         messages.success(request, "Job sent to Cluster")
         return HttpResponseRedirect(reverse("job-detail", kwargs={"pk": pk}))

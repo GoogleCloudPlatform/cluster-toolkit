@@ -482,11 +482,6 @@ urlpatterns += [
         name="backend-custom-app-install",
     ),
     path(
-        "backend/job-run/<int:pk>",
-        BackendJobRun.as_view(),
-        name="backend-job-run",
-    ),
-    path(
         "backend/user-gcp-auth/<int:pk>",
         BackendAuthUserGCP.as_view(),
         name="backend-user-gcp-auth",

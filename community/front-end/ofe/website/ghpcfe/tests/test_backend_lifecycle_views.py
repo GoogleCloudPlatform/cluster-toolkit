@@ -18,7 +18,6 @@ Importable without Django so root unittest/pytest runs these tests directly.
 """
 
 import asyncio
-import contextlib
 import importlib.util
 import re
 import sys
@@ -1347,7 +1346,6 @@ class BackendActionTemplateTests(unittest.TestCase):
             "backend-user-gcp-auth",
             "backend-spack-install",
             "backend-custom-app-install",
-            "backend-job-run",
         )
         pattern = re.compile(
             rf'<a\b[^>]*href=[\'"]{{%\s*url\s+[\'"](?:{"|".join(re.escape(u) for u in post_only_urls)})[\'"]',
@@ -1824,7 +1822,7 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             self.assertIn("application-detail", resp.url)
             self.assertEqual(c2_mod.send_command.call_args.args[:2], (3, expected_cmd))
 
-        # Jobs: BackendJobRun.handle_no_permission + JobCreateView2 / JobRerunView
+        # Jobs: JobCreateView2 / JobRerunView
         from decimal import Decimal
 
         part = types.SimpleNamespace(
@@ -1845,14 +1843,10 @@ class RemainingBackendPostViewTests(unittest.TestCase):
         )
         app_obj = types.SimpleNamespace(pk=5, id=5, install_loc=None, cluster_id=7, cluster=cluster)
         job_user = _StubUser("alice", is_authenticated=True)
-        job_user.pk = 11
         job_user.quota_type = "l"
         job_user.quota_amount = Decimal("100.00")
         job_user.total_spend = lambda: Decimal("25.00")
         job_user.quota_remaining = lambda: Decimal("75.00")
-        job_user.socialaccount_set = types.SimpleNamespace(
-            first=lambda: types.SimpleNamespace(uid="google-uid-11")
-        )
         existing_job = types.SimpleNamespace(
             pk=20,
             id=20,
@@ -1931,12 +1925,6 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             "django.core.exceptions": _module(
                 "django.core.exceptions", PermissionDenied=_PermissionDenied
             ),
-            "django.db": _module(
-                "django.db",
-                transaction=types.SimpleNamespace(
-                    atomic=contextlib.nullcontext
-                ),
-            ),
             "django.http": _module(
                 "django.http",
                 Http404=_Http404,
@@ -1980,13 +1968,6 @@ class RemainingBackendPostViewTests(unittest.TestCase):
                     )
                 ),
                 ContainerJob=type("ContainerJob", (), {"DoesNotExist": Exception}),
-                User=types.SimpleNamespace(
-                    objects=types.SimpleNamespace(
-                        select_for_update=lambda: types.SimpleNamespace(
-                            get=lambda pk: {job_user.pk: job_user}[pk]
-                        )
-                    )
-                ),
             ),
             f"{job_pkg}.serializers": _module(
                 f"{job_pkg}.serializers", JobSerializer=object
@@ -2013,17 +1994,12 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             ),
         }
         job_mod = _load_file(f"{job_pkg}.views.jobs", VIEWS_DIR / "jobs.py", job_stubs)
-        run_view = job_mod.BackendJobRun()
-        run_view.kwargs = {"pk": 21}
-        run_view.request = types.SimpleNamespace(user=anon)
-        self.assertTrue(
-            run_view.handle_no_permission().login_next.startswith("/job-detail/")
-        )
 
         with mock.patch.object(
             job_mod.BackendJobRun,
-            "dispatch_job",
-        ) as dispatch_job:
+            "post",
+            return_value=types.SimpleNamespace(url="/job-detail/21"),
+        ) as run_post:
             jc = job_mod.JobCreateView2()
             jc.request = types.SimpleNamespace(user=job_user)
             jc.kwargs = {"app": 5, "cluster": 7}
@@ -2037,10 +2013,10 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             jc_resp = jc.form_valid(
                 types.SimpleNamespace(save=lambda commit=False: created_job)
             )
-            self.assertIn("job-detail", jc_resp.url)
-            dispatch_job.assert_called_once_with(created_job, "google-uid-11")
+            self.assertEqual(jc_resp.url, "/job-detail/21")
+            run_post.assert_called_once_with(jc.request, pk=21)
 
-            dispatch_job.reset_mock()
+            run_post.reset_mock()
             jr = job_mod.JobRerunView()
             jr.request = types.SimpleNamespace(user=job_user)
             jr.kwargs = {"job": 20}
@@ -2051,8 +2027,29 @@ class RemainingBackendPostViewTests(unittest.TestCase):
             jr_resp = jr.form_valid(
                 types.SimpleNamespace(save=lambda commit=False: created_job)
             )
-            self.assertIn("job-detail", jr_resp.url)
-            dispatch_job.assert_called_once_with(created_job, "google-uid-11")
+            self.assertEqual(jr_resp.url, "/job-detail/21")
+            run_post.assert_called_once_with(jr.request, pk=21)
+
+            # The job costs $1.50 and the user has already spent $25.00.
+            for quota_type, amount, error in (
+                ("d", "100.00", "quota disabled"),
+                ("l", "26.00", "Insufficient quota"),
+            ):
+                job_user.quota_type = quota_type
+                job_user.quota_amount = Decimal(amount)
+                for view in (jc, jr):
+                    with self.subTest(view=type(view).__name__, quota=quota_type):
+                        run_post.reset_mock()
+                        created_job.save.reset_mock()
+                        view.form_invalid = lambda form: "invalid"
+                        form = types.SimpleNamespace(
+                            save=lambda commit=False: created_job,
+                            add_error=mock.MagicMock(),
+                        )
+                        self.assertEqual(view.form_valid(form), "invalid")
+                        self.assertIn(error, form.add_error.call_args.args[1])
+                        created_job.save.assert_not_called()
+                        run_post.assert_not_called()
 
 
 if __name__ == "__main__":

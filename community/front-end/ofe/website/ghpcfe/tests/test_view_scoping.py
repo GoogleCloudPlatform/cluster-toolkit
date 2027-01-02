@@ -18,8 +18,6 @@ Importable without Django so root pytest/unittest runs these tests directly.
 """
 
 import asyncio
-import contextlib
-from decimal import Decimal
 import importlib.util
 import sys
 import types
@@ -304,66 +302,15 @@ class JobViewsScopingTests(unittest.TestCase):
         self.cluster_base_qs = _StubQuerySet(["c1"])
         self.cluster_filter_result = _StubQuerySet(["c1"], exists_val=True)
         self.cluster_filter_calls = []
-        self.atomic_depth = 0
-        self.lock_order = []
-        self.locked_users = {}
-        self.job_update_return = 1
-        self.job_update_calls = []
-        self.job_update_side_effect = None
-        self.job_delete_calls = []
-        self.job_delete_side_effect = None
-
-        @contextlib.contextmanager
-        def _fake_atomic():
-            self.atomic_depth += 1
-            try:
-                yield
-            finally:
-                self.atomic_depth -= 1
 
         def _cluster_filter(**kw):
             qs = self.cluster_filter_result.filter(**kw)
             self.cluster_filter_calls.append(qs)
             return qs
 
-        def _job_select_for_update():
-            self.assertGreater(self.atomic_depth, 0)
-            self.lock_order.append("Job")
-            return self.job_select_qs
-
-        def _job_filter(**filter_kw):
-            def _update(**update_kw):
-                if update_kw.get("status") == "p":
-                    self.assertGreater(self.atomic_depth, 0)
-                self.job_update_calls.append((filter_kw, update_kw))
-                if self.job_update_side_effect is not None:
-                    return self.job_update_side_effect(filter_kw, update_kw)
-                return self.job_update_return
-
-            def _delete():
-                self.job_delete_calls.append(filter_kw)
-                if self.job_delete_side_effect is not None:
-                    return self.job_delete_side_effect(filter_kw)
-                return (1, {})
-
-            return types.SimpleNamespace(update=_update, delete=_delete)
-
-        def _user_select_for_update():
-            self.assertGreater(self.atomic_depth, 0)
-            self.lock_order.append("User")
-
-            def _get(pk):
-                return self.locked_users[pk]
-
-            return types.SimpleNamespace(get=_get)
-
         job_objects = types.SimpleNamespace(
             all=lambda: self.job_base_qs,
-            filter=_job_filter,
-            select_for_update=_job_select_for_update,
-        )
-        user_objects = types.SimpleNamespace(
-            select_for_update=_user_select_for_update,
+            select_related=lambda *a: self.job_select_qs,
         )
         cluster_objects = types.SimpleNamespace(
             all=lambda: self.cluster_base_qs,
@@ -419,10 +366,6 @@ class JobViewsScopingTests(unittest.TestCase):
             "django.core.exceptions": _module(
                 "django.core.exceptions", PermissionDenied=_PermissionDenied
             ),
-            "django.db": _module(
-                "django.db",
-                transaction=types.SimpleNamespace(atomic=_fake_atomic),
-            ),
             "django.http": _module(
                 "django.http",
                 Http404=_Http404,
@@ -454,7 +397,6 @@ class JobViewsScopingTests(unittest.TestCase):
                 ContainerJob=type(
                     "ContainerJob", (), {"DoesNotExist": type("DoesNotExist", (Exception,), {})}
                 ),
-                User=types.SimpleNamespace(objects=user_objects),
             ),
             f"{pkg}.serializers": _module(
                 f"{pkg}.serializers", JobSerializer=type("JobSerializer", (), {})
@@ -664,17 +606,19 @@ class JobViewsScopingTests(unittest.TestCase):
                 )
             tampered.save.assert_not_called()
 
+    def test_backend_job_run_has_no_url_route(self):
+        src = (GHPCFE_DIR / "urls.py").read_text(encoding="utf-8")
+        self.assertNotIn("BackendJobRun", src)
+        self.assertNotIn("backend/job-run", src)
+
     def test_backend_job_run_enforces_owner_and_checks_cluster_before_save(self):
         mod = self._load_jobs()
         normal = _StubUser(pk=2, is_authenticated=True)
-        normal.quota_type = "u"
-        self.locked_users[2] = normal
         job_obj = types.SimpleNamespace(
             id=55,
             cluster_id=9,
             cluster=types.SimpleNamespace(id=9),
             status="n",
-            job_cost=Decimal("5.00"),
             save=mock.MagicMock(),
         )
 
@@ -700,10 +644,7 @@ class JobViewsScopingTests(unittest.TestCase):
         ):
             with self.assertRaises(_PermissionDenied):
                 view.post(types.SimpleNamespace(user=normal), pk=55)
-        self.assertEqual(self.lock_order, ["User", "Job"])
-        self.assertEqual(self.atomic_depth, 0)
         self.assertEqual(job_obj.status, "n")
-        self.assertEqual(self.job_update_calls, [])
         job_obj.save.assert_not_called()
         self.assertEqual(
             captured_cluster_qs[-1].filters,
@@ -716,14 +657,11 @@ class JobViewsScopingTests(unittest.TestCase):
         with self.assertRaises(_PermissionDenied):
             view.post(types.SimpleNamespace(user=normal), pk=55)
         self.assertEqual(job_obj.status, "n")
-        self.assertEqual(self.job_update_calls, [])
         job_obj.save.assert_not_called()
 
-        # Missing Google SocialAccount leaves status "n" without updating the job
+        # Missing Google SocialAccount resets status to "n" and saves the job
         social_user = _StubUser(pk=2, is_authenticated=True, is_superuser=False)
-        social_user.quota_type = "u"
         social_user.socialaccount_set = types.SimpleNamespace(first=lambda: None)
-        self.locked_users[2] = social_user
 
         class _NoSocialJob:
             id = 56
@@ -731,7 +669,6 @@ class JobViewsScopingTests(unittest.TestCase):
             cluster = types.SimpleNamespace(id=9)
             user = social_user
             status = "n"
-            job_cost = Decimal("5.00")
             save = mock.MagicMock()
 
             @property
@@ -741,549 +678,12 @@ class JobViewsScopingTests(unittest.TestCase):
         no_social_job = _NoSocialJob()
         self.get_404_handler = lambda klass, **kw: no_social_job
         self.cluster_filter_result = _StubQuerySet(["c1"], exists_val=True)
-        stale_su_request_user = _StubUser(
-            pk=2, is_authenticated=True, is_superuser=True
-        )
-        mod.messages.error.reset_mock()
-        resp = view.post(
-            types.SimpleNamespace(user=stale_su_request_user), pk=56
-        )
+        resp = view.post(types.SimpleNamespace(user=social_user), pk=56)
         self.assertIn("job-detail", resp.url)
         self.assertEqual(no_social_job.status, "n")
-        self.assertEqual(self.job_update_calls, [])
-        no_social_job.save.assert_not_called()
+        self.assertEqual(no_social_job.save.call_count, 2)
         mod.c2.send_command.assert_not_called()
         mod.messages.error.assert_called_once()
-        self.assertIn("Google Account", mod.messages.error.call_args[0][1])
-
-    def test_backend_job_run_enforces_new_status_and_spend_quota(self):
-        mod = self._load_jobs()
-        view = mod.BackendJobRun()
-        self.cluster_filter_result = _StubQuerySet(["c1"], exists_val=True)
-
-        stale_request_user = _StubUser(
-            pk=12, is_authenticated=True, is_superuser=False
-        )
-        stale_request_user.quota_type = "u"
-        stale_request_user.quota_amount = Decimal("9999.00")
-        stale_request_user.total_spend = lambda: Decimal("0.00")
-        stale_request_user.socialaccount_set = types.SimpleNamespace(
-            first=lambda: types.SimpleNamespace(uid="google-uid-12")
-        )
-
-        def _make_user(quota_type, quota_amount="100.00", total_spend="0.00"):
-            u = _StubUser(pk=12, is_authenticated=True, is_superuser=False)
-            u.quota_type = quota_type
-            u.quota_amount = Decimal(quota_amount)
-            u.total_spend = lambda: Decimal(total_spend)
-            u.socialaccount_set = types.SimpleNamespace(
-                first=lambda: types.SimpleNamespace(uid="google-uid-12")
-            )
-            self.locked_users[12] = u
-            return u
-
-        def _make_job(status="n", job_cost=Decimal("20.00"), container_payload=None):
-            class _RunJob:
-                def __init__(self):
-                    self.id = 88
-                    self.cluster_id = 9
-                    self.cluster = types.SimpleNamespace(id=9)
-                    self.status = status
-                    self.job_cost = job_cost
-                    self.run_script = "#!/bin/bash\necho hi"
-                    self.number_of_nodes = 2
-                    self.partition = types.SimpleNamespace(
-                        name="compute", GPU_per_node=0
-                    )
-                    self.application = types.SimpleNamespace(load_command="")
-                    self.ranks_per_node = 1
-                    self.threads_per_rank = 1
-                    self.wall_clock_time_limit = 60
-                    self.input_data = ""
-                    self.result_data = ""
-                    self.save = mock.MagicMock()
-
-                @property
-                def containerjob(self):
-                    if container_payload is None:
-                        raise mod.ContainerJob.DoesNotExist()
-                    return types.SimpleNamespace(
-                        get_container_payload=lambda: dict(container_payload)
-                    )
-
-            return _RunJob()
-
-        def _bind_job(job_instance, expected_user):
-            def _lookup(klass, *, pk):
-                self.assertEqual(klass.filters, [{"user": expected_user}])
-                return {job_instance.id: job_instance}[pk]
-
-            self.get_404_handler = _lookup
-
-        # Non-"n" statuses are rejected without updating or dispatching to C2.
-        user = _make_user("u")
-        for status in ("p", "q", "d", "r", "u", "c", "e"):
-            with self.subTest(status=status):
-                mod.c2.send_command.reset_mock()
-                mod.messages.error.reset_mock()
-                self.job_update_calls.clear()
-                job = _make_job(status=status)
-                _bind_job(job, user)
-                resp = view.post(types.SimpleNamespace(user=user), pk=88)
-                self.assertIn("job-detail", resp.url)
-                self.assertEqual(job.status, status)
-                self.assertEqual(self.job_update_calls, [])
-                mod.c2.send_command.assert_not_called()
-                mod.messages.error.assert_called_once()
-                self.assertIn(
-                    "already been submitted",
-                    mod.messages.error.call_args[0][1],
-                )
-
-        # Disabled and unknown quota types on locked User are rejected even when
-        # request.user holds a stale unlimited quota snapshot.
-        for bad_quota in ("d", "x"):
-            with self.subTest(quota_type=bad_quota):
-                mod.c2.send_command.reset_mock()
-                mod.messages.error.reset_mock()
-                self.job_update_calls.clear()
-                _make_user(bad_quota)
-                job = _make_job(status="n", job_cost=Decimal("10.00"))
-                _bind_job(job, stale_request_user)
-                resp = view.post(
-                    types.SimpleNamespace(user=stale_request_user), pk=88
-                )
-                self.assertIn("job-detail", resp.url)
-                self.assertEqual(job.status, "n")
-                self.assertEqual(self.job_update_calls, [])
-                mod.c2.send_command.assert_not_called()
-                self.assertIn(
-                    "quota disabled", mod.messages.error.call_args[0][1].lower()
-                )
-
-        # Limited quota: total_spend includes this job's persisted job_cost.
-        # Prior spend = $40, this job = $65 => total_spend = $105 > $100 quota.
-        mod.c2.send_command.reset_mock()
-        mod.messages.error.reset_mock()
-        self.job_update_calls.clear()
-        _make_user("l", quota_amount="100.00", total_spend="105.00")
-        job_over = _make_job(status="n", job_cost=Decimal("65.00"))
-        _bind_job(job_over, stale_request_user)
-        resp = view.post(types.SimpleNamespace(user=stale_request_user), pk=88)
-        self.assertIn("job-detail", resp.url)
-        self.assertEqual(job_over.status, "n")
-        self.assertEqual(self.job_update_calls, [])
-        mod.c2.send_command.assert_not_called()
-        self.assertIn(
-            "have $60.00, job would require $65.00",
-            mod.messages.error.call_args[0][1],
-        )
-
-        # Limited quota: sufficient budget must NOT double-count this job.
-        # Prior spend = $40, this job = $55 => total_spend = $95 <= $100 quota.
-        mod.c2.send_command.reset_mock()
-        mod.messages.error.reset_mock()
-        self.lock_order.clear()
-        self.job_update_calls.clear()
-        send_atomic_depths = []
-        mod.c2.send_command.side_effect = lambda *a, **kw: send_atomic_depths.append(
-            self.atomic_depth
-        )
-        u_ok = _make_user("l", quota_amount="100.00", total_spend="95.00")
-        job_ok = _make_job(
-            status="n",
-            job_cost=Decimal("55.00"),
-            container_payload={"container_image": "gcr.io/proj/img:latest"},
-        )
-        _bind_job(job_ok, u_ok)
-        resp = view.post(types.SimpleNamespace(user=u_ok), pk=88)
-        self.assertIn("job-detail", resp.url)
-        self.assertEqual(self.lock_order, ["User", "Job"])
-        self.assertEqual(job_ok.status, "p")
-        self.assertEqual(
-            self.job_update_calls,
-            [({"pk": 88, "user": u_ok, "status": "n"}, {"status": "p"})],
-        )
-        mod.c2.send_command.assert_called_once()
-        self.assertEqual(mod.c2.send_command.call_args.args[0], 9)
-        # C2 Pub/Sub dispatch must happen outside transaction.atomic().
-        self.assertEqual(send_atomic_depths, [0])
-        sent_data = mod.c2.send_command.call_args.kwargs["data"]
-        self.assertEqual(sent_data["container_image"], "gcr.io/proj/img:latest")
-
-        # Rounding tolerance boundary: job_cost up to quota_remaining + 0.005
-        # passes; job_cost > quota_remaining + 0.005 is rejected.
-        mod.c2.send_command.side_effect = None
-        for edge_cost in ("10.000", "10.004", "10.005"):
-            with self.subTest(edge_cost=edge_cost):
-                mod.c2.send_command.reset_mock()
-                u_edge_ok = _make_user(
-                    "l", quota_amount="10.00", total_spend=edge_cost
-                )
-                job_edge_ok = _make_job(status="n", job_cost=Decimal(edge_cost))
-                _bind_job(job_edge_ok, u_edge_ok)
-                view.post(types.SimpleNamespace(user=u_edge_ok), pk=88)
-                self.assertEqual(job_edge_ok.status, "p")
-                mod.c2.send_command.assert_called_once()
-
-        mod.c2.send_command.reset_mock()
-        mod.messages.error.reset_mock()
-        self.job_update_calls.clear()
-        _make_user("l", quota_amount="10.00", total_spend="10.006")
-        job_edge_over = _make_job(status="n", job_cost=Decimal("10.006"))
-        _bind_job(job_edge_over, stale_request_user)
-        view.post(types.SimpleNamespace(user=stale_request_user), pk=88)
-        self.assertEqual(job_edge_over.status, "n")
-        self.assertEqual(self.job_update_calls, [])
-        mod.c2.send_command.assert_not_called()
-        mod.messages.error.assert_called_once()
-        self.assertIn(
-            "have $10.00, job would require $10.01",
-            mod.messages.error.call_args[0][1],
-        )
-
-        # Concurrent status transition (CAS update returns 0) rejects cleanly.
-        mod.c2.send_command.reset_mock()
-        mod.messages.error.reset_mock()
-        self.job_update_return = 0
-        try:
-            u_cas = _make_user("u")
-            job_cas = _make_job(status="n", job_cost=Decimal("5.00"))
-            _bind_job(job_cas, u_cas)
-            resp = view.post(types.SimpleNamespace(user=u_cas), pk=88)
-            self.assertIn("job-detail", resp.url)
-            self.assertEqual(job_cas.status, "n")
-            mod.c2.send_command.assert_not_called()
-            mod.messages.error.assert_called_once()
-            self.assertIn(
-                "already been submitted",
-                mod.messages.error.call_args[0][1],
-            )
-        finally:
-            self.job_update_return = 1
-
-        # Dispatch failure reverts status from "p" back to "n" before re-raising.
-        mod.c2.send_command.reset_mock()
-        mod.messages.success.reset_mock()
-        self.job_update_calls.clear()
-        mod.c2.send_command.side_effect = RuntimeError("pubsub down")
-        try:
-            u_err = _make_user("u")
-            job_err = _make_job(status="n", job_cost=Decimal("5.00"))
-            _bind_job(job_err, u_err)
-            with self.assertRaisesRegex(RuntimeError, "pubsub down"):
-                view.post(types.SimpleNamespace(user=u_err), pk=88)
-            self.assertEqual(job_err.status, "n")
-            self.assertEqual(
-                self.job_update_calls,
-                [
-                    ({"pk": 88, "user": u_err, "status": "n"}, {"status": "p"}),
-                    ({"pk": 88, "user": u_err, "status": "p"}, {"status": "n"}),
-                ],
-            )
-            mod.messages.success.assert_not_called()
-
-            # Revert DB failure logs and preserves the original dispatch error.
-            self.job_update_calls.clear()
-
-            def _fail_on_revert(filter_kw, update_kw):
-                if update_kw.get("status") == "n":
-                    raise OSError("db locked")
-                return 1
-
-            self.job_update_side_effect = _fail_on_revert
-            job_revert_err = _make_job(status="n", job_cost=Decimal("5.00"))
-            _bind_job(job_revert_err, u_err)
-            with self.assertRaisesRegex(RuntimeError, "pubsub down"):
-                view.post(types.SimpleNamespace(user=u_err), pk=88)
-            self.assertEqual(job_revert_err.status, "p")
-            self.assertEqual(
-                self.job_update_calls,
-                [
-                    ({"pk": 88, "user": u_err, "status": "n"}, {"status": "p"}),
-                    ({"pk": 88, "user": u_err, "status": "p"}, {"status": "n"}),
-                ],
-            )
-        finally:
-            mod.c2.send_command.side_effect = None
-            self.job_update_side_effect = None
-
-        # Superuser without Google SocialAccount falls back to login_uid="0".
-        mod.c2.send_command.reset_mock()
-        su = _StubUser(pk=12, is_authenticated=True, is_superuser=True)
-        su.quota_type = "u"
-        su.socialaccount_set = types.SimpleNamespace(first=lambda: None)
-        self.locked_users[12] = su
-        job_su = _make_job(status="n", job_cost=Decimal("5.00"))
-        _bind_job(job_su, su)
-        resp = view.post(types.SimpleNamespace(user=su), pk=88)
-        self.assertIn("job-detail", resp.url)
-        self.assertEqual(job_su.status, "p")
-        self.assertEqual(
-            mod.c2.send_command.call_args.kwargs["data"]["login_uid"], "0"
-        )
-
-        # None job_cost is treated as $0 under limited quota with positive balance.
-        mod.c2.send_command.reset_mock()
-        u_none = _make_user("l", quota_amount="10.00", total_spend="0.00")
-        job_none = _make_job(status="n", job_cost=None)
-        _bind_job(job_none, u_none)
-        resp = view.post(types.SimpleNamespace(user=u_none), pk=88)
-        self.assertIn("job-detail", resp.url)
-        self.assertEqual(job_none.status, "p")
-        mod.c2.send_command.assert_called_once()
-
-        # Falsy job_cost values (None, 0.000) still reject disabled or overdrawn users.
-        for falsy_cost in (None, Decimal("0.000")):
-            for bad_quota, spend, expected_err in (
-                ("d", "0.00", "quota disabled"),
-                ("l", "15.00", "insufficient quota remaining"),
-            ):
-                with self.subTest(falsy_cost=falsy_cost, quota_type=bad_quota):
-                    mod.c2.send_command.reset_mock()
-                    mod.messages.error.reset_mock()
-                    self.job_update_calls.clear()
-                    _make_user(bad_quota, quota_amount="10.00", total_spend=spend)
-                    job_zero = _make_job(status="n", job_cost=falsy_cost)
-                    _bind_job(job_zero, stale_request_user)
-                    resp = view.post(
-                        types.SimpleNamespace(user=stale_request_user), pk=88
-                    )
-                    self.assertIn("job-detail", resp.url)
-                    self.assertEqual(job_zero.status, "n")
-                    self.assertEqual(self.job_update_calls, [])
-                    mod.c2.send_command.assert_not_called()
-                    mod.messages.error.assert_called_once()
-                    self.assertIn(
-                        expected_err,
-                        mod.messages.error.call_args[0][1].lower(),
-                    )
-
-    def test_job_create_and_rerun_check_quota_atomically_before_save(self):
-        mod = self._load_jobs()
-        stale_request_user = _StubUser(pk=21, is_authenticated=True)
-        stale_request_user.quota_type = "u"
-        stale_request_user.quota_amount = Decimal("9999.00")
-        stale_request_user.total_spend = lambda: Decimal("0.00")
-
-        locked_user = _StubUser(pk=21, is_authenticated=True)
-        locked_user.quota_type = "l"
-        locked_user.quota_amount = Decimal("10.00")
-        locked_user.total_spend = lambda: Decimal("8.00")
-        locked_user.socialaccount_set = types.SimpleNamespace(
-            first=lambda: types.SimpleNamespace(uid="google-uid-21")
-        )
-        self.locked_users[21] = locked_user
-
-        cluster = types.SimpleNamespace(
-            pk=20,
-            id=20,
-            cloud_region="us-central1",
-            cloud_zone="us-central1-a",
-            cloud_credential=types.SimpleNamespace(detail="{}"),
-        )
-        app = types.SimpleNamespace(
-            pk=10, id=10, install_loc=None, cluster_id=20, load_command=""
-        )
-        part = types.SimpleNamespace(
-            cluster_id=20,
-            name="compute",
-            machine_type="n2-standard-4",
-            GPU_per_node=0,
-        )
-
-        class _StubNewJob:
-            def __init__(self, on_save=None):
-                self.pk = None
-                self.id = None
-                self.cluster_id = 20
-                self.application_id = 10
-                self.cluster = cluster
-                self.partition = part
-                self.application = app
-                self.number_of_nodes = 5
-                self.ranks_per_node = 1
-                self.threads_per_rank = 1
-                self.wall_clock_time_limit = 70
-                self.run_script = "#!/bin/bash\necho hi"
-                self.input_data = ""
-                self.result_data = ""
-                self.status = "n"
-                self.save = mock.MagicMock(side_effect=self._do_save)
-                self._on_save = on_save
-
-            def _do_save(self):
-                self.pk = self.id = 99
-                if self._on_save is not None:
-                    self._on_save()
-
-            @property
-            def containerjob(self):
-                raise mod.ContainerJob.DoesNotExist()
-
-        for view_cls, kwargs, lookup in (
-            (
-                mod.JobCreateView2,
-                {"app": 10, "cluster": 20},
-                lambda klass, **kw: app if kw.get("pk") == 10 else cluster,
-            ),
-            (
-                mod.JobRerunView,
-                {"job": 77},
-                lambda klass, **kw: types.SimpleNamespace(
-                    pk=77, cluster_id=20, application_id=10
-                ),
-            ),
-        ):
-            with self.subTest(view=view_cls.__name__):
-                self.get_404_handler = lookup
-                self.cluster_filter_result = _StubQuerySet([cluster], exists_val=True)
-                self.app_base_qs = _StubQuerySet([app], exists_val=True)
-                self.lock_order.clear()
-                invalid_atomic_depths = []
-
-                view = view_cls()
-                view.request = types.SimpleNamespace(user=stale_request_user)
-                view.kwargs = kwargs
-                view.form_invalid = lambda f: (
-                    invalid_atomic_depths.append(self.atomic_depth),
-                    "INVALID",
-                )[1]
-
-                new_job = _StubNewJob()
-                form = types.SimpleNamespace(
-                    save=lambda commit=False, obj=new_job: obj,
-                    add_error=mock.MagicMock(),
-                )
-                mod.c2.send_command.reset_mock()
-                res = view.form_valid(form)
-                self.assertEqual(res, "INVALID")
-                self.assertEqual(self.lock_order, ["User"])
-                # form_invalid must run after transaction.atomic() exits.
-                self.assertEqual(invalid_atomic_depths, [0])
-                new_job.save.assert_not_called()
-                mod.c2.send_command.assert_not_called()
-                form.add_error.assert_called_once()
-                self.assertIn(
-                    "Insufficient quota remaining",
-                    form.add_error.call_args[0][1],
-                )
-
-                # Verify job_cost is quantized to 3 decimal places before quota check.
-                self.assertEqual(new_job.job_cost, Decimal("5.833"))
-                self.assertEqual(new_job.job_cost.as_tuple().exponent, -3)
-
-                # Disabled and unknown quota types also fail closed without saving.
-                for bad_quota in ("d", "x"):
-                    locked_user.quota_type = bad_quota
-                    self.lock_order.clear()
-                    new_job.save.reset_mock()
-                    mod.c2.send_command.reset_mock()
-                    form.add_error.reset_mock()
-                    res = view.form_valid(form)
-                    self.assertEqual(res, "INVALID")
-                    self.assertEqual(self.lock_order, ["User"])
-                    new_job.save.assert_not_called()
-                    mod.c2.send_command.assert_not_called()
-                    self.assertIn(
-                        "quota disabled", form.add_error.call_args[0][1].lower()
-                    )
-
-                # Non-superuser without Google SocialAccount fails closed without saving.
-                locked_user.quota_type = "l"
-                locked_user.quota_amount = Decimal("20.00")
-                locked_user.socialaccount_set = types.SimpleNamespace(
-                    first=lambda: None
-                )
-                self.lock_order.clear()
-                new_job.save.reset_mock()
-                mod.c2.send_command.reset_mock()
-                form.add_error.reset_mock()
-                res = view.form_valid(form)
-                self.assertEqual(res, "INVALID")
-                self.assertEqual(self.lock_order, ["User"])
-                new_job.save.assert_not_called()
-                mod.c2.send_command.assert_not_called()
-                self.assertIn(
-                    "google account", form.add_error.call_args[0][1].lower()
-                )
-
-                # Allowed path: save() runs in status="p" inside transaction.atomic(),
-                # while C2 dispatch runs after transaction.atomic() exits.
-                locked_user.socialaccount_set = types.SimpleNamespace(
-                    first=lambda: types.SimpleNamespace(uid="google-uid-21")
-                )
-                self.lock_order.clear()
-                save_atomic_depths = []
-                send_atomic_depths = []
-                allowed_job = _StubNewJob(
-                    on_save=lambda: save_atomic_depths.append(self.atomic_depth)
-                )
-                allowed_form = types.SimpleNamespace(
-                    save=lambda commit=False, obj=allowed_job: obj,
-                    add_error=mock.MagicMock(),
-                )
-                mod.c2.send_command.reset_mock()
-                mod.c2.send_command.side_effect = (
-                    lambda *a, **kw: send_atomic_depths.append(self.atomic_depth)
-                )
-                try:
-                    res = view.form_valid(allowed_form)
-                    self.assertIn("job-detail", res.url)
-                    self.assertEqual(self.lock_order, ["User"])
-                    self.assertEqual(save_atomic_depths, [1])
-                    self.assertEqual(send_atomic_depths, [0])
-                    self.assertEqual(allowed_job.status, "p")
-                    allowed_form.add_error.assert_not_called()
-                    mod.c2.send_command.assert_called_once()
-                    self.assertEqual(
-                        mod.c2.send_command.call_args.kwargs["callback_data"],
-                        {"job_id": 99},
-                    )
-                    self.assertEqual(
-                        mod.c2.send_command.call_args.kwargs["data"]["login_uid"],
-                        "google-uid-21",
-                    )
-
-                    # Dispatch failure cleans up the newly created status="p" row
-                    # so transient errors do not leak user quota.
-                    self.job_delete_calls.clear()
-                    self.job_delete_side_effect = None
-                    mod.c2.send_command.side_effect = RuntimeError("pubsub down")
-                    err_job = _StubNewJob()
-                    with self.assertRaisesRegex(RuntimeError, "pubsub down"):
-                        view.form_valid(
-                            types.SimpleNamespace(
-                                save=lambda commit=False, obj=err_job: obj,
-                                add_error=mock.MagicMock(),
-                            )
-                        )
-                    self.assertEqual(
-                        self.job_delete_calls,
-                        [{"pk": 99, "user": stale_request_user, "status": "p"}],
-                    )
-
-                    # Cleanup failure must not mask the original dispatch error.
-                    self.job_delete_calls.clear()
-                    self.job_delete_side_effect = mock.MagicMock(
-                        side_effect=OSError("db locked")
-                    )
-                    err_job2 = _StubNewJob()
-                    with self.assertRaisesRegex(RuntimeError, "pubsub down"):
-                        view.form_valid(
-                            types.SimpleNamespace(
-                                save=lambda commit=False, obj=err_job2: obj,
-                                add_error=mock.MagicMock(),
-                            )
-                        )
-                    self.assertEqual(
-                        self.job_delete_calls,
-                        [{"pk": 99, "user": stale_request_user, "status": "p"}],
-                    )
-                finally:
-                    mod.c2.send_command.side_effect = None
-                    self.job_delete_side_effect = None
-                    locked_user.quota_amount = Decimal("10.00")
 
 
 class ApplicationAndAsyncScopingTests(unittest.TestCase):
