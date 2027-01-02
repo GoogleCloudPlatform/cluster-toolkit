@@ -15,6 +15,7 @@
 """Tests for values written to cluster blueprints and network Terraform files."""
 
 import ast
+import html
 import importlib.util
 import json
 import re
@@ -105,8 +106,11 @@ class _SafeStr(str):
 
 
 def _load_yaml_str():
-    library = mock.Mock(filter=lambda func: func)
-    return _load(
+    registered = {}
+    library = mock.Mock(
+        filter=lambda func: registered.setdefault(func.__name__, func)
+    )
+    mod = _load(
         "ofe_bp.templatetags.yaml_extras",
         GHPCFE / "templatetags" / "yaml_extras.py",
         {
@@ -123,7 +127,10 @@ def _load_yaml_str():
                 "ofe_bp.cluster_manager", utils=utils
             ),
         },
-    ).yaml_str
+    )
+    assert mod.register is library
+    assert "yaml_str" in registered
+    return registered["yaml_str"]
 
 
 def _load_vpc():
@@ -149,7 +156,6 @@ def _load_clusterinfo(no_whitespace_or_control, no_leading_hyphen):
     names = (
         "django",
         "django.core",
-        "django.core.exceptions",
         "django.template",
         "django.utils",
         "google",
@@ -165,6 +171,10 @@ def _load_clusterinfo(no_whitespace_or_control, no_leading_hyphen):
         CLUSTER_MANAGER / "clusterinfo.py",
         {
             **{name: mock.MagicMock() for name in names},
+            "django.core.exceptions": _module(
+                "django.core.exceptions",
+                ValidationError=type("ValidationError", (Exception,), {}),
+            ),
             "ofe_bp.models": mock.MagicMock(
                 no_whitespace_or_control_validator=no_whitespace_or_control,
                 no_leading_hyphen_validator=no_leading_hyphen,
@@ -245,12 +255,31 @@ class MountFieldTests(unittest.TestCase):
             "mount_path": "/data",
             "mount_options": "",
         }
+        context_keys = {
+            "server_name": "server_ip",
+            "export_name": "remote_mount",
+            "mount_path": "local_mount",
+            "mount_options": "mount_options",
+        }
         cases = [
             ({}, None),
             ({"server_name": None}, None),
             ({"mount_options": "rw,hard"}, None),
-            *(({key: bad}, "whitespace or control") for key in good for bad in ("a\nb", "a\r", "a b", "a\tb", "a\x00b")),
-            *(({key: "-o"}, "must not start with '-'") for key in ("server_name", "mount_path")),
+            *(
+                (
+                    {key: bad},
+                    rf"Mount 1 \({context_keys[key]}\): .*whitespace or control",
+                )
+                for key in good
+                for bad in ("a\nb", "a\r", "a b", "a\tb", "a\x00b")
+            ),
+            *(
+                (
+                    {key: "-o"},
+                    rf"Mount 1 \({context_keys[key]}\): .*must not start with '-'",
+                )
+                for key in ("server_name", "mount_path")
+            ),
         ]
         for changes, expected_error in cases:
             with self.subTest(changes=changes):
@@ -324,9 +353,20 @@ class BlueprintTemplateTests(unittest.TestCase):
     @staticmethod
     def _subst_yaml_str(text, yaml_str):
         text = re.sub(
-            r"\{% filter yaml_str %\}(.*?)\{% endfilter %\}",
+            r"\{% autoescape off %\}\{% filter yaml_str %\}(.*?)\{% endfilter %\}\{% endautoescape %\}",
             lambda m: yaml_str(
                 re.sub(r"\{\{.*?\}\}", lambda _: SPECIAL, m.group(1))
+            ),
+            text,
+        )
+        text = re.sub(
+            r"\{% filter yaml_str %\}(.*?)\{% endfilter %\}",
+            lambda m: yaml_str(
+                re.sub(
+                    r"\{\{.*?\}\}",
+                    lambda _: html.escape(SPECIAL, quote=True),
+                    m.group(1),
+                )
             ),
             text,
         )
@@ -336,19 +376,31 @@ class BlueprintTemplateTests(unittest.TestCase):
 
     def test_filesystem_settings_round_trip(self):
         yaml_str = _load_yaml_str()
-        text = (BLUEPRINT_DIR / "filesystem_config.yaml.j2").read_text()
-        text = text.split("{% load yaml_extras %}")[1]
-        text = text.replace("{{ storage_id }}", "mount_num_1")
-        text = self._subst_yaml_str(text, yaml_str)
-        (module,) = yaml.safe_load(text)
-        self.assertEqual(module["id"], "mount_num_1")
-        self.assertEqual(
-            module["settings"],
-            dict.fromkeys(
-                ("server_ip", "remote_mount", "local_mount", "mount_options", "fs_type"),
-                SPECIAL.replace("$(", "\\$("),
-            ),
+        expected = SPECIAL.replace("$(", "\\$(")
+        template = (
+            (BLUEPRINT_DIR / "filesystem_config.yaml.j2")
+            .read_text()
+            .split("{% load yaml_extras %}")[1]
+            .replace("{{ storage_id }}", "mount_num_1")
         )
+        for server_ip in (SPECIAL, None, ""):
+            with self.subTest(server_ip=server_ip):
+                text = re.sub(
+                    r"\{% if server_ip %\}(.*?)\{% endif %\}",
+                    lambda m, ip=server_ip: m.group(1) if ip else "",
+                    template,
+                    flags=re.S,
+                )
+                text = self._subst_yaml_str(text, yaml_str)
+                (module,) = yaml.safe_load(text)
+                self.assertEqual(module["id"], "mount_num_1")
+                expected_settings = dict.fromkeys(
+                    ("remote_mount", "local_mount", "mount_options", "fs_type"),
+                    expected,
+                )
+                if server_ip:
+                    expected_settings["server_ip"] = expected
+                self.assertEqual(module["settings"], expected_settings)
 
     def test_artifact_registry_settings_round_trip(self):
         yaml_str = _load_yaml_str()
@@ -571,6 +623,20 @@ class VpcTerraformFilesTests(unittest.TestCase):
                         )
                     run_terraform.assert_not_called()
                     self.assertFalse((Path(tmp) / "vpcs" / "vpc_4").exists())
+
+    def test_generate_vpc_tf_datablock_rejects_other_network_names(self):
+        vpc_mod = _load_vpc()
+        for cloud_id in ('a"\n}', "${var.region}", "", None):
+            with self.subTest(cloud_id=cloud_id):
+                with tempfile.TemporaryDirectory() as tmp:
+                    vpc = types.SimpleNamespace(
+                        id=4, cloud_provider="GCP", cloud_id=cloud_id
+                    )
+                    with self.assertRaisesRegex(
+                        ValueError, "Invalid VPC network name"
+                    ):
+                        vpc_mod.generate_vpc_tf_datablock(vpc, Path(tmp))
+                    self.assertFalse((Path(tmp) / "vpc.tf").exists())
 
 
 if __name__ == "__main__":

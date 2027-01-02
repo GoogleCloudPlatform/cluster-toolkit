@@ -236,9 +236,14 @@ class ClusterInfo:
             }
             # Rows saved before the model validators existed are not rechecked.
             for key in ("server_ip", "remote_mount", "local_mount", "mount_options"):
-                no_whitespace_or_control_validator(context[key])
-            for key in ("server_ip", "local_mount"):
-                no_leading_hyphen_validator(context[key])
+                try:
+                    no_whitespace_or_control_validator(context[key])
+                    if key in ("server_ip", "local_mount"):
+                        no_leading_hyphen_validator(context[key])
+                except (ValidationError, ValueError) as err:
+                    raise type(err)(
+                        f"Mount {mp.id} ({key}): {err}"
+                    ) from err
             rendered_yaml = template.render(context)
             indented_yaml = self.indent_text(rendered_yaml, 1) # Indent as necessary...
             filesystems_yaml.append(indented_yaml)

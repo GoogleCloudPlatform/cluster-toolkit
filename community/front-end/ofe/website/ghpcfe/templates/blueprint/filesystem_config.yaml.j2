@@ -21,8 +21,8 @@ limitations under the License.
   outputs:
   - network_storage
   settings:
-    server_ip: {{ server_ip | yaml_str }}
-    remote_mount: {{ remote_mount | yaml_str }}
+    {% if server_ip %}server_ip: {{ server_ip | yaml_str }}
+    {% endif %}remote_mount: {{ remote_mount | yaml_str }}
     local_mount: {{ local_mount | yaml_str }}
     mount_options: {{ mount_options | yaml_str }}
     fs_type: {{ fs_type | yaml_str }}

@@ -31,7 +31,7 @@ limitations under the License.
 {{ uses_str }}
   settings:
     bandwidth_tier: {% if part.enable_tier1_networking %}tier_1_enabled{% else %}platform_default{% endif %}
-    subnetwork_self_link: {% filter yaml_str %}projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}{% endfilter %}
+    subnetwork_self_link: {% autoescape off %}{% filter yaml_str %}projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}{% endfilter %}{% endautoescape %}
     {% if not part.enable_hyperthreads %}
     advanced_machine_features:
       threads_per_core: 1
@@ -42,7 +42,7 @@ limitations under the License.
     on_host_maintenance: MIGRATE
     {% endif %}
     {% if part.reservation_name %}
-    reservation_name: {% filter yaml_str %}projects/{{ cluster.project_id }}/reservations/{{ part.reservation_name }}{% endfilter %}
+    reservation_name: {% autoescape off %}{% filter yaml_str %}projects/{{ cluster.project_id }}/reservations/{{ part.reservation_name }}{% endfilter %}{% endautoescape %}
     {% endif %}
     node_count_dynamic_max: {{ part.dynamic_node_count }}
     node_count_static: {{ part.static_node_count }}
@@ -50,7 +50,7 @@ limitations under the License.
     disk_type: {{ part.boot_disk_type | yaml_str }}
     instance_image:
     {% if part.image %}
-      family: {% filter yaml_str %}{% if part.image.source_image_family != "Imported" %}image-{% endif %}{{ part.image.family }}{% endfilter %}
+      family: {% autoescape off %}{% filter yaml_str %}{% if part.image.source_image_family != "Imported" %}image-{% endif %}{{ part.image.family }}{% endfilter %}{% endautoescape %}
       project: {{ cluster.project_id | yaml_str }}
     {% else %}
       family: aci-cpu-rocky-linux-9-slurm-2605-amd64

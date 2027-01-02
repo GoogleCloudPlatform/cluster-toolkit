@@ -167,7 +167,7 @@ deployment_groups:
         family: aci-cpu-rocky-linux-9-slurm-2605-amd64
         project: advanced-compute-images
       num_instances: {{ cluster.num_login_nodes }}
-      subnetwork_self_link: {% filter yaml_str %}projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}{% endfilter %}
+      subnetwork_self_link: {% autoescape off %}{% filter yaml_str %}projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}{% endfilter %}{% endautoescape %}
       machine_type: {{ cluster.login_node_instance_type | yaml_str }}
       disk_type: {{ cluster.login_node_disk_type | yaml_str }}
       disk_size_gb: {{ cluster.login_node_disk_size }}

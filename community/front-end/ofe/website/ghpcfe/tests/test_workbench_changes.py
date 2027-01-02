@@ -167,7 +167,7 @@ def test_startup_script_uses_sticky_bit_for_mount_points(tmp_path):
         "ln -sfn -- '/data/my shared dir' '/home/jupyter/data_my shared dir'"
         in script
     )
-    assert "mount '10.0.0.2:/export two' '/data/my shared dir'" in script
+    assert "mount -- '10.0.0.2:/export two' '/data/my shared dir'" in script
     assert (
         "printf '%s\\n' '10.0.0.2:/export is mounted at /data/shared' "
         ">> /home/jupyter/DATA_LOSS_WARNING.txt"

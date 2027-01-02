@@ -287,7 +287,7 @@ EOF
                     quoted_link_name = shlex.quote(link_name)
                     f.write(f"mkdir -p -- {quoted_mount_path}\n")
                     f.write(
-                        "mount "
+                        "mount -- "
                         + shlex.quote(
                             f"{mp.export.filesystem.hostname_or_ip}:{mp.export.export_name}"
                         )

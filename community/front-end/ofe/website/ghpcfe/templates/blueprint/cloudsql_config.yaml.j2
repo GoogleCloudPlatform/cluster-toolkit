@@ -20,5 +20,5 @@ limitations under the License.
   id: slurm-sql
   use: [hpc_network]
   settings:
-    sql_instance_name: {% filter yaml_str %}sql-{{ cluster_id }}{% endfilter %}
+    sql_instance_name: {% autoescape off %}{% filter yaml_str %}sql-{{ cluster_id }}{% endfilter %}{% endautoescape %}
     tier: "db-g1-small"
