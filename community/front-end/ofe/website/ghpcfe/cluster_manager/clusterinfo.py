@@ -240,9 +240,10 @@ class ClusterInfo:
                     no_whitespace_or_control_validator(context[key])
                     if key in ("server_ip", "local_mount"):
                         no_leading_hyphen_validator(context[key])
-                except (ValidationError, ValueError) as err:
-                    raise type(err)(
-                        f"Mount {mp.id} ({key}): {err}"
+                except ValidationError as err:
+                    msg = getattr(err, "message", err)
+                    raise ValueError(
+                        f"Mount {mp.id} ({key}): {msg}"
                     ) from err
             rendered_yaml = template.render(context)
             indented_yaml = self.indent_text(rendered_yaml, 1) # Indent as necessary...

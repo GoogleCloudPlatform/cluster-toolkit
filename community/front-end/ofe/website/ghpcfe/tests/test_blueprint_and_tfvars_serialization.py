@@ -105,6 +105,17 @@ class _SafeStr(str):
     """Stand-in for Django's SafeString returned by mark_safe."""
 
 
+class _ValidationError(Exception):
+    """Stand-in for Django's ValidationError."""
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+    def __str__(self):
+        return repr([self.message])
+
+
 def _load_yaml_str():
     registered = {}
     library = mock.Mock(
@@ -173,7 +184,7 @@ def _load_clusterinfo(no_whitespace_or_control, no_leading_hyphen):
             **{name: mock.MagicMock() for name in names},
             "django.core.exceptions": _module(
                 "django.core.exceptions",
-                ValidationError=type("ValidationError", (Exception,), {}),
+                ValidationError=_ValidationError,
             ),
             "ofe_bp.models": mock.MagicMock(
                 no_whitespace_or_control_validator=no_whitespace_or_control,
@@ -210,7 +221,7 @@ class MountFieldTests(unittest.TestCase):
         def validate(value):
             found = bool(re.search(options["regex"], str(value)))
             if found == options["inverse_match"]:
-                raise ValueError(options["message"])
+                raise _ValidationError(options["message"])
 
         return validate
 
@@ -268,7 +279,7 @@ class MountFieldTests(unittest.TestCase):
             *(
                 (
                     {key: bad},
-                    rf"Mount 1 \({context_keys[key]}\): .*whitespace or control",
+                    rf"^Mount 1 \({context_keys[key]}\): Mount fields must not contain whitespace or control",
                 )
                 for key in good
                 for bad in ("a\nb", "a\r", "a b", "a\tb", "a\x00b")
@@ -276,7 +287,7 @@ class MountFieldTests(unittest.TestCase):
             *(
                 (
                     {key: "-o"},
-                    rf"Mount 1 \({context_keys[key]}\): .*must not start with '-'",
+                    rf"^Mount 1 \({context_keys[key]}\): Field must not start with '-'",
                 )
                 for key in ("server_name", "mount_path")
             ),
@@ -351,11 +362,23 @@ class BlueprintTemplateTests(unittest.TestCase):
                         self.assertIn(output, PLAIN_OUTPUTS)
 
     @staticmethod
-    def _subst_yaml_str(text, yaml_str):
+    def _expected(key):
+        return f"{key}:{SPECIAL.replace('$(', '\\$(')}"
+
+    @staticmethod
+    def _subst_yaml_str(text, yaml_str, overrides=None):
+        overrides = overrides or {}
+
+        def val(expr):
+            key = expr.strip()
+            return overrides[key] if key in overrides else f"{key}:{SPECIAL}"
+
         text = re.sub(
             r"\{% autoescape off %\}\{% filter yaml_str %\}(.*?)\{% endfilter %\}\{% endautoescape %\}",
             lambda m: yaml_str(
-                re.sub(r"\{\{.*?\}\}", lambda _: SPECIAL, m.group(1))
+                re.sub(
+                    r"\{\{\s*(.*?)\s*\}\}", lambda v: val(v.group(1)), m.group(1)
+                )
             ),
             text,
         )
@@ -363,48 +386,58 @@ class BlueprintTemplateTests(unittest.TestCase):
             r"\{% filter yaml_str %\}(.*?)\{% endfilter %\}",
             lambda m: yaml_str(
                 re.sub(
-                    r"\{\{.*?\}\}",
-                    lambda _: html.escape(SPECIAL, quote=True),
+                    r"\{\{\s*(.*?)\s*\}\}",
+                    lambda v: html.escape(val(v.group(1)), quote=True),
                     m.group(1),
                 )
             ),
             text,
         )
         return re.sub(
-            r"\{\{\s*[^}]+\|\s*yaml_str\s*\}\}", lambda _: yaml_str(SPECIAL), text
+            r"\{\{\s*([^}|]+?)\s*\|\s*yaml_str\s*\}\}",
+            lambda m: yaml_str(val(m.group(1))),
+            text,
         )
 
     def test_filesystem_settings_round_trip(self):
         yaml_str = _load_yaml_str()
-        expected = SPECIAL.replace("$(", "\\$(")
         template = (
             (BLUEPRINT_DIR / "filesystem_config.yaml.j2")
             .read_text()
             .split("{% load yaml_extras %}")[1]
             .replace("{{ storage_id }}", "mount_num_1")
         )
-        for server_ip in (SPECIAL, None, ""):
-            with self.subTest(server_ip=server_ip):
+        for server_ip, overrides in (
+            (SPECIAL, {}),
+            (None, {}),
+            ("", {}),
+            (SPECIAL, {"mount_options": ""}),
+        ):
+            with self.subTest(server_ip=server_ip, overrides=overrides):
                 text = re.sub(
                     r"\{% if server_ip %\}(.*?)\{% endif %\}",
                     lambda m, ip=server_ip: m.group(1) if ip else "",
                     template,
                     flags=re.S,
                 )
-                text = self._subst_yaml_str(text, yaml_str)
+                text = self._subst_yaml_str(text, yaml_str, overrides=overrides)
                 (module,) = yaml.safe_load(text)
                 self.assertEqual(module["id"], "mount_num_1")
-                expected_settings = dict.fromkeys(
-                    ("remote_mount", "local_mount", "mount_options", "fs_type"),
-                    expected,
-                )
+                expected_settings = {
+                    k: (None if overrides.get(k) == "" else self._expected(k))
+                    for k in (
+                        "remote_mount",
+                        "local_mount",
+                        "mount_options",
+                        "fs_type",
+                    )
+                }
                 if server_ip:
-                    expected_settings["server_ip"] = expected
+                    expected_settings["server_ip"] = self._expected("server_ip")
                 self.assertEqual(module["settings"], expected_settings)
 
     def test_artifact_registry_settings_round_trip(self):
         yaml_str = _load_yaml_str()
-        expected = SPECIAL.replace("$(", "\\$(")
         text = (BLUEPRINT_DIR / "artifact_registry_config.yaml.j2").read_text()
         text = text.split("{% load yaml_extras %}")[1]
         text = text.replace('{% if repo_mode == "REMOTE_REPOSITORY" %}', "")
@@ -422,29 +455,28 @@ class BlueprintTemplateTests(unittest.TestCase):
         self.assertEqual(
             module["settings"],
             {
-                "repo_mode": expected,
-                "format": expected,
+                "repo_mode": self._expected("repo_mode"),
+                "format": self._expected("format"),
                 "use_upstream_credentials": True,
-                "repo_mirror_url": expected,
-                "repo_username": expected,
-                "repo_password": expected,
+                "repo_mirror_url": self._expected("repo_mirror_url"),
+                "repo_username": self._expected("repo_username"),
+                "repo_password": self._expected("repo_password"),
             },
         )
 
     def test_cloudsql_settings_round_trip(self):
         yaml_str = _load_yaml_str()
-        expected = SPECIAL.replace("$(", "\\$(")
         text = (BLUEPRINT_DIR / "cloudsql_config.yaml.j2").read_text()
         text = text.split("{% load yaml_extras %}")[1]
         text = self._subst_yaml_str(text, yaml_str)
         (module,) = yaml.safe_load(text)
         self.assertEqual(
-            module["settings"]["sql_instance_name"], f"sql-{expected}"
+            module["settings"]["sql_instance_name"],
+            f"sql-{self._expected('cluster_id')}",
         )
 
     def test_cluster_config_round_trip(self):
         yaml_str = _load_yaml_str()
-        expected = SPECIAL.replace("$(", "\\$(")
         text = (BLUEPRINT_DIR / "cluster_config.yaml.j2").read_text()
         text = text.split("{% load yaml_extras %}")[1]
         text = text.replace("{% if artifact_registry_yaml %}", "")
@@ -472,27 +504,58 @@ class BlueprintTemplateTests(unittest.TestCase):
         ):
             text = text.replace(token, value)
         doc = yaml.safe_load(text)
-        self.assertEqual(doc["blueprint_name"], expected)
-        self.assertEqual(doc["vars"]["project_id"], expected)
-        self.assertEqual(doc["vars"]["deployment_name"], expected)
-        self.assertEqual(doc["vars"]["region"], expected)
-        self.assertEqual(doc["vars"]["zone"], expected)
-        self.assertEqual(doc["vars"]["labels"]["created_by"], expected)
+        self.assertEqual(
+            doc["blueprint_name"], self._expected("cluster.cloud_id")
+        )
+        self.assertEqual(
+            doc["vars"]["project_id"], self._expected("project_id")
+        )
+        self.assertEqual(
+            doc["vars"]["deployment_name"], self._expected("cluster.cloud_id")
+        )
+        self.assertEqual(
+            doc["vars"]["region"], self._expected("cluster.cloud_region")
+        )
+        self.assertEqual(
+            doc["vars"]["zone"], self._expected("cluster.cloud_zone")
+        )
+        self.assertEqual(
+            doc["vars"]["labels"]["created_by"], self._expected("site_name")
+        )
         modules = {m["id"]: m for m in doc["deployment_groups"][0]["modules"]}
-        self.assertEqual(modules["hpc_network"]["settings"]["network_name"], expected)
-        self.assertEqual(modules["hpc_network"]["settings"]["subnetwork_name"], expected)
-        self.assertEqual(modules["slurm_controller"]["settings"]["machine_type"], expected)
-        self.assertEqual(modules["slurm_controller"]["settings"]["disk_type"], expected)
+        self.assertEqual(
+            modules["hpc_network"]["settings"]["network_name"],
+            self._expected("cluster.subnet.vpc.cloud_id"),
+        )
+        self.assertEqual(
+            modules["hpc_network"]["settings"]["subnetwork_name"],
+            self._expected("cluster.subnet.cloud_id"),
+        )
+        self.assertEqual(
+            modules["slurm_controller"]["settings"]["machine_type"],
+            self._expected("cluster.controller_instance_type"),
+        )
+        self.assertEqual(
+            modules["slurm_controller"]["settings"]["disk_type"],
+            self._expected("cluster.controller_disk_type"),
+        )
         self.assertEqual(
             modules["slurm_login"]["settings"]["subnetwork_self_link"],
-            f"projects/{expected}/regions/{expected}/subnetworks/{expected}",
+            f"projects/{self._expected('cluster.project_id')}"
+            f"/regions/{self._expected('cluster.cloud_region')}"
+            f"/subnetworks/{self._expected('cluster.subnet.cloud_id')}",
         )
-        self.assertEqual(modules["slurm_login"]["settings"]["machine_type"], expected)
-        self.assertEqual(modules["slurm_login"]["settings"]["disk_type"], expected)
+        self.assertEqual(
+            modules["slurm_login"]["settings"]["machine_type"],
+            self._expected("cluster.login_node_instance_type"),
+        )
+        self.assertEqual(
+            modules["slurm_login"]["settings"]["disk_type"],
+            self._expected("cluster.login_node_disk_type"),
+        )
 
     def test_partition_config_round_trip(self):
         yaml_str = _load_yaml_str()
-        expected = SPECIAL.replace("$(", "\\$(")
         text = (BLUEPRINT_DIR / "partition_config.yaml.j2").read_text()
         text = text.split("{% load yaml_extras %}")[1]
         text = text.replace(
@@ -527,24 +590,42 @@ class BlueprintTemplateTests(unittest.TestCase):
         ):
             text = text.replace(token, value)
         part_mod, nodeset_mod = yaml.safe_load(text)
-        self.assertEqual(part_mod["settings"]["partition_name"], expected)
+        self.assertEqual(
+            part_mod["settings"]["partition_name"], self._expected("part.name")
+        )
         settings = nodeset_mod["settings"]
         self.assertEqual(
             settings["subnetwork_self_link"],
-            f"projects/{expected}/regions/{expected}/subnetworks/{expected}",
+            f"projects/{self._expected('cluster.project_id')}"
+            f"/regions/{self._expected('cluster.cloud_region')}"
+            f"/subnetworks/{self._expected('cluster.subnet.cloud_id')}",
         )
         self.assertEqual(
             settings["reservation_name"],
-            f"projects/{expected}/reservations/{expected}",
+            f"projects/{self._expected('cluster.project_id')}"
+            f"/reservations/{self._expected('part.reservation_name')}",
         )
         self.assertEqual(
             settings["instance_image"],
-            {"family": f"image-{expected}", "project": expected},
+            {
+                "family": f"image-{self._expected('part.image.family')}",
+                "project": self._expected("cluster.project_id"),
+            },
         )
-        self.assertEqual(settings["machine_type"], expected)
-        self.assertEqual(settings["disk_type"], expected)
-        self.assertEqual(settings["additional_disks"][0]["disk_type"], expected)
-        self.assertEqual(settings["guest_accelerator"][0]["type"], expected)
+        self.assertEqual(
+            settings["machine_type"], self._expected("part.machine_type")
+        )
+        self.assertEqual(
+            settings["disk_type"], self._expected("part.boot_disk_type")
+        )
+        self.assertEqual(
+            settings["additional_disks"][0]["disk_type"],
+            self._expected("part.additional_disk_type"),
+        )
+        self.assertEqual(
+            settings["guest_accelerator"][0]["type"],
+            self._expected("part.GPU_type"),
+        )
 
 
 class VpcTerraformFilesTests(unittest.TestCase):
