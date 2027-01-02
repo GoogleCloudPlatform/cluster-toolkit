@@ -2066,6 +2066,7 @@ class WorkbenchMountPoint(models.Model):
     mount_path = models.CharField(
         max_length=4096,
         help_text="Path on which to mount this filesystem",
+        validators=[MountPathValidator],
     )
 
     def __str__(self):

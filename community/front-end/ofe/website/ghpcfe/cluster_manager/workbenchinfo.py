@@ -52,6 +52,7 @@ class WorkbenchInfo:
         created_dir = False
         try:
             tfvars_data = self._build_terraform_vars()
+            self._validate_mount_points()
             self.workbench_dir.mkdir(parents=True)
             created_dir = True
 
@@ -337,7 +338,28 @@ EOF
 
                 f.write("\n")
 
+    def _validate_mount_points(self):
+        for mp in self.workbench.mount_points.order_by("mount_order"):
+            for field, error in (
+                ("mount_path", utils.validate_mount_path(mp.mount_path)),
+                ("export_name", utils.validate_export_name(mp.export.export_name)),
+                (
+                    "hostname_or_ip",
+                    utils.validate_hostname_or_ip(
+                        mp.export.filesystem.hostname_or_ip
+                    ),
+                ),
+            ):
+                if error:
+                    raise ValueError(
+                        f"Workbench {self.workbench.id} mount {mp.id} invalid {field}: {error}"
+                    )
+
     def _build_terraform_vars(self):
+        if self.workbench.subnet is None or self.workbench.subnet.vpc is None:
+            raise ValueError(
+                f"Workbench {self.workbench.id} has no subnet or VPC configured."
+            )
         region = self.workbench.cloud_region
         zone = self.workbench.cloud_zone
         network_name = self.workbench.subnet.vpc.cloud_id

@@ -389,6 +389,7 @@ class YamlScalarAndValidatorTests(unittest.TestCase):
             ("FilesystemExport", "export_name"): ["ExportNameValidator"],
             ("MountPoint", "mount_options"): ["MountOptionsValidator"],
             ("MountPoint", "mount_path"): ["MountPathValidator"],
+            ("WorkbenchMountPoint", "mount_path"): ["MountPathValidator"],
             ("ContainerRegistry", "repo_password"): ["NoControlCharsValidator"],
             ("ContainerRegistry", "repo_username"): ["NoControlCharsValidator"],
         }
@@ -525,6 +526,18 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
                 ),
             }
         )
+        part_e2_default = types.SimpleNamespace(
+            **{
+                **part.__dict__,
+                "id": 7,
+                "name": "comp-e2",
+                "machine_type": "e2-standard-4",
+                "reservation_name": "",
+                "image": None,
+                "additional_disk_count": 0,
+                "GPU_per_node": 0,
+            }
+        )
         valid_registry_fields = _model_field_names("ContainerRegistry")
 
         def _validate_registry_save(update_fields=None):
@@ -547,6 +560,41 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
             status="n",
             save=mock.Mock(side_effect=_validate_registry_save),
         )
+        reg_standard = types.SimpleNamespace(
+            **{
+                **registry.__dict__,
+                "id": 10,
+                "repo_mode": "STANDARD_REPOSITORY",
+                "use_public_repository": False,
+                "repo_mirror_url": "",
+                "use_upstream_credentials": False,
+                "repo_username": "",
+                "repo_password": "",
+                "save": mock.Mock(side_effect=_validate_registry_save),
+            }
+        )
+        reg_public = types.SimpleNamespace(
+            **{
+                **registry.__dict__,
+                "id": 11,
+                "repo_mode": "REMOTE_REPOSITORY",
+                "use_public_repository": True,
+                "repo_mirror_url": "",
+                "use_upstream_credentials": False,
+                "repo_username": "",
+                "repo_password": "",
+                "save": mock.Mock(side_effect=_validate_registry_save),
+            }
+        )
+        deleted_reg = types.SimpleNamespace(
+            **{
+                **registry.__dict__,
+                "id": 12,
+                "status": "d",
+                "save": mock.Mock(side_effect=_validate_registry_save),
+            }
+        )
+        all_registries = [registry, reg_standard, reg_public, deleted_reg]
 
         class _QuerySet(list):
             def exists(self):
@@ -585,9 +633,19 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
             mount_points=types.SimpleNamespace(
                 order_by=lambda _f: [mp_shared, mp_lustre]
             ),
-            partitions=types.SimpleNamespace(all=lambda: [part, part_imported]),
+            partitions=types.SimpleNamespace(
+                all=lambda: [part, part_imported, part_e2_default]
+            ),
             container_registry_relations=types.SimpleNamespace(
-                exclude=lambda **_: _QuerySet([registry])
+                exclude=lambda **kw: _QuerySet(
+                    [
+                        r
+                        for r in all_registries
+                        if not (
+                            kw and all(getattr(r, k) == v for k, v in kw.items())
+                        )
+                    ]
+                )
             ),
         )
         cfg = {
@@ -648,6 +706,26 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
             self.assertEqual(reg_settings["repo_password"], 'p@ss"word:1')
             self.assertEqual(registry.status, "i")
             registry.save.assert_called_once_with(update_fields=["status"])
+            # STANDARD_REPOSITORY, public REMOTE_REPOSITORY, and deleted registry filtering.
+            self.assertEqual(
+                modules["registry_10"]["settings"],
+                {"repo_mode": "STANDARD_REPOSITORY", "format": "DOCKER"},
+            )
+            self.assertEqual(
+                modules["registry_11"]["settings"],
+                {
+                    "repo_mode": "REMOTE_REPOSITORY",
+                    "format": "DOCKER",
+                    "use_upstream_credentials": False,
+                    "repo_public_repository": "DOCKER_HUB",
+                },
+            )
+            self.assertNotIn("registry_12", modules)
+            deleted_reg = [
+                r for r in cluster.container_registry_relations.exclude() if r.id == 12
+            ][0]
+            self.assertEqual(deleted_reg.status, "d")
+            deleted_reg.save.assert_not_called()
             # Partition and CloudSQL render cleanly.
             self.assertEqual(
                 modules["partition_5-nodeset"]["settings"]["reservation_name"],
@@ -664,6 +742,17 @@ class ClusterTemplateRenderingTests(unittest.TestCase):
             self.assertEqual(
                 modules["partition_6-nodeset"]["settings"]["instance_image"]["family"],
                 "imported-img",
+            )
+            self.assertEqual(
+                modules["partition_7-nodeset"]["settings"]["on_host_maintenance"],
+                "MIGRATE",
+            )
+            self.assertEqual(
+                modules["partition_7-nodeset"]["settings"]["instance_image"],
+                {
+                    "family": "aci-cpu-rocky-linux-9-slurm-2605-amd64",
+                    "project": "advanced-compute-images",
+                },
             )
             self.assertEqual(
                 modules["slurm-sql"]["settings"]["sql_instance_name"],
@@ -1009,6 +1098,115 @@ class TerraformJsonVarsTests(unittest.TestCase):
             self.assertEqual(wb_bad.cloud_state, "nm")
             self.assertEqual(wb_bad.status, "e")
             wb_bad.save.assert_called_once_with(update_fields=["status"])
+
+            # Missing subnet/VPC and invalid workbench mount points are rejected before mkdir.
+            valid_user = types.SimpleNamespace(
+                email="alice@example.com",
+                socialaccount_set=types.SimpleNamespace(first=lambda: None),
+            )
+            for idx, (overrides, err_re) in enumerate(
+                (
+                    ({"subnet": None}, r"has no subnet or VPC configured"),
+                    (
+                        {"subnet": types.SimpleNamespace(cloud_id="wb-subnet", vpc=None)},
+                        r"has no subnet or VPC configured",
+                    ),
+                    (
+                        {
+                            "mount_points": types.SimpleNamespace(
+                                order_by=lambda _f: [
+                                    types.SimpleNamespace(
+                                        id=8,
+                                        mount_path="/",
+                                        export=types.SimpleNamespace(
+                                            export_name="/vol1",
+                                            filesystem=types.SimpleNamespace(
+                                                hostname_or_ip="10.0.0.2"
+                                            ),
+                                        ),
+                                    )
+                                ]
+                            )
+                        },
+                        r"mount 8 invalid mount_path",
+                    ),
+                    (
+                        {
+                            "mount_points": types.SimpleNamespace(
+                                order_by=lambda _f: [
+                                    types.SimpleNamespace(
+                                        id=9,
+                                        mount_path="/data/../etc",
+                                        export=types.SimpleNamespace(
+                                            export_name="/vol1",
+                                            filesystem=types.SimpleNamespace(
+                                                hostname_or_ip="10.0.0.2"
+                                            ),
+                                        ),
+                                    )
+                                ]
+                            )
+                        },
+                        r"mount 9 invalid mount_path",
+                    ),
+                    (
+                        {
+                            "mount_points": types.SimpleNamespace(
+                                order_by=lambda _f: [
+                                    types.SimpleNamespace(
+                                        id=10,
+                                        mount_path="/data/shared",
+                                        export=types.SimpleNamespace(
+                                            export_name="../escape",
+                                            filesystem=types.SimpleNamespace(
+                                                hostname_or_ip="10.0.0.2"
+                                            ),
+                                        ),
+                                    )
+                                ]
+                            )
+                        },
+                        r"mount 10 invalid export_name",
+                    ),
+                    (
+                        {
+                            "mount_points": types.SimpleNamespace(
+                                order_by=lambda _f: [
+                                    types.SimpleNamespace(
+                                        id=11,
+                                        mount_path="/data/shared",
+                                        export=types.SimpleNamespace(
+                                            export_name="/vol1",
+                                            filesystem=types.SimpleNamespace(
+                                                hostname_or_ip="bad host"
+                                            ),
+                                        ),
+                                    )
+                                ]
+                            )
+                        },
+                        r"mount 11 invalid hostname_or_ip",
+                    ),
+                )
+            ):
+                wb_invalid = types.SimpleNamespace(
+                    **{
+                        **wb.__dict__,
+                        "id": 20 + idx,
+                        "trusted_user": valid_user,
+                        "status": "n",
+                        "save": mock.Mock(),
+                        **overrides,
+                    }
+                )
+                with mock.patch.object(utils, "load_config", return_value=cfg):
+                    wbi_invalid = workbenchinfo.WorkbenchInfo(wb_invalid)
+                    with self.assertRaisesRegex(ValueError, err_re):
+                        wbi_invalid.create_workbench_dir(
+                            wb_invalid.cloud_credential.detail
+                        )
+                self.assertFalse(wbi_invalid.workbench_dir.exists())
+                self.assertEqual(wb_invalid.status, "e")
 
             # Post-mkdir failure cleans up partial directory and a later retry recovers status.
             wb_retry = types.SimpleNamespace(
