@@ -66,11 +66,19 @@ Note the use of the MGS NID (Network ID) in the `server_ip` field - in
 particular, note the `@tcp` suffix.
 
 The client installer is downloaded from the EXAScaler server over HTTP by
-default. If the server offers HTTPS, set
-`lustre_options.installer_protocol: https`. Client VMs must then trust the server
-certificate: if it is signed by a private CA, add that CA to the trust store of
-the VM image. Set `lustre_options.client_setup_tool_sha256` to verify the
-downloaded tool with either protocol.
+default. If the server offers HTTPS, configure `lustre_options` in the module
+`settings`:
+
+```yaml
+    lustre_options:
+      installer_protocol: https
+      client_setup_tool_sha256: <64-hex-sha256> # optional; verified with either protocol
+```
+
+When using `https`, client VMs must trust the server certificate and the
+certificate must match the IP address or hostname in `server_ip` before `@tcp`
+(including an IP SAN when using an IP address); if it is signed by a private
+CA, add that CA to the trust store of the VM image.
 
 The following is an example of using `pre-existing-network-storage` with the
 `managed_lustre` filesystem:

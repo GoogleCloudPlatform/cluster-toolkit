@@ -41,12 +41,13 @@ EOF
 
 tmp_tool=$(mktemp)
 trap 'rm -f "$tmp_tool"' EXIT
+trap 'exit 1' INT TERM
 for i in 1 2 3 4 5 6 7 8 9 10;
 do
   echo $i
   # an HTTPS download must not be redirected to HTTP
-  curl -fsSL --connect-timeout 10 --proto '=${installer_protocol},https' \
-    ${installer_protocol}://${server_ip}/client-setup-tool -o "$tmp_tool" && break
+  curl -fsSL --connect-timeout 10 --max-time 30 --proto '=${installer_protocol},https' \
+    "${installer_protocol}://${server_ip}/client-setup-tool" -o "$tmp_tool" && break
   [ "$i" -lt 10 ] || exit 1
   sleep 3
 done

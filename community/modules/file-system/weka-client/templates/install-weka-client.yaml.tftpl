@@ -34,11 +34,43 @@
     when: not weka_binary.stat.exists
 
   - name: Download WEKA client
-    ansible.builtin.get_url:
-      url: ${installer_protocol}://${server_ip}:14000/dist/v1/install
-      checksum: "${installer_checksum}"
-      dest: "{{ install_script.path }}"
-      mode: "700"
+    ansible.builtin.command:
+      argv:
+        - curl
+        - -fsSL
+        - --connect-timeout
+        - "10"
+        - --max-time
+        - "60"
+        - --proto
+        - "=${installer_protocol},https"
+        - "${installer_protocol}://${server_ip}:14000/dist/v1/install"
+        - -o
+        - "{{ install_script.path }}"
+    when: not weka_binary.stat.exists
+    changed_when: true
+
+  - name: Compute WEKA client installer checksum
+    ansible.builtin.stat:
+      path: "{{ install_script.path }}"
+      checksum_algorithm: sha256
+    register: install_script_stat
+    when:
+      - not weka_binary.stat.exists
+      - "'${installer_sha256}' != ''"
+
+  - name: Verify WEKA client installer checksum
+    ansible.builtin.assert:
+      that: install_script_stat.stat.checksum == '${installer_sha256}'
+      fail_msg: "WEKA client installer SHA-256 checksum mismatch"
+    when:
+      - not weka_binary.stat.exists
+      - "'${installer_sha256}' != ''"
+
+  - name: Make WEKA installation script executable
+    ansible.builtin.file:
+      path: "{{ install_script.path }}"
+      mode: "0700"
     when: not weka_binary.stat.exists
 
   - name: Run WEKA installation script
@@ -62,24 +94,25 @@
 
   - name: Set WEKA version from metadata server
     ansible.builtin.set_fact:
-      weka_version: "{{ get_weka_version.content }}"
+      weka_version: "{{ get_weka_version.content | trim }}"
     when: get_weka_version.status == 200
 
   - name: Get version of WEKA installation client
-    ansible.builtin.shell:
-      cmd: weka -v | sed -e 's/^[^0-9.]*\([0-9.]*\)[^0-9.]*$/\1/'
+    ansible.builtin.command:
+      argv: [weka, -v]
     register: get_weka_client_version
-    changed_when: get_weka_client_version.rc == 0
+    changed_when: false
+    when: get_weka_version.status == 404
 
   - name: Set WEKA version from WEKA installation client
     ansible.builtin.set_fact:
-      weka_version: "{{ get_weka_client_version.stdout  }}"
+      weka_version: "{{ get_weka_client_version.stdout | trim | regex_replace('^[^0-9]*', '') }}"
     when: get_weka_version.status == 404
 
   - name: Validate WEKA version
     ansible.builtin.assert:
-      that: weka_version is match('^[0-9]+(\.[0-9]+)*$')
-      fail_msg: "Invalid WEKA version: {{ weka_version }}"
+      that: weka_version is match('\A[0-9]+(\.[0-9]+)*(-[0-9A-Za-z]+([._-][0-9A-Za-z]+)*)?\Z')
+      fail_msg: "Invalid WEKA version '{{ weka_version }}': expected a numeric dot-separated version with optional build suffix (e.g. 4.4.1 or 4.2.7.64-hotfix1)."
 
   - name: Download user-defined WEKA version
     ansible.builtin.command:

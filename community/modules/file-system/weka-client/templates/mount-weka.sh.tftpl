@@ -33,13 +33,15 @@ WEKA_OPTIONS=$(curl --fail -s -H "Metadata-Flavor: Google" $${ATTR_URL}options |
 # shellcheck disable=SC1083,SC2034
 WEKA_MOUNT_ARGS=($${WEKA_OPTIONS:+-o "$WEKA_OPTIONS"})
 
-check_interface_index () {
-    if ! [[ "$2" =~ ^[0-9]+$ ]] ; then
-        echo "Invalid $1 metadata value: $2. Expected an interface number"
-        exit 1
+parse_interface_index () {
+    if ! [[ "$2" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]] ; then
+        echo "Invalid $1 metadata value: '$2'. Expected a non-negative integer interface index." >&2
+        return 1
     fi
+    local idx="$${BASH_REMATCH[1]}"
+    echo "$((10#$idx))"
 }
-check_interface_index weka-mgmt_interface "$WEKA_MGMT_INTERFACE"
+WEKA_MGMT_INTERFACE=$(parse_interface_index weka-mgmt_interface "$WEKA_MGMT_INTERFACE")
 
 netmask_to_cidr () {
    c=0 
@@ -92,7 +94,7 @@ elif [[ $WEKA_MODE == "dpdk" ]] ; then
     DATA_OPTIONS=()
     # shellcheck disable=SC2066
     for interface in "$${DATA_INTERFACES[@]}" ; do
-        check_interface_index weka-data_interfaces "$interface"
+        interface=$(parse_interface_index weka-data_interfaces "$interface")
         INTERFACE_IP=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/ip")
         INTERFACE_MASK=$(netmask_to_cidr "$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/subnetmask")")
         INTERFACE_GATEWAY=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/gateway")

@@ -43,7 +43,7 @@ locals {
       {
         server_ip          = var.server_ip
         installer_protocol = var.installer_protocol
-        installer_checksum = var.installer_sha256 == "" ? "" : "sha256:${var.installer_sha256}"
+        installer_sha256   = lower(var.installer_sha256)
       }
     )
     destination = "install_filesystem${replace(var.local_mount, "/", "_")}.yaml"
