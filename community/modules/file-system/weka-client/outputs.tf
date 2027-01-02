@@ -37,8 +37,15 @@ locals {
   }
 
   client_install_runner = {
-    type        = "ansible-local"
-    content     = templatefile("${path.module}/templates/install-weka-client.yaml.tftpl", local.template_args)
+    type = "ansible-local"
+    content = templatefile(
+      "${path.module}/templates/install-weka-client.yaml.tftpl",
+      {
+        server_ip          = var.server_ip
+        installer_protocol = var.installer_protocol
+        installer_sha256   = lower(var.installer_sha256)
+      }
+    )
     destination = "install_filesystem${replace(var.local_mount, "/", "_")}.yaml"
   }
 }

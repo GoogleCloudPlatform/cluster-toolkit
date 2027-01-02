@@ -65,6 +65,21 @@ filesystem:
 Note the use of the MGS NID (Network ID) in the `server_ip` field - in
 particular, note the `@tcp` suffix.
 
+The client installer is downloaded from the EXAScaler server over HTTP by
+default. If the server offers HTTPS, configure `lustre_options` in the module
+`settings`:
+
+```yaml
+    lustre_options:
+      installer_protocol: https
+      client_setup_tool_sha256: <64-hex-sha256> # optional; verified with either protocol
+```
+
+When using `https`, client VMs must trust the server certificate and the
+certificate must match the IP address or hostname in `server_ip` before `@tcp`
+(including an IP SAN when using an IP address); if it is signed by a private
+CA, add that CA to the trust store of the VM image.
+
 The following is an example of using `pre-existing-network-storage` with the
 `managed_lustre` filesystem:
 
@@ -181,6 +196,7 @@ No resources.
 | <a name="input_local_mount"></a> [local\_mount](#input\_local\_mount) | The mount point where the contents of the device may be accessed after mounting. | `string` | `"/mnt"` | no |
 | <a name="input_local_mount_owner"></a> [local\_mount\_owner](#input\_local\_mount\_owner) | Local mount owner, string in format <user>:<group>. Defaults to root:root. | `string` | `""` | no |
 | <a name="input_local_mount_permissions"></a> [local\_mount\_permissions](#input\_local\_mount\_permissions) | Local mount permissions, specified as mode according to chmod(2). Defaults to 0755. | `string` | `""` | no |
+| <a name="input_lustre_options"></a> [lustre\_options](#input\_lustre\_options) | DDN EXAScaler Lustre client installer options (used when fs\_type = "lustre"):<br/>  installer\_protocol (string, default = "http") - Protocol ("https" or "http") used to download client-setup-tool and client-packages.<br/>  client\_setup\_tool\_sha256 (string, default = "") - SHA-256 digest that client-setup-tool must match before it is run. Empty skips the check. | <pre>object({<br/>    installer_protocol       = optional(string, "http")<br/>    client_setup_tool_sha256 = optional(string, "")<br/>  })</pre> | `{}` | no |
 | <a name="input_managed_lustre_options"></a> [managed\_lustre\_options](#input\_managed\_lustre\_options) | Managed Lustre specific options:<br/>  gke\_support\_enabled (bool, default = false)<br/>Note: gke\_support\_enabled does not work with Slurm, the Slurm image must be built with<br/>the correct compatibility. | <pre>object({<br/>    gke_support_enabled = optional(bool, false)<br/>  })</pre> | `{}` | no |
 | <a name="input_mount_options"></a> [mount\_options](#input\_mount\_options) | Options describing various aspects of the file system. Consider adding setting to 'defaults,\_netdev,implicit\_dirs' when using gcsfuse. | `string` | `"defaults,_netdev"` | no |
 | <a name="input_parallelstore_options"></a> [parallelstore\_options](#input\_parallelstore\_options) | Parallelstore specific options | <pre>object({<br/>    daos_agent_config = optional(string, "")<br/>    dfuse_environment = optional(map(string), {})<br/>  })</pre> | `{}` | no |

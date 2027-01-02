@@ -34,17 +34,27 @@ cat >/etc/esc-client.conf<<EOF
   "MountConfig": {
     "ClientDevice": "${server_ip}@tcp:${remote_mount}",
     "Mountpoint": "${local_mount}",
-    "PackageSource": "http://${server_ip}/client-packages"
+    "PackageSource": "${installer_protocol}://${server_ip}/client-packages"
   }
 }
 EOF
 
+tmp_tool=$(mktemp)
+trap 'rm -f "$tmp_tool"' EXIT
+trap 'exit 1' INT TERM
 for i in 1 2 3 4 5 6 7 8 9 10;
 do
   echo $i
-  curl -fsSL http://${server_ip}/client-setup-tool -o /usr/sbin/esc-client && break || sleep 3;
+  # an HTTPS download must not be redirected to HTTP
+  curl -fsSL --connect-timeout 10 --max-time 30 --proto '=${installer_protocol},https' \
+    "${installer_protocol}://${server_ip}/client-setup-tool" -o "$tmp_tool" && break
+  [ "$i" -lt 10 ] || exit 1
+  sleep 3
 done
-chmod +x /usr/sbin/esc-client
+if [ -n "${client_setup_tool_sha256}" ]; then
+  echo "${client_setup_tool_sha256}  $tmp_tool" | sha256sum -c -
+fi
+install -m 0755 "$tmp_tool" /usr/sbin/esc-client
 esc-client auto setup --config /etc/esc-client.conf
 esc-client unmount -m "${local_mount}"
 mv /etc/fstab.last /etc/fstab

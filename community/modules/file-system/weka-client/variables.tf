@@ -37,3 +37,27 @@ variable "server_ip" {
   type        = string
   default     = ""
 }
+
+variable "installer_protocol" {
+  description = "Protocol (\"https\" or \"http\") used to download the WEKA client installation script from the backend."
+  type        = string
+  default     = "http"
+  nullable    = false
+
+  validation {
+    condition     = contains(["https", "http"], var.installer_protocol)
+    error_message = "installer_protocol must be \"https\" or \"http\"."
+  }
+}
+
+variable "installer_sha256" {
+  description = "SHA-256 digest that the WEKA client installation script must match before it is run. Empty skips the check."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^([0-9a-fA-F]{64})?$", var.installer_sha256))
+    error_message = "installer_sha256 must be empty or 64 hexadecimal characters."
+  }
+}

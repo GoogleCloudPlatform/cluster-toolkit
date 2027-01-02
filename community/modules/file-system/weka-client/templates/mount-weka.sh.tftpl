@@ -30,7 +30,18 @@ WEKA_MGMT_INTERFACE=$(curl --fail -s -H "Metadata-Flavor: Google" $${ATTR_URL}mg
 # shellcheck disable=SC1083
 WEKA_OPTIONS=$(curl --fail -s -H "Metadata-Flavor: Google" $${ATTR_URL}options || exit 0)
 
-WEKA_OPTIONS="$${WEKA_OPTIONS:+-o $WEKA_OPTIONS}"
+# shellcheck disable=SC1083,SC2034
+WEKA_MOUNT_ARGS=($${WEKA_OPTIONS:+-o "$WEKA_OPTIONS"})
+
+parse_interface_index () {
+    if ! [[ "$2" =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]] ; then
+        echo "Invalid $1 metadata value: '$2'. Expected a non-negative integer interface index." >&2
+        return 1
+    fi
+    local idx="$${BASH_REMATCH[1]}"
+    echo "$((10#$idx))"
+}
+WEKA_MGMT_INTERFACE=$(parse_interface_index weka-mgmt_interface "$WEKA_MGMT_INTERFACE")
 
 netmask_to_cidr () {
    c=0 
@@ -72,7 +83,7 @@ mkdir -p "${local_mount}"
 service weka-agent start
 if [[ $WEKA_MODE == "udp" ]] ; then
     # shellcheck disable=SC2086,SC2154,SC2086
-    mount -t wekafs ${mount_options} -o net=udp $WEKA_OPTIONS "${server_ip}/${remote_mount}" "${local_mount}"
+    mount -t wekafs ${mount_options} -o net=udp "$${WEKA_MOUNT_ARGS[@]}" "${server_ip}/${remote_mount}" "${local_mount}"
 
 elif [[ $WEKA_MODE == "dpdk" ]] ; then
     declare -a DATA_INTERFACES
@@ -80,21 +91,22 @@ elif [[ $WEKA_MODE == "dpdk" ]] ; then
     # shellcheck disable=SC2034
     IFS=',' read -r -a DATA_INTERFACES <<< "$WEKA_DATA_INTERFACES"
 
-    DATA_OPTIONS=""
+    DATA_OPTIONS=()
     # shellcheck disable=SC2066
     for interface in "$${DATA_INTERFACES[@]}" ; do
+        interface=$(parse_interface_index weka-data_interfaces "$interface")
         INTERFACE_IP=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/ip")
         INTERFACE_MASK=$(netmask_to_cidr "$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/subnetmask")")
         INTERFACE_GATEWAY=$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$interface/gateway")
 
-        DATA_OPTIONS+="-o net=$DEVICE_NAME$((DEVICE_INDEX_BASE + interface))/$INTERFACE_IP/$INTERFACE_MASK/$INTERFACE_GATEWAY "
+        DATA_OPTIONS+=(-o "net=$DEVICE_NAME$((DEVICE_INDEX_BASE + interface))/$INTERFACE_IP/$INTERFACE_MASK/$INTERFACE_GATEWAY")
     done
 
     # shellcheck disable=SC2086
     mount -t wekafs \
 		${mount_options} \
         -o mgmt_ip="$(curl --fail -s -H "Metadata-Flavor: Google" "$NET_URL/$WEKA_MGMT_INTERFACE/ip")" \
-        $DATA_OPTIONS $WEKA_OPTIONS "${server_ip}/${remote_mount}" "${local_mount}"
+        "$${DATA_OPTIONS[@]}" "$${WEKA_MOUNT_ARGS[@]}" "${server_ip}/${remote_mount}" "${local_mount}"
 else
     echo "Unknown weka:mode metadata value: $${WEKA_MODE}. Allowed values: udp and dpdk"
     exit 1

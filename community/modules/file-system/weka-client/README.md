@@ -24,6 +24,13 @@ For deploying Weka cluster please consult [WEKA installation on GCP].
     * interfaces dedicated for DPDK client
   * if dedicated VPCs are in use for clients, then those VPCs needs to be peered
     with each other
+* to download the client installer over HTTPS instead of the default HTTP, set
+  `installer_protocol: https`. Client VMs must then trust the TLS certificate of
+  the WEKA backend and the certificate must match `server_ip` (including an IP
+  SAN when `server_ip` is an IP address, or use a hostname matching the
+  certificate): if it is self-signed or signed by a private CA, add it to the
+  trust store of the VM image. Set `installer_sha256` to verify the downloaded
+  script with either protocol.
 
 ## Mounting
 This example creates mount scripts that will mount `default` filesystem from
@@ -170,6 +177,8 @@ No resources.
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
+| <a name="input_installer_protocol"></a> [installer\_protocol](#input\_installer\_protocol) | Protocol ("https" or "http") used to download the WEKA client installation script from the backend. | `string` | `"http"` | no |
+| <a name="input_installer_sha256"></a> [installer\_sha256](#input\_installer\_sha256) | SHA-256 digest that the WEKA client installation script must match before it is run. Empty skips the check. | `string` | `""` | no |
 | <a name="input_local_mount"></a> [local\_mount](#input\_local\_mount) | The mount point where the contents of the device may be accessed after mounting. | `string` | `"/mnt"` | no |
 | <a name="input_mount_options"></a> [mount\_options](#input\_mount\_options) | Mount options for filesystem shared by all clients. | `string` | `""` | no |
 | <a name="input_remote_mount"></a> [remote\_mount](#input\_remote\_mount) | Weka filesystem name. | `string` | n/a | yes |

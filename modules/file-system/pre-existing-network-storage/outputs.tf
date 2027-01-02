@@ -67,9 +67,11 @@ locals {
   ddn_lustre_client_install_script = templatefile(
     "${path.module}/templates/ddn_exascaler_luster_client_install.tftpl",
     {
-      server_ip    = split("@", var.server_ip)[0]
-      remote_mount = local.remote_mount
-      local_mount  = var.local_mount
+      server_ip                = split("@", var.server_ip)[0]
+      remote_mount             = local.remote_mount
+      local_mount              = var.local_mount
+      installer_protocol       = var.lustre_options.installer_protocol
+      client_setup_tool_sha256 = var.lustre_options.client_setup_tool_sha256
     }
   )
   managed_lustre_client_install_script = file("${path.module}/scripts/install-managed-lustre-client.sh")
